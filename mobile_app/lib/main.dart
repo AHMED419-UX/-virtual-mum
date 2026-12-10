@@ -42,11 +42,16 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
   void initState() {
     super.initState();
     const envUrl = String.fromEnvironment('API_BASE_URL');
+    final isHostedWeb = kIsWeb &&
+        Uri.base.host != 'localhost' &&
+        Uri.base.host != '127.0.0.1';
     final defaultUrl = envUrl.isNotEmpty
         ? envUrl
-        : ((!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-              ? 'http://10.0.2.2:8000'
-              : 'http://127.0.0.1:8000');
+        : isHostedWeb
+            ? Uri.base.origin
+            : ((!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+                  ? 'http://10.0.2.2:8000'
+                  : 'http://127.0.0.1:8000');
     _apiClient = widget.apiClientOverride ?? VirtualMumApiClient(baseUrl: defaultUrl);
 
     if (widget.initialUserOverride != null) {

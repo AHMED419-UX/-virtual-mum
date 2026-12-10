@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/health", "destination": "/api/index" },
+    { "source": "/users", "destination": "/api/index" },
+    { "source": "/users/(.*)", "destination": "/api/index" },
+    { "source": "/chat", "destination": "/api/index" },
+    { "source": "/chat/(.*)", "destination": "/api/index" },
+    { "source": "/memories", "destination": "/api/index" },
+    { "source": "/memories/(.*)", "destination": "/api/index" },
+    { "source": "/reminders", "destination": "/api/index" },
+    { "source": "/reminders/(.*)", "destination": "/api/index" },
+    { "source": "/emergency-contacts", "destination": "/api/index" },
+    { "source": "/emergency-contacts/(.*)", "destination": "/api/index" },
+    { "source": "/sos/(.*)", "destination": "/api/index" },
+    { "source": "/radar/(.*)", "destination": "/api/index" },
+    { "source": "/friends/(.*)", "destination": "/api/index" },
+    { "source": "/goals", "destination": "/api/index" },
+    { "source": "/docs", "destination": "/api/index" },
+    { "source": "/openapi.json", "destination": "/api/index" }
+  ]
+}

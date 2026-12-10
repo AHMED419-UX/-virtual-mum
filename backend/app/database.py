@@ -1,11 +1,13 @@
-"""Real SQLite persistence layer with semantic vector cosine search."""
+"""Real persistence layer supporting both SQLite (local) and PostgreSQL (cloud) with semantic vector search."""
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import math
 import sqlite3
-from typing import Any, Iterator
+import ssl
+from typing import Any, Iterator, Mapping, Sequence
+from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
 
@@ -26,132 +28,233 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-class Database:
-    """SQLite database repository for Virtual Mum."""
+def _parse_postgres_url(database_url: str) -> dict[str, Any]:
+    """Parse a postgresql:// or postgres:// URL into pg8000.dbapi.connect kwargs."""
+    parsed = urlparse(database_url)
+    query = parse_qs(parsed.query)
+    sslmode = query.get("sslmode", [""])[0].lower()
+    host = parsed.hostname or "localhost"
+    use_ssl = sslmode not in {"disable", "allow"} and host not in {
+        "localhost",
+        "127.0.0.1",
+    }
+    kwargs: dict[str, Any] = {
+        "user": unquote(parsed.username or ""),
+        "password": unquote(parsed.password or ""),
+        "host": host,
+        "port": parsed.port or 5432,
+        "database": parsed.path.lstrip("/") or "postgres",
+        "timeout": 10,
+    }
+    if use_ssl:
+        kwargs["ssl_context"] = ssl.create_default_context()
+    return kwargs
 
-    def __init__(self, db_path: str) -> None:
+
+class _CompatCursor:
+    """Cursor wrapper returning dict rows uniformly across SQLite and PostgreSQL."""
+
+    def __init__(self, raw_cursor: Any, is_postgres: bool) -> None:
+        self._cur = raw_cursor
+        self._is_postgres = is_postgres
+
+    @property
+    def rowcount(self) -> int:
+        return int(getattr(self._cur, "rowcount", 0) or 0)
+
+    def _to_dict(self, row: Any) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        if isinstance(row, sqlite3.Row):
+            return dict(row)
+        if isinstance(row, dict):
+            return row
+        cols = [col[0] for col in (self._cur.description or [])]
+        return dict(zip(cols, row))
+
+    def fetchone(self) -> dict[str, Any] | None:
+        return self._to_dict(self._cur.fetchone())
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        rows = self._cur.fetchall()
+        return [d for r in rows if (d := self._to_dict(r)) is not None]
+
+
+class _CompatConn:
+    """Connection wrapper adapting ? placeholders to %s when running on PostgreSQL."""
+
+    def __init__(self, raw_conn: Any, is_postgres: bool) -> None:
+        self._conn = raw_conn
+        self._is_postgres = is_postgres
+
+    def execute(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> _CompatCursor:
+        adapted_sql = sql.replace("?", "%s") if self._is_postgres else sql
+        cur = self._conn.cursor()
+        cur.execute(adapted_sql, tuple(params))
+        return _CompatCursor(cur, self._is_postgres)
+
+
+_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        locale TEXT NOT NULL DEFAULT 'ar_eg',
+        baseline_role TEXT NOT NULL DEFAULT 'warm_companion',
+        radar_opt_in INTEGER NOT NULL DEFAULT 0,
+        incognito_default INTEGER NOT NULL DEFAULT 0,
+        location_consent INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS persona_profiles (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        baseline_role TEXT NOT NULL,
+        traits_json TEXT NOT NULL,
+        interaction_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category TEXT NOT NULL,
+        content TEXT NOT NULL,
+        importance INTEGER NOT NULL DEFAULT 3,
+        embedding_json TEXT,
+        user_verified INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS reminders (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        notes TEXT,
+        due_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        snooze_count INTEGER NOT NULL DEFAULT 0,
+        pass_count INTEGER NOT NULL DEFAULT 0,
+        followup_sent INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        media_type TEXT,
+        is_incognito INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS emergency_contacts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        contact_name TEXT NOT NULL,
+        phone_number TEXT NOT NULL,
+        relation TEXT,
+        priority INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sos_events (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        message TEXT NOT NULL,
+        notified_contacts_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS radar_locations (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        current_goal TEXT,
+        is_visible INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS friendships (
+        id TEXT PRIMARY KEY,
+        requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        addressee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        share_exact_location INTEGER NOT NULL DEFAULT 0,
+        location_expires_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(requester_id, addressee_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS shared_goals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'study',
+        completed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+)
+
+
+class Database:
+    """Unified SQLite / PostgreSQL database repository for Virtual Mum."""
+
+    def __init__(self, db_path: str, database_url: str = "") -> None:
         self.db_path = db_path
+        self.database_url = database_url.strip()
+        self._is_postgres = self.database_url.startswith(
+            ("postgres://", "postgresql://")
+        )
         self._init_schema()
 
+    @property
+    def backend_name(self) -> str:
+        return "postgres" if self._is_postgres else "sqlite"
+
     @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
+    def _conn(self) -> Iterator[_CompatConn]:
+        if self._is_postgres:
+            import pg8000.dbapi
+
+            raw_conn = pg8000.dbapi.connect(**_parse_postgres_url(self.database_url))
+        else:
+            raw_conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            raw_conn.row_factory = sqlite3.Row
+            raw_conn.execute("PRAGMA foreign_keys = ON;")
+        wrapped = _CompatConn(raw_conn, self._is_postgres)
         try:
-            yield conn
-            conn.commit()
+            yield wrapped
+            raw_conn.commit()
+        except Exception:
+            try:
+                raw_conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
-            conn.close()
+            raw_conn.close()
 
     def _init_schema(self) -> None:
         with self._conn() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    id TEXT PRIMARY KEY,
-                    display_name TEXT NOT NULL,
-                    locale TEXT NOT NULL DEFAULT 'ar_eg',
-                    baseline_role TEXT NOT NULL DEFAULT 'warm_companion',
-                    radar_opt_in INTEGER NOT NULL DEFAULT 0,
-                    incognito_default INTEGER NOT NULL DEFAULT 0,
-                    location_consent INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS persona_profiles (
-                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    baseline_role TEXT NOT NULL,
-                    traits_json TEXT NOT NULL,
-                    interaction_count INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS memories (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    category TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    importance INTEGER NOT NULL DEFAULT 3,
-                    embedding_json TEXT,
-                    user_verified INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS reminders (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    title TEXT NOT NULL,
-                    notes TEXT,
-                    due_at TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    snooze_count INTEGER NOT NULL DEFAULT 0,
-                    pass_count INTEGER NOT NULL DEFAULT 0,
-                    followup_sent INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS messages (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    media_type TEXT,
-                    is_incognito INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS emergency_contacts (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    contact_name TEXT NOT NULL,
-                    phone_number TEXT NOT NULL,
-                    relation TEXT,
-                    priority INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS sos_events (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    latitude REAL NOT NULL,
-                    longitude REAL NOT NULL,
-                    message TEXT NOT NULL,
-                    notified_contacts_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS radar_locations (
-                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    latitude REAL NOT NULL,
-                    longitude REAL NOT NULL,
-                    current_goal TEXT,
-                    is_visible INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS friendships (
-                    id TEXT PRIMARY KEY,
-                    requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    addressee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    share_exact_location INTEGER NOT NULL DEFAULT 0,
-                    location_expires_at TEXT,
-                    created_at TEXT NOT NULL,
-                    UNIQUE(requester_id, addressee_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS shared_goals (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    title TEXT NOT NULL,
-                    category TEXT NOT NULL DEFAULT 'study',
-                    completed INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
+            for ddl in _SCHEMA_STATEMENTS:
+                conn.execute(ddl)
 
     @staticmethod
     def _default_traits(baseline_role: str, locale: str) -> dict[str, Any]:
@@ -903,7 +1006,7 @@ class Database:
         return results
 
     @staticmethod
-    def _row_to_friendship(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_friendship(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "id": row["id"],
             "requester_id": row["requester_id"],

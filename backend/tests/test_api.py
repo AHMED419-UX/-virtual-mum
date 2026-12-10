@@ -344,3 +344,44 @@ def test_health_multipart_goals_and_reset(tmp_path: Path) -> None:
     cleared = client.delete(f"/users/{user_id}/memories")
     assert cleared.status_code == 200
     assert client.get(f"/users/{user_id}/memories").json()["memories"] == []
+
+
+def test_postgres_url_parser_and_sql_placeholder_compat(tmp_path: Path) -> None:
+    from app.database import _CompatConn, _parse_postgres_url
+
+    parsed = _parse_postgres_url(
+        "postgresql://myuser:p%40ss@ep-demo.neon.tech:5432/neondb?sslmode=require"
+    )
+    assert parsed["user"] == "myuser"
+    assert parsed["password"] == "p@ss"
+    assert parsed["host"] == "ep-demo.neon.tech"
+    assert parsed["database"] == "neondb"
+    assert "ssl_context" in parsed
+
+    # Verify SQL placeholder translation (? -> %s) in Postgres mode
+    recorded: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _FakeRawCursor:
+        description = [("id",)]
+        rowcount = 1
+
+        def execute(self, sql: str, params: tuple[Any, ...]) -> None:
+            recorded.append((sql, params))
+
+        def fetchone(self) -> tuple[str]:
+            return ("u1",)
+
+        def fetchall(self) -> list[tuple[str]]:
+            return [("u1",)]
+
+    class _FakeRawConn:
+        def cursor(self) -> _FakeRawCursor:
+            return _FakeRawCursor()
+
+    compat = _CompatConn(_FakeRawConn(), is_postgres=True)
+    cur = compat.execute("SELECT id FROM users WHERE id = ?", ("u1",))
+    assert recorded[0][0] == "SELECT id FROM users WHERE id = %s"
+    assert cur.fetchone() == {"id": "u1"}
+
+    s = Settings(postgres_url="postgresql://u:p@host/db")
+    assert s.effective_database_url == "postgresql://u:p@host/db"

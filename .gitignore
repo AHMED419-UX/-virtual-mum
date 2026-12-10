@@ -12,9 +12,11 @@ backend/__pycache__/
 .pytest_cache/
 backend/.pytest_cache/
 
-# Local SQLite databases
+# Local SQLite databases & built web archive
 *.db
 backend/*.db
+backend/static_web.tar.gz
+backend/static_web/
 
 # Flutter build & tool artifacts
 mobile_app/.dart_tool/

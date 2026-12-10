@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -13,6 +14,7 @@ if _DEPS_DIR.exists() and str(_DEPS_DIR) not in sys.path:
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
 from .database import Database
@@ -52,7 +54,9 @@ def create_app(
 ) -> FastAPI:
     """Build and configure the FastAPI instance."""
     cfg = settings or get_settings()
-    database = db or Database(cfg.sqlite_db_path)
+    database = db or Database(
+        cfg.effective_sqlite_path, database_url=cfg.effective_database_url
+    )
     radar_service = RadarService(database)
     sos_service = SosService(database, cfg)
 
@@ -83,7 +87,10 @@ def create_app(
     def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "gemini_configured": bool(cfg.gemini_api_key),
+            "database_backend": database.backend_name,
+            "gemini_configured": bool(
+                cfg.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+            ),
             "gemini_chat_model": cfg.gemini_chat_model,
             "gemini_embedding_model": cfg.gemini_embedding_model,
         }
@@ -154,9 +161,11 @@ def create_app(
     def chat(req: ChatRequest, background_tasks: BackgroundTasks) -> ChatResponse:
         try:
             service = ChatService(database, _get_ai_client())
-            response = service.handle_chat(req, defer_evolution=True)
+            is_serverless = bool(os.getenv("VERCEL"))
+            response = service.handle_chat(req, defer_evolution=not is_serverless)
             if (
-                not response.is_incognito
+                not is_serverless
+                and not response.is_incognito
                 and response.crisis_support is None
                 and req.message.strip()
             ):
@@ -488,6 +497,15 @@ def create_app(
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"goals": database.list_shared_goals(user_id)}
+
+    # Serve bundled Flutter Web frontend at / when static_web/ exists (single-Space deploy)
+    static_web_dir = Path(__file__).resolve().parent.parent / "static_web"
+    if static_web_dir.exists() and (static_web_dir / "index.html").exists():
+        app.mount(
+            "/",
+            StaticFiles(directory=str(static_web_dir), html=True),
+            name="flutter_web",
+        )
 
     return app
 
