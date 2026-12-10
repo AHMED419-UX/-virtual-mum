@@ -1,0 +1,953 @@
+"""Real SQLite persistence layer with semantic vector cosine search."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import math
+import sqlite3
+from typing import Any, Iterator
+import uuid
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute cosine similarity between two equal-length float vectors."""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+class Database:
+    """SQLite database repository for Virtual Mum."""
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        self._init_schema()
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    locale TEXT NOT NULL DEFAULT 'ar_eg',
+                    baseline_role TEXT NOT NULL DEFAULT 'warm_companion',
+                    radar_opt_in INTEGER NOT NULL DEFAULT 0,
+                    incognito_default INTEGER NOT NULL DEFAULT 0,
+                    location_consent INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS persona_profiles (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    baseline_role TEXT NOT NULL,
+                    traits_json TEXT NOT NULL,
+                    interaction_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    category TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    importance INTEGER NOT NULL DEFAULT 3,
+                    embedding_json TEXT,
+                    user_verified INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    notes TEXT,
+                    due_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    snooze_count INTEGER NOT NULL DEFAULT 0,
+                    pass_count INTEGER NOT NULL DEFAULT 0,
+                    followup_sent INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    media_type TEXT,
+                    is_incognito INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS emergency_contacts (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    contact_name TEXT NOT NULL,
+                    phone_number TEXT NOT NULL,
+                    relation TEXT,
+                    priority INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sos_events (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    message TEXT NOT NULL,
+                    notified_contacts_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS radar_locations (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    current_goal TEXT,
+                    is_visible INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS friendships (
+                    id TEXT PRIMARY KEY,
+                    requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    addressee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    share_exact_location INTEGER NOT NULL DEFAULT 0,
+                    location_expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(requester_id, addressee_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS shared_goals (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'study',
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    @staticmethod
+    def _default_traits(baseline_role: str, locale: str) -> dict[str, Any]:
+        presets = {
+            "warm_companion": {
+                "preferred_language": locale,
+                "humor_level": 2,
+                "formality_level": 2,
+                "response_length": "balanced",
+                "encouragement_style": "gentle_practical",
+                "check_in_frequency": "medium",
+                "confidence_score": 0.35,
+            },
+            "encouraging_friend": {
+                "preferred_language": locale,
+                "humor_level": 4,
+                "formality_level": 1,
+                "response_length": "balanced",
+                "encouragement_style": "playful_upbeat",
+                "check_in_frequency": "high",
+                "confidence_score": 0.35,
+            },
+            "calm_organizer": {
+                "preferred_language": locale,
+                "humor_level": 1,
+                "formality_level": 3,
+                "response_length": "concise",
+                "encouragement_style": "calm_direct",
+                "check_in_frequency": "low",
+                "confidence_score": 0.35,
+            },
+            "roasting_mum": {
+                "preferred_language": locale,
+                "humor_level": 5,
+                "formality_level": 1,
+                "response_length": "concise",
+                "encouragement_style": "tough_love_roast",
+                "check_in_frequency": "high",
+                "confidence_score": 0.4,
+            },
+        }
+        return presets.get(baseline_role, presets["warm_companion"])
+
+    # --- Users & Persona ---
+    def create_user(
+        self,
+        display_name: str,
+        locale: str,
+        baseline_role: str,
+        radar_opt_in: bool,
+        incognito_default: bool,
+        location_consent: bool,
+    ) -> dict[str, Any]:
+        user_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        traits = self._default_traits(baseline_role, locale)
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (id, display_name, locale, baseline_role, radar_opt_in, incognito_default, location_consent, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    display_name,
+                    locale,
+                    baseline_role,
+                    int(radar_opt_in),
+                    int(incognito_default),
+                    int(location_consent),
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO persona_profiles (user_id, baseline_role, traits_json, interaction_count, updated_at)
+                VALUES (?, ?, ?, 0, ?)
+                """,
+                (user_id, baseline_role, json.dumps(traits, ensure_ascii=False), now),
+            )
+            # Seed identity memory so the companion always knows the user's name
+            conn.execute(
+                """
+                INSERT INTO memories (id, user_id, category, content, importance, embedding_json, user_verified, created_at)
+                VALUES (?, ?, 'identity', ?, 5, NULL, 1, ?)
+                """,
+                (str(uuid.uuid4()), user_id, f"اسم المستخدم المفضل: {display_name}", now),
+            )
+        return self.get_user(user_id)  # type: ignore[return-value]
+
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row["id"],
+                "display_name": row["display_name"],
+                "locale": row["locale"],
+                "baseline_role": row["baseline_role"],
+                "radar_opt_in": bool(row["radar_opt_in"]),
+                "incognito_default": bool(row["incognito_default"]),
+                "location_consent": bool(row["location_consent"]),
+                "created_at": row["created_at"],
+            }
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT id FROM users ORDER BY created_at DESC").fetchall()
+        return [u for r in rows if (u := self.get_user(r["id"])) is not None]
+
+    def update_user_consents(
+        self,
+        user_id: str,
+        radar_opt_in: bool | None = None,
+        incognito_default: bool | None = None,
+        location_consent: bool | None = None,
+    ) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        new_radar = user["radar_opt_in"] if radar_opt_in is None else radar_opt_in
+        new_incog = user["incognito_default"] if incognito_default is None else incognito_default
+        new_loc = user["location_consent"] if location_consent is None else location_consent
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET radar_opt_in = ?, incognito_default = ?, location_consent = ?
+                WHERE id = ?
+                """,
+                (int(new_radar), int(new_incog), int(new_loc), user_id),
+            )
+            if not new_radar:
+                conn.execute(
+                    "UPDATE radar_locations SET is_visible = 0 WHERE user_id = ?",
+                    (user_id,),
+                )
+        return self.get_user(user_id)
+
+    def get_persona(self, user_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM persona_profiles WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "user_id": row["user_id"],
+                "baseline_role": row["baseline_role"],
+                "traits": json.loads(row["traits_json"]),
+                "interaction_count": row["interaction_count"],
+                "updated_at": row["updated_at"],
+            }
+
+    def update_persona(
+        self,
+        user_id: str,
+        traits: dict[str, Any],
+        increment_interactions: bool = True,
+    ) -> dict[str, Any] | None:
+        existing = self.get_persona(user_id)
+        if not existing:
+            return None
+        count = existing["interaction_count"] + (1 if increment_interactions else 0)
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE persona_profiles
+                SET traits_json = ?, interaction_count = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (json.dumps(traits, ensure_ascii=False), count, now, user_id),
+            )
+        return self.get_persona(user_id)
+
+    def reset_persona(self, user_id: str) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        traits = self._default_traits(user["baseline_role"], user["locale"])
+        return self.update_persona(user_id, traits, increment_interactions=False)
+
+    def set_baseline_role(
+        self, user_id: str, baseline_role: str
+    ) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        traits = self._default_traits(baseline_role, user["locale"])
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE users SET baseline_role = ? WHERE id = ?",
+                (baseline_role, user_id),
+            )
+            conn.execute(
+                """
+                UPDATE persona_profiles
+                SET baseline_role = ?, traits_json = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (
+                    baseline_role,
+                    json.dumps(traits, ensure_ascii=False),
+                    now,
+                    user_id,
+                ),
+            )
+        return self.get_persona(user_id)
+
+    # --- Memories (Memory Vault + Semantic Search) ---
+    def add_memory(
+        self,
+        user_id: str,
+        category: str,
+        content: str,
+        importance: int = 3,
+        embedding: list[float] | None = None,
+        user_verified: bool = False,
+    ) -> dict[str, Any]:
+        mem_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        emb_json = json.dumps(embedding) if embedding else None
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO memories (id, user_id, category, content, importance, embedding_json, user_verified, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mem_id,
+                    user_id,
+                    category,
+                    content.strip(),
+                    max(1, min(5, int(importance))),
+                    emb_json,
+                    int(user_verified),
+                    now,
+                ),
+            )
+        return self.get_memory(mem_id)  # type: ignore[return-value]
+
+    def get_memory(self, memory_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row["id"],
+                "user_id": row["user_id"],
+                "category": row["category"],
+                "content": row["content"],
+                "importance": row["importance"],
+                "has_embedding": row["embedding_json"] is not None,
+                "user_verified": bool(row["user_verified"]),
+                "created_at": row["created_at"],
+            }
+
+    def list_memories(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, user_id, category, content, importance, embedding_json, user_verified, created_at
+                FROM memories WHERE user_id = ?
+                ORDER BY importance DESC, created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "user_id": r["user_id"],
+                "category": r["category"],
+                "content": r["content"],
+                "importance": r["importance"],
+                "has_embedding": r["embedding_json"] is not None,
+                "user_verified": bool(r["user_verified"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def search_memories(
+        self,
+        user_id: str,
+        query_text: str,
+        query_embedding: list[float] | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM memories WHERE user_id = ?", (user_id,)
+            ).fetchall()
+
+        query_terms = {t.lower() for t in query_text.split() if len(t) > 1}
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for r in rows:
+            emb = json.loads(r["embedding_json"]) if r["embedding_json"] else None
+            semantic = (
+                cosine_similarity(query_embedding, emb)
+                if query_embedding and emb
+                else 0.0
+            )
+            content_lower = r["content"].lower()
+            keyword_hits = sum(1 for term in query_terms if term in content_lower)
+            keyword_score = min(1.0, keyword_hits * 0.25)
+            importance_boost = r["importance"] * 0.08
+            identity_boost = 0.25 if r["category"] == "identity" else 0.0
+            score = semantic + keyword_score + importance_boost + identity_boost
+            scored.append(
+                (
+                    score,
+                    {
+                        "id": r["id"],
+                        "category": r["category"],
+                        "content": r["content"],
+                        "importance": r["importance"],
+                        "score": round(score, 4),
+                    },
+                )
+            )
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in scored[:limit]]
+
+    def update_memory(
+        self,
+        memory_id: str,
+        category: str | None = None,
+        content: str | None = None,
+        importance: int | None = None,
+        embedding: list[float] | None = None,
+        user_verified: bool | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_memory(memory_id)
+        if not existing:
+            return None
+        new_cat = category or existing["category"]
+        new_content = content.strip() if content else existing["content"]
+        new_imp = importance if importance is not None else existing["importance"]
+        new_ver = user_verified if user_verified is not None else existing["user_verified"]
+        with self._conn() as conn:
+            if embedding is not None:
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET category = ?, content = ?, importance = ?, embedding_json = ?, user_verified = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_cat,
+                        new_content,
+                        new_imp,
+                        json.dumps(embedding),
+                        int(new_ver),
+                        memory_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET category = ?, content = ?, importance = ?, user_verified = ?
+                    WHERE id = ?
+                    """,
+                    (new_cat, new_content, new_imp, int(new_ver), memory_id),
+                )
+        return self.get_memory(memory_id)
+
+    def delete_memory(self, memory_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            return cur.rowcount > 0
+
+    def clear_memories(self, user_id: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
+            return cur.rowcount
+
+    # --- Messages ---
+    def add_message(
+        self,
+        user_id: str,
+        role: str,
+        content: str,
+        media_type: str | None = None,
+        is_incognito: bool = False,
+    ) -> dict[str, Any]:
+        msg_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (id, user_id, role, content, media_type, is_incognito, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (msg_id, user_id, role, content, media_type, int(is_incognito), now),
+            )
+        return {
+            "id": msg_id,
+            "user_id": user_id,
+            "role": role,
+            "content": content,
+            "media_type": media_type,
+            "is_incognito": is_incognito,
+            "created_at": now,
+        }
+
+    def list_recent_messages(
+        self, user_id: str, limit: int = 12, include_incognito: bool = False
+    ) -> list[dict[str, Any]]:
+        query = """
+            SELECT * FROM messages
+            WHERE user_id = ?
+        """
+        if not include_incognito:
+            query += " AND is_incognito = 0"
+        query += " ORDER BY created_at DESC LIMIT ?"
+        with self._conn() as conn:
+            rows = conn.execute(query, (user_id, limit)).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "role": r["role"],
+                "content": r["content"],
+                "media_type": r["media_type"],
+                "is_incognito": bool(r["is_incognito"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+        items.reverse()
+        return items
+
+    # --- Reminders (Done / Pass / Snooze) ---
+    def create_reminder(
+        self, user_id: str, title: str, due_at: str, notes: str | None = None
+    ) -> dict[str, Any]:
+        rem_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO reminders (id, user_id, title, notes, due_at, status, snooze_count, pass_count, followup_sent, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, ?)
+                """,
+                (rem_id, user_id, title.strip(), notes, due_at, now, now),
+            )
+        return self.get_reminder(rem_id)  # type: ignore[return-value]
+
+    def get_reminder(self, reminder_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            r = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+            if not r:
+                return None
+            return {
+                "id": r["id"],
+                "user_id": r["user_id"],
+                "title": r["title"],
+                "notes": r["notes"],
+                "due_at": r["due_at"],
+                "status": r["status"],
+                "snooze_count": r["snooze_count"],
+                "pass_count": r["pass_count"],
+                "followup_sent": bool(r["followup_sent"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+
+    def list_reminders(
+        self, user_id: str, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT id FROM reminders WHERE user_id = ? AND status = ? ORDER BY due_at ASC",
+                    (user_id, status),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM reminders WHERE user_id = ? ORDER BY due_at ASC",
+                    (user_id,),
+                ).fetchall()
+        return [rem for r in rows if (rem := self.get_reminder(r["id"])) is not None]
+
+    def apply_reminder_action(
+        self, reminder_id: str, action: str, new_due_at: str | None = None
+    ) -> dict[str, Any] | None:
+        existing = self.get_reminder(reminder_id)
+        if not existing:
+            return None
+        now = utc_now_iso()
+        status = existing["status"]
+        snooze_count = existing["snooze_count"]
+        pass_count = existing["pass_count"]
+        due_at = existing["due_at"]
+
+        if action == "done":
+            status = "done"
+        elif action == "pass":
+            status = "passed"
+            pass_count += 1
+        elif action == "snooze":
+            status = "snoozed"
+            snooze_count += 1
+            if new_due_at:
+                due_at = new_due_at
+
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE reminders
+                SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, snooze_count, pass_count, due_at, now, reminder_id),
+            )
+        return self.get_reminder(reminder_id)
+
+    def mark_reminder_followup_sent(self, reminder_id: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE reminders SET followup_sent = 1, updated_at = ? WHERE id = ?",
+                (utc_now_iso(), reminder_id),
+            )
+
+    # --- Emergency Contacts & SOS ---
+    def add_emergency_contact(
+        self,
+        user_id: str,
+        contact_name: str,
+        phone_number: str,
+        relation: str | None,
+        priority: int,
+    ) -> dict[str, Any]:
+        cid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO emergency_contacts (id, user_id, contact_name, phone_number, relation, priority, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (cid, user_id, contact_name.strip(), phone_number.strip(), relation, priority, now),
+            )
+        return {
+            "id": cid,
+            "user_id": user_id,
+            "contact_name": contact_name.strip(),
+            "phone_number": phone_number.strip(),
+            "relation": relation,
+            "priority": priority,
+            "created_at": now,
+        }
+
+    def list_emergency_contacts(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM emergency_contacts WHERE user_id = ? ORDER BY priority ASC, created_at ASC",
+                (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_emergency_contact(self, contact_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM emergency_contacts WHERE id = ?", (contact_id,))
+            return cur.rowcount > 0
+
+    def log_sos_event(
+        self,
+        user_id: str,
+        latitude: float,
+        longitude: float,
+        message: str,
+        notified_contacts: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        eid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO sos_events (id, user_id, latitude, longitude, message, notified_contacts_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    eid,
+                    user_id,
+                    latitude,
+                    longitude,
+                    message,
+                    json.dumps(notified_contacts, ensure_ascii=False),
+                    now,
+                ),
+            )
+        return {
+            "id": eid,
+            "user_id": user_id,
+            "latitude": latitude,
+            "longitude": longitude,
+            "message": message,
+            "notified_contacts": notified_contacts,
+            "created_at": now,
+        }
+
+    # --- Friend Radar & Social Goals ---
+    def upsert_radar_location(
+        self,
+        user_id: str,
+        latitude: float,
+        longitude: float,
+        current_goal: str | None,
+        is_visible: bool,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO radar_locations (user_id, latitude, longitude, current_goal, is_visible, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    current_goal = excluded.current_goal,
+                    is_visible = excluded.is_visible,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, latitude, longitude, current_goal, int(is_visible), now),
+            )
+        return {
+            "user_id": user_id,
+            "current_goal": current_goal,
+            "is_visible": is_visible,
+            "updated_at": now,
+        }
+
+    def list_visible_radar_users(self, exclude_user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.user_id, r.latitude, r.longitude, r.current_goal, r.updated_at, u.display_name, u.radar_opt_in
+                FROM radar_locations r
+                JOIN users u ON u.id = r.user_id
+                WHERE r.is_visible = 1 AND u.radar_opt_in = 1 AND r.user_id != ?
+                """,
+                (exclude_user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_radar_location(self, user_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM radar_locations WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_friend_request(self, requester_id: str, addressee_id: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM friendships
+                WHERE (requester_id = ? AND addressee_id = ?)
+                   OR (requester_id = ? AND addressee_id = ?)
+                """,
+                (requester_id, addressee_id, addressee_id, requester_id),
+            ).fetchone()
+            if existing:
+                return self._row_to_friendship(existing)
+            fid = str(uuid.uuid4())
+            conn.execute(
+                """
+                INSERT INTO friendships (id, requester_id, addressee_id, status, share_exact_location, location_expires_at, created_at)
+                VALUES (?, ?, ?, 'pending', 0, NULL, ?)
+                """,
+                (fid, requester_id, addressee_id, now),
+            )
+            row = conn.execute("SELECT * FROM friendships WHERE id = ?", (fid,)).fetchone()
+            return self._row_to_friendship(row)
+
+    def respond_friend_request(
+        self, friendship_id: str, acting_user_id: str, decision: str
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM friendships WHERE id = ?", (friendship_id,)
+            ).fetchone()
+            if not row:
+                return None
+            if row["addressee_id"] != acting_user_id:
+                raise PermissionError("Only the addressee can respond to a friend request.")
+            conn.execute(
+                "UPDATE friendships SET status = ? WHERE id = ?", (decision, friendship_id)
+            )
+            updated = conn.execute(
+                "SELECT * FROM friendships WHERE id = ?", (friendship_id,)
+            ).fetchone()
+            return self._row_to_friendship(updated)
+
+    def update_friend_location_sharing(
+        self,
+        friendship_id: str,
+        acting_user_id: str,
+        share_exact: bool,
+        expires_at: str | None,
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM friendships WHERE id = ?", (friendship_id,)
+            ).fetchone()
+            if not row:
+                return None
+            if acting_user_id not in (row["requester_id"], row["addressee_id"]):
+                raise PermissionError("User is not part of this friendship.")
+            if row["status"] != "accepted":
+                raise ValueError("Friendship must be accepted before sharing exact location.")
+            conn.execute(
+                """
+                UPDATE friendships
+                SET share_exact_location = ?, location_expires_at = ?
+                WHERE id = ?
+                """,
+                (int(share_exact), expires_at if share_exact else None, friendship_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM friendships WHERE id = ?", (friendship_id,)
+            ).fetchone()
+            return self._row_to_friendship(updated)
+
+    def list_friendships(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT f.*, u1.display_name AS requester_name, u2.display_name AS addressee_name
+                FROM friendships f
+                JOIN users u1 ON u1.id = f.requester_id
+                JOIN users u2 ON u2.id = f.addressee_id
+                WHERE f.requester_id = ? OR f.addressee_id = ?
+                ORDER BY f.created_at DESC
+                """,
+                (user_id, user_id),
+            ).fetchall()
+        results = []
+        for r in rows:
+            item = self._row_to_friendship(r)
+            item["requester_name"] = r["requester_name"]
+            item["addressee_name"] = r["addressee_name"]
+            results.append(item)
+        return results
+
+    @staticmethod
+    def _row_to_friendship(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "requester_id": row["requester_id"],
+            "addressee_id": row["addressee_id"],
+            "status": row["status"],
+            "share_exact_location": bool(row["share_exact_location"]),
+            "location_expires_at": row["location_expires_at"],
+            "created_at": row["created_at"],
+        }
+
+    def add_shared_goal(self, user_id: str, title: str, category: str) -> dict[str, Any]:
+        gid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO shared_goals (id, user_id, title, category, completed, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (gid, user_id, title.strip(), category.strip(), now),
+            )
+        return {
+            "id": gid,
+            "user_id": user_id,
+            "title": title.strip(),
+            "category": category.strip(),
+            "completed": False,
+            "created_at": now,
+        }
+
+    def list_shared_goals(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM shared_goals WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "user_id": r["user_id"],
+                "title": r["title"],
+                "category": r["category"],
+                "completed": bool(r["completed"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]

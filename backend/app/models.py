@@ -1,0 +1,138 @@
+"""Pydantic schemas for Virtual Mum API."""
+
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+BaselineRole = Literal[
+    "warm_companion", "encouraging_friend", "calm_organizer", "roasting_mum"
+]
+ReminderStatus = Literal["pending", "done", "passed", "snoozed"]
+MemoryCategory = Literal[
+    "identity", "goal", "habit", "preference", "schedule", "wellbeing", "general"
+]
+
+
+class UserCreateRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=100)
+    locale: str = Field(default="ar_eg", max_length=20)
+    baseline_role: BaselineRole = "warm_companion"
+    radar_opt_in: bool = False
+    incognito_default: bool = False
+    location_consent: bool = False
+
+
+class UserUpdateConsentRequest(BaseModel):
+    radar_opt_in: Optional[bool] = None
+    incognito_default: Optional[bool] = None
+    location_consent: Optional[bool] = None
+
+
+class PersonaBaselineUpdateRequest(BaseModel):
+    baseline_role: BaselineRole
+
+
+class PersonaTraits(BaseModel):
+    preferred_language: str = "ar_eg"
+    humor_level: int = Field(default=2, ge=1, le=5)
+    formality_level: int = Field(default=2, ge=1, le=5)
+    response_length: Literal["concise", "balanced", "detailed"] = "balanced"
+    encouragement_style: Literal[
+        "gentle_practical", "playful_upbeat", "calm_direct", "tough_love_roast"
+    ] = "gentle_practical"
+    check_in_frequency: Literal["low", "medium", "high"] = "medium"
+    confidence_score: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+class ChatRequest(BaseModel):
+    user_id: str
+    message: str = ""
+    is_incognito: Optional[bool] = None
+    image_base64: Optional[str] = None
+    image_mime_type: Optional[str] = None
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    client_timezone_iso: Optional[str] = None
+
+
+class MemoryCreateRequest(BaseModel):
+    user_id: str
+    category: MemoryCategory = "general"
+    content: str = Field(..., min_length=1, max_length=1000)
+    importance: int = Field(default=3, ge=1, le=5)
+    user_verified: bool = True
+
+
+class MemoryUpdateRequest(BaseModel):
+    category: Optional[MemoryCategory] = None
+    content: Optional[str] = Field(default=None, min_length=1, max_length=1000)
+    importance: Optional[int] = Field(default=None, ge=1, le=5)
+    user_verified: Optional[bool] = None
+
+
+class ReminderCreateRequest(BaseModel):
+    user_id: str
+    title: str = Field(..., min_length=1, max_length=250)
+    due_at: str = Field(..., description="ISO-8601 timestamp")
+    notes: Optional[str] = None
+
+
+class ReminderActionRequest(BaseModel):
+    action: Literal["done", "pass", "snooze"]
+    snooze_minutes: int = Field(default=15, ge=5, le=1440)
+
+
+class EmergencyContactCreateRequest(BaseModel):
+    user_id: str
+    contact_name: str = Field(..., min_length=1, max_length=100)
+    phone_number: str = Field(..., min_length=3, max_length=30)
+    relation: Optional[str] = None
+    priority: int = Field(default=1, ge=1, le=10)
+
+
+class SosTriggerRequest(BaseModel):
+    user_id: str
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+    location_consent_confirmed: bool
+    custom_message: Optional[str] = None
+
+
+class RadarPresenceRequest(BaseModel):
+    user_id: str
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+    current_goal: Optional[str] = Field(default=None, max_length=160)
+    is_visible: bool = True
+
+
+class FriendRequestCreate(BaseModel):
+    requester_id: str
+    addressee_id: str
+
+
+class FriendRequestRespond(BaseModel):
+    user_id: str
+    decision: Literal["accepted", "rejected"]
+
+
+class FriendLocationShareUpdate(BaseModel):
+    user_id: str
+    share_exact_location: bool
+    duration_minutes: int = Field(default=30, ge=5, le=240)
+
+
+class SharedGoalCreateRequest(BaseModel):
+    user_id: str
+    title: str = Field(..., min_length=1, max_length=200)
+    category: str = Field(default="study", max_length=50)
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    is_incognito: bool
+    crisis_support: Optional[dict[str, Any]] = None
+    created_reminders: list[dict[str, Any]] = Field(default_factory=list)
+    saved_memories: list[dict[str, Any]] = Field(default_factory=list)
+    persona_traits: dict[str, Any] = Field(default_factory=dict)
+    retrieved_memory_count: int = 0

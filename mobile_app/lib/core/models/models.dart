@@ -1,0 +1,291 @@
+class UserProfile {
+  final String id;
+  final String displayName;
+  final String locale;
+  final String baselineRole;
+  final bool radarOptIn;
+  final bool incognitoDefault;
+  final bool locationConsent;
+
+  const UserProfile({
+    required this.id,
+    required this.displayName,
+    required this.locale,
+    required this.baselineRole,
+    required this.radarOptIn,
+    required this.incognitoDefault,
+    required this.locationConsent,
+  });
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    return UserProfile(
+      id: json['id'] as String,
+      displayName: json['display_name'] as String,
+      locale: (json['locale'] as String?) ?? 'ar_eg',
+      baselineRole: (json['baseline_role'] as String?) ?? 'warm_companion',
+      radarOptIn: (json['radar_opt_in'] as bool?) ?? false,
+      incognitoDefault: (json['incognito_default'] as bool?) ?? false,
+      locationConsent: (json['location_consent'] as bool?) ?? false,
+    );
+  }
+}
+
+class PersonaProfile {
+  final String userId;
+  final String baselineRole;
+  final Map<String, dynamic> traits;
+  final int interactionCount;
+  final String updatedAt;
+
+  const PersonaProfile({
+    required this.userId,
+    required this.baselineRole,
+    required this.traits,
+    required this.interactionCount,
+    required this.updatedAt,
+  });
+
+  factory PersonaProfile.fromJson(Map<String, dynamic> json) {
+    return PersonaProfile(
+      userId: json['user_id'] as String,
+      baselineRole: (json['baseline_role'] as String?) ?? 'warm_companion',
+      traits: Map<String, dynamic>.from(
+        (json['traits'] as Map<dynamic, dynamic>?) ?? const {},
+      ),
+      interactionCount: (json['interaction_count'] as int?) ?? 0,
+      updatedAt: (json['updated_at'] as String?) ?? '',
+    );
+  }
+}
+
+class CrisisSupportCard {
+  final String title;
+  final String message;
+  final List<Map<String, dynamic>> actions;
+
+  const CrisisSupportCard({
+    required this.title,
+    required this.message,
+    required this.actions,
+  });
+
+  factory CrisisSupportCard.fromJson(Map<String, dynamic> json) {
+    return CrisisSupportCard(
+      title: (json['title'] as String?) ?? '',
+      message: (json['message'] as String?) ?? '',
+      actions: ((json['actions'] as List<dynamic>?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList(),
+    );
+  }
+}
+
+class ChatMessageModel {
+  final String id;
+  final String role;
+  final String content;
+  final String? mediaType;
+  final bool isIncognito;
+  final String createdAt;
+  final CrisisSupportCard? crisisSupport;
+
+  const ChatMessageModel({
+    required this.id,
+    required this.role,
+    required this.content,
+    this.mediaType,
+    required this.isIncognito,
+    required this.createdAt,
+    this.crisisSupport,
+  });
+
+  factory ChatMessageModel.fromJson(Map<String, dynamic> json) {
+    return ChatMessageModel(
+      id: (json['id'] as String?) ?? '',
+      role: (json['role'] as String?) ?? 'assistant',
+      content: (json['content'] as String?) ?? '',
+      mediaType: json['media_type'] as String?,
+      isIncognito: (json['is_incognito'] as bool?) ?? false,
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+}
+
+class ReminderModel {
+  final String id;
+  final String title;
+  final String? notes;
+  final String dueAt;
+  final String status;
+  final int snoozeCount;
+  final int passCount;
+
+  const ReminderModel({
+    required this.id,
+    required this.title,
+    this.notes,
+    required this.dueAt,
+    required this.status,
+    required this.snoozeCount,
+    required this.passCount,
+  });
+
+  factory ReminderModel.fromJson(Map<String, dynamic> json) {
+    return ReminderModel(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      notes: json['notes'] as String?,
+      dueAt: json['due_at'] as String,
+      status: (json['status'] as String?) ?? 'pending',
+      snoozeCount: (json['snooze_count'] as int?) ?? 0,
+      passCount: (json['pass_count'] as int?) ?? 0,
+    );
+  }
+}
+
+class MemoryModel {
+  final String id;
+  final String category;
+  final String content;
+  final int importance;
+  final bool userVerified;
+  final String createdAt;
+
+  const MemoryModel({
+    required this.id,
+    required this.category,
+    required this.content,
+    required this.importance,
+    required this.userVerified,
+    required this.createdAt,
+  });
+
+  factory MemoryModel.fromJson(Map<String, dynamic> json) {
+    return MemoryModel(
+      id: json['id'] as String,
+      category: (json['category'] as String?) ?? 'general',
+      content: json['content'] as String,
+      importance: (json['importance'] as int?) ?? 3,
+      userVerified: (json['user_verified'] as bool?) ?? false,
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+}
+
+class EmergencyContactModel {
+  final String id;
+  final String contactName;
+  final String phoneNumber;
+  final String? relation;
+  final int priority;
+
+  const EmergencyContactModel({
+    required this.id,
+    required this.contactName,
+    required this.phoneNumber,
+    this.relation,
+    required this.priority,
+  });
+
+  factory EmergencyContactModel.fromJson(Map<String, dynamic> json) {
+    return EmergencyContactModel(
+      id: json['id'] as String,
+      contactName: json['contact_name'] as String,
+      phoneNumber: json['phone_number'] as String,
+      relation: json['relation'] as String?,
+      priority: (json['priority'] as int?) ?? 1,
+    );
+  }
+}
+
+class NearbyUserModel {
+  final String userId;
+  final String displayName;
+  final String distanceLabel;
+  final String? currentGoal;
+  final String friendshipStatus;
+  final String? friendshipId;
+  final Map<String, dynamic>? exactLocation;
+
+  const NearbyUserModel({
+    required this.userId,
+    required this.displayName,
+    required this.distanceLabel,
+    this.currentGoal,
+    required this.friendshipStatus,
+    this.friendshipId,
+    this.exactLocation,
+  });
+
+  factory NearbyUserModel.fromJson(Map<String, dynamic> json) {
+    return NearbyUserModel(
+      userId: json['user_id'] as String,
+      displayName: json['display_name'] as String,
+      distanceLabel: (json['distance_label'] as String?) ?? '~?',
+      currentGoal: json['current_goal'] as String?,
+      friendshipStatus: (json['friendship_status'] as String?) ?? 'none',
+      friendshipId: json['friendship_id'] as String?,
+      exactLocation: json['exact_location'] != null
+          ? Map<String, dynamic>.from(json['exact_location'] as Map)
+          : null,
+    );
+  }
+}
+
+class FriendshipModel {
+  final String id;
+  final String requesterId;
+  final String addresseeId;
+  final String requesterName;
+  final String addresseeName;
+  final String status;
+  final bool shareExactLocation;
+  final String? locationExpiresAt;
+
+  const FriendshipModel({
+    required this.id,
+    required this.requesterId,
+    required this.addresseeId,
+    required this.requesterName,
+    required this.addresseeName,
+    required this.status,
+    required this.shareExactLocation,
+    this.locationExpiresAt,
+  });
+
+  factory FriendshipModel.fromJson(Map<String, dynamic> json) {
+    return FriendshipModel(
+      id: json['id'] as String,
+      requesterId: json['requester_id'] as String,
+      addresseeId: json['addressee_id'] as String,
+      requesterName: (json['requester_name'] as String?) ?? '',
+      addresseeName: (json['addressee_name'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'pending',
+      shareExactLocation: (json['share_exact_location'] as bool?) ?? false,
+      locationExpiresAt: json['location_expires_at'] as String?,
+    );
+  }
+}
+
+class SharedGoalModel {
+  final String id;
+  final String title;
+  final String category;
+  final bool completed;
+
+  const SharedGoalModel({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.completed,
+  });
+
+  factory SharedGoalModel.fromJson(Map<String, dynamic> json) {
+    return SharedGoalModel(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      category: (json['category'] as String?) ?? 'study',
+      completed: (json['completed'] as bool?) ?? false,
+    );
+  }
+}

@@ -1,0 +1,26 @@
+# Secrets & local environment
+.env
+backend/.env
+**/.env
+
+# Local Windows Python deps & caches
+backend/.deps/
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+backend/.pytest_cache/
+
+# Local SQLite databases
+*.db
+backend/*.db
+
+# Flutter build & tool artifacts
+mobile_app/.dart_tool/
+mobile_app/build/
+mobile_app/.flutter-plugins
+mobile_app/.flutter-plugins-dependencies
+mobile_app/.idea/
+mobile_app/*.iml
+.vscode/

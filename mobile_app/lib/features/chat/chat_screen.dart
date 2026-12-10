@@ -1,0 +1,657 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../core/api/api_client.dart';
+import '../../core/models/models.dart';
+import '../../core/services/notification_service.dart';
+import '../../core/theme/app_theme.dart';
+
+const List<String> _kWaitingTipsAndFacts = [
+  '💧 نصيحة: قوم اشرب كوباية مية دلوقتي — مخك 75% منه مية مش قهوة!',
+  '🍎 نصيحة: لو مكلتش وجبة مفيدة النهارده، جسمك بيدور عليك في سجل المفقودين!',
+  '🐙 معلومة مضحكة: الأخطبوط عنده 3 قلوب، ومع ذلك لسه أهدى مننا وقت المذاكرة.',
+  '👀 نصيحة سريعة: افرد ضهرك وابعد عن الشاشة 20 ثانية — الرقبة ملهاش قطع غيار!',
+  '🍌 معلومة إثرائية: الموز علميًا يُعتبر "توت" (Berry)، بينما الفراولة لأ!',
+  '🍯 معلومة إثرائية: العسل الطبيعي عمره ما بيفسد؛ وُجد عسل صالح من آلاف السنين في مقابر الفراعنة!',
+  '😴 نصيحة: قيلولة 20 دقيقة بترفع تركيزك أحسن من فنجان قهوة زيادة.',
+  '🦩 معلومة مضحكة: طائر الفلامنجو بيتولد لونه رمادي، وبياخد لونه الوردي من الأكل اللي بياكله!',
+];
+
+class ChatScreen extends StatefulWidget {
+  final VirtualMumApiClient apiClient;
+  final UserProfile user;
+  final void Function(UserProfile updated)? onUserUpdated;
+  final VoidCallback onRemindersOrMemoriesUpdated;
+
+  const ChatScreen({
+    super.key,
+    required this.apiClient,
+    required this.user,
+    this.onUserUpdated,
+    required this.onRemindersOrMemoriesUpdated,
+  });
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final _controller = TextEditingController();
+  final _scrollController = ScrollController();
+  final _picker = ImagePicker();
+  final List<ChatMessageModel> _messages = [];
+  bool _loadingHistory = true;
+  bool _sending = false;
+  bool _takingLong = false;
+  int _tipIndex = 0;
+  Timer? _longWaitTimer;
+  Timer? _tipCycleTimer;
+  bool _incognito = false;
+  bool _switchingRole = false;
+  String? _pendingImageBase64;
+  String? _pendingImageName;
+  CrisisSupportCard? _activeCrisisCard;
+
+  bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
+
+  @override
+  void initState() {
+    super.initState();
+    _incognito = widget.user.incognitoDefault;
+    _loadHistory();
+  }
+
+  @override
+  void dispose() {
+    _stopWaitingTimers();
+    _controller.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _startWaitingTimers() {
+    _stopWaitingTimers();
+    _takingLong = false;
+    _tipIndex = DateTime.now().second % _kWaitingTipsAndFacts.length;
+    _longWaitTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted || !_sending) return;
+      setState(() => _takingLong = true);
+      _scrollToBottom();
+      _tipCycleTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+        if (!mounted || !_sending) return;
+        setState(() {
+          _tipIndex = (_tipIndex + 1) % _kWaitingTipsAndFacts.length;
+        });
+      });
+    });
+  }
+
+  void _stopWaitingTimers() {
+    _longWaitTimer?.cancel();
+    _longWaitTimer = null;
+    _tipCycleTimer?.cancel();
+    _tipCycleTimer = null;
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final msgs = await widget.apiClient.getMessages(widget.user.id);
+      if (mounted) {
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll(msgs);
+          _loadingHistory = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingHistory = false);
+    }
+  }
+
+  Future<void> _toggleRoastingMode(bool enabled) async {
+    if (_switchingRole) return;
+    setState(() => _switchingRole = true);
+    try {
+      final nextRole = enabled ? 'roasting_mum' : 'warm_companion';
+      final updated = await widget.apiClient.updateBaselineRole(
+        widget.user.id,
+        nextRole,
+      );
+      widget.onUserUpdated?.call(updated);
+      widget.onRemindersOrMemoriesUpdated();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              enabled
+                  ? 'تم تفعيل وضع العصبي / Roasting 🔥 جهّز نفسك للتهزيق اللطيف!'
+                  : 'تم الرجوع للوضع الدافئ الودود ❤️',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تغيير النمط: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _switchingRole = false);
+    }
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 75,
+        maxWidth: 1280,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      setState(() {
+        _pendingImageBase64 = base64Encode(bytes);
+        _pendingImageName = picked.name;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر اختيار الصورة: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _send([String? quickPrompt]) async {
+    final text = (quickPrompt ?? _controller.text).trim();
+    if (text.isEmpty && _pendingImageBase64 == null) return;
+    if (_sending) return;
+
+    final imageB64 = _pendingImageBase64;
+    if (quickPrompt == null) _controller.clear();
+
+    setState(() {
+      _sending = true;
+      _pendingImageBase64 = null;
+      _pendingImageName = null;
+      _messages.add(
+        ChatMessageModel(
+          id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+          role: 'user',
+          content: text.isEmpty ? '[صورة مرفقة]' : text,
+          mediaType: imageB64 != null ? 'image' : null,
+          isIncognito: _incognito,
+          createdAt: DateTime.now().toIso8601String(),
+        ),
+      );
+    });
+    _startWaitingTimers();
+    _scrollToBottom();
+
+    try {
+      final res = await widget.apiClient.sendChat(
+        userId: widget.user.id,
+        message: text,
+        isIncognito: _incognito,
+        imageBase64: imageB64,
+        imageMimeType: imageB64 != null ? 'image/jpeg' : null,
+      );
+
+      for (final rem in res.createdReminders) {
+        final parsed = DateTime.tryParse(rem.dueAt);
+        if (parsed != null) {
+          await NotificationService.instance.scheduleReminder(
+            reminderId: rem.id,
+            title: rem.title,
+            dueAt: parsed,
+            notes: rem.notes,
+          );
+        }
+      }
+
+      if (res.createdReminders.isNotEmpty || res.savedMemories.isNotEmpty) {
+        widget.onRemindersOrMemoriesUpdated();
+      }
+
+      if (mounted) {
+        setState(() {
+          _activeCrisisCard = res.crisisSupport;
+          _messages.add(
+            ChatMessageModel(
+              id: 'reply-${DateTime.now().millisecondsSinceEpoch}',
+              role: 'assistant',
+              content: res.reply,
+              isIncognito: res.isIncognito,
+              createdAt: DateTime.now().toIso8601String(),
+              crisisSupport: res.crisisSupport,
+            ),
+          );
+        });
+        _scrollToBottom();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _messages.add(
+            ChatMessageModel(
+              id: 'err-${DateTime.now().millisecondsSinceEpoch}',
+              role: 'assistant',
+              content: 'حدث خطأ أثناء الاتصال بالذكاء الاصطناعي: $e',
+              isIncognito: true,
+              createdAt: DateTime.now().toIso8601String(),
+            ),
+          );
+        });
+      }
+    } finally {
+      _stopWaitingTimers();
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _takingLong = false;
+        });
+      }
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'أهلاً ${widget.user.displayName} 👋',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      _isRoasting
+                          ? 'وضع العصبي 🔥 شغّال — مفيش دلع النهارده!'
+                          : 'اسألني، شاركني يومك، أو قل لي "فكرني..."',
+                      style: TextStyle(
+                        color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              FilterChip(
+                selected: _isRoasting,
+                selectedColor: AppTheme.coral.withValues(alpha: 0.28),
+                label: const Text('العصبي 🔥'),
+                onSelected: _switchingRole ? null : _toggleRoastingMode,
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                selected: _incognito,
+                label: Text(_incognito ? 'Incognito ON' : 'Memory ON'),
+                avatar: Icon(
+                  _incognito ? Icons.visibility_off : Icons.psychology_alt,
+                  size: 16,
+                ),
+                onSelected: (v) => setState(() => _incognito = v),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Row(
+            children: [
+              _QuickChip(
+                label: 'فكرني بكرة الساعة 8 أذاكر',
+                onTap: () => _send('فكرني بكرة الساعة 8 أذاكر'),
+              ),
+              const SizedBox(width: 8),
+              _QuickChip(
+                label: 'أنا مضغوط النهارده، رتب لي يومي',
+                onTap: () => _send('أنا مضغوط النهارده، ساعدني أرتب يومي'),
+              ),
+              const SizedBox(width: 8),
+              _QuickChip(
+                label: 'مكسل أعمل أي حاجة، هزّقني 😂',
+                onTap: () => _send('مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
+              ),
+              const SizedBox(width: 8),
+              _QuickChip(
+                label: 'بتتذكر عني إيه؟',
+                onTap: () => _send('إيه الحاجات اللي فاكرها عني؟'),
+              ),
+            ],
+          ),
+        ),
+        if (_activeCrisisCard != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Card(
+              color: AppTheme.danger.withValues(alpha: 0.16),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _activeCrisisCard!.title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.cream,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(_activeCrisisCard!.message),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: _activeCrisisCard!.actions.map((act) {
+                        final phone = act['phone'] as String?;
+                        final url = act['url'] as String?;
+                        return ActionChip(
+                          label: Text(act['label'].toString()),
+                          onPressed: () {
+                            if (phone != null) {
+                              launchUrl(Uri.parse('tel:$phone'));
+                            } else if (url != null) {
+                              launchUrl(Uri.parse(url));
+                            }
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: _loadingHistory
+              ? const Center(child: CircularProgressIndicator())
+              : (_messages.isEmpty && !_sending)
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'ابدأ محادثتك الأولى مع Virtual Mum.\nيمكنك إرسال نص أو صورة أو طلب تذكير.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: AppTheme.mutedText),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      itemCount: _messages.length + (_sending ? 1 : 0),
+                      itemBuilder: (context, idx) {
+                        if (_sending && idx == _messages.length) {
+                          return _TypingIndicatorBubble(
+                            takingLong: _takingLong,
+                            tipText: _kWaitingTipsAndFacts[_tipIndex],
+                          );
+                        }
+                        final msg = _messages[idx];
+                        final isUser = msg.role == 'user';
+                        return Align(
+                          alignment: isUser
+                              ? AlignmentDirectional.centerEnd
+                              : AlignmentDirectional.centerStart,
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(vertical: 5),
+                            padding: const EdgeInsets.all(14),
+                            constraints: BoxConstraints(
+                              maxWidth: MediaQuery.of(context).size.width * 0.78,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isUser
+                                  ? AppTheme.coral.withValues(alpha: 0.22)
+                                  : AppTheme.cardSurface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (msg.mediaType == 'image')
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 4),
+                                    child: Text(
+                                      '📷 صورة مرفقة',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.teal,
+                                      ),
+                                    ),
+                                  ),
+                                Text(
+                                  msg.content,
+                                  style: const TextStyle(height: 1.4),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+        ),
+        if (_pendingImageName != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Chip(
+              label: Text('صورة جاهزة: $_pendingImageName'),
+              onDeleted: () => setState(() {
+                _pendingImageBase64 = null;
+                _pendingImageName = null;
+              }),
+            ),
+          ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: _pickImage,
+                  tooltip: 'إرفاق صورة',
+                  icon: const Icon(Icons.image_outlined, color: AppTheme.teal),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _send(),
+                    decoration: const InputDecoration(
+                      hintText: 'اكتب رسالتك أو طلب التذكير...',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _sending ? null : () => _send(),
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppTheme.coral,
+                    foregroundColor: AppTheme.midnight,
+                  ),
+                  icon: _sending
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TypingIndicatorBubble extends StatefulWidget {
+  final bool takingLong;
+  final String tipText;
+
+  const _TypingIndicatorBubble({
+    required this.takingLong,
+    required this.tipText,
+  });
+
+  @override
+  State<_TypingIndicatorBubble> createState() => _TypingIndicatorBubbleState();
+}
+
+class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.78,
+        ),
+        decoration: BoxDecoration(
+          color: AppTheme.cardSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: AppTheme.teal.withValues(alpha: 0.28),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedBuilder(
+                  animation: _anim,
+                  builder: (context, _) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: List.generate(3, (i) {
+                        final phase = (_anim.value - i * 0.2) % 1.0;
+                        final bounce =
+                            phase < 0.5 ? (1.0 - (phase - 0.25).abs() * 4) : 0.0;
+                        final offset = bounce.clamp(0.0, 1.0) * -5.0;
+                        return Transform.translate(
+                          offset: Offset(0, offset),
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: AppTheme.teal,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        );
+                      }),
+                    );
+                  },
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'بيكتبلك...',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                ),
+              ],
+            ),
+            if (widget.takingLong) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'It will take a long time ⏳ — خد المعلومة دي على ما أخلص:',
+                style: TextStyle(
+                  color: AppTheme.coral,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 350),
+                child: Text(
+                  widget.tipText,
+                  key: ValueKey(widget.tipText),
+                  style: const TextStyle(
+                    color: AppTheme.cream,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickChip extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _QuickChip({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ActionChip(
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      onPressed: onTap,
+    );
+  }
+}
