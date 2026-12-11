@@ -601,3 +601,39 @@ def test_legacy_sqlite_migration_adds_google_and_email_columns(tmp_path: Path) -
     assert old_user["email_notifications"] is False
     assert old_user["email"] is None
 
+
+def test_gemini_503_fallback_and_image_payload() -> None:
+    from types import SimpleNamespace
+    from app.gemini_service import GeminiAIClient
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeInteractions:
+        def create(self, **kwargs: Any) -> Any:
+            calls.append(kwargs)
+            if kwargs["model"] == "gemini-3.5-flash-lite":
+                raise RuntimeError(
+                    "Error code: 503 - {'error': {'message': 'high demand', 'code': 'service_unavailable'}}"
+                )
+            return SimpleNamespace(steps=[], output_text="شايفة صورة حمراء جميلة!")
+
+    client = GeminiAIClient.__new__(GeminiAIClient)
+    client.settings = Settings(gemini_api_key="test-key", gemini_chat_model="gemini-3.5-flash-lite")
+    client.client = SimpleNamespace(interactions=_FakeInteractions())
+
+    reply = client.run_chat_turn(
+        system_instruction="sys",
+        user_text="",
+        recent_messages=[],
+        image_base64="AAAA",
+        image_mime_type="image/png",
+        audio_base64=None,
+        audio_mime_type=None,
+        tool_executor=lambda name, args: {},
+    )
+    assert reply == "شايفة صورة حمراء جميلة!"
+    assert [c["model"] for c in calls] == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    last_content = calls[-1]["input"][-1]["content"]
+    assert last_content[1] == {"type": "image", "data": "AAAA", "mime_type": "image/png"}
+
+

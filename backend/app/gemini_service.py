@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import time
 from typing import Any, Callable, Protocol
 
 import httpx2
@@ -311,7 +312,10 @@ class GeminiAIClient:
             user_content.append(
                 {
                     "type": "text",
-                    "text": "Please review the attached media in context of our conversation.",
+                    "text": (
+                        "Please describe what you see in the attached image and respond "
+                        "helpfully in the user's preferred language and active persona style."
+                    ),
                 }
             )
 
@@ -335,12 +339,19 @@ class GeminiAIClient:
 
         history.append({"type": "user_input", "content": user_content})
 
+        fallback_pool = (
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+        )
         candidate_models = [self.settings.gemini_chat_model]
-        if self.settings.gemini_chat_model != "gemini-3.5-flash-lite":
-            candidate_models.append("gemini-3.5-flash-lite")
+        for fallback_model in fallback_pool:
+            if fallback_model not in candidate_models:
+                candidate_models.append(fallback_model)
 
         last_exc: Exception | None = None
-        for model_name in candidate_models:
+        for idx, model_name in enumerate(candidate_models):
             turn_history = list(history)
             gen_cfg = (
                 {"thinking_level": "low"}
@@ -401,8 +412,10 @@ class GeminiAIClient:
                 err_str = str(exc).lower()
                 if any(
                     marker in err_str
-                    for marker in ("503", "429", "high demand", "service_unavailable", "timeout", "timed out")
+                    for marker in ("503", "429", "high demand", "service_unavailable", "unavailable", "timeout", "timed out")
                 ):
+                    if idx + 1 < len(candidate_models):
+                        time.sleep(0.5)
                     continue
                 raise
 
@@ -426,22 +439,33 @@ class GeminiAIClient:
             f"User message: {user_text}\n"
             f"Assistant reply: {assistant_reply}\n"
         )
-        interaction = self.client.interactions.create(
-            model="gemini-3.5-flash-lite",
-            store=False,
-            system_instruction=(
-                "You output strict JSON updates for an adaptive companion persona profile. "
-                "Be conservative: only shift humor or formality by -1 or +1 when clearly signaled."
-            ),
-            input=analysis_prompt,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": _PERSONA_EVOLUTION_SCHEMA,
-            },
-        )
-        raw = getattr(interaction, "output_text", None) or "{}"
-        return json.loads(raw)
+        for model_name in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"):
+            try:
+                interaction = self.client.interactions.create(
+                    model=model_name,
+                    store=False,
+                    system_instruction=(
+                        "You output strict JSON updates for an adaptive companion persona profile. "
+                        "Be conservative: only shift humor or formality by -1 or +1 when clearly signaled."
+                    ),
+                    input=analysis_prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": _PERSONA_EVOLUTION_SCHEMA,
+                    },
+                )
+                raw = getattr(interaction, "output_text", None) or "{}"
+                return json.loads(raw)
+            except Exception as exc:
+                err_str = str(exc).lower()
+                if any(
+                    marker in err_str
+                    for marker in ("503", "429", "high demand", "service_unavailable", "unavailable", "timeout", "timed out")
+                ):
+                    continue
+                raise
+        return {}
 
 
 def apply_bounded_persona_update(

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 class UserProfile {
   final String id;
   final String displayName;
@@ -103,6 +105,7 @@ class ChatMessageModel {
   final bool isIncognito;
   final String createdAt;
   final CrisisSupportCard? crisisSupport;
+  final Uint8List? localImageBytes;
 
   const ChatMessageModel({
     required this.id,
@@ -112,6 +115,7 @@ class ChatMessageModel {
     required this.isIncognito,
     required this.createdAt,
     this.crisisSupport,
+    this.localImageBytes,
   });
 
   factory ChatMessageModel.fromJson(Map<String, dynamic> json) {

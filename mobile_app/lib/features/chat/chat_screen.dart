@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,6 +8,7 @@ import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/image_helper.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
   '💧 نصيحة: قوم اشرب كوباية مية دلوقتي — مخك 75% منه مية مش قهوة!',
@@ -52,7 +53,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _incognito = false;
   bool _switchingRole = false;
   String? _pendingImageBase64;
+  String? _pendingImageMimeType;
   String? _pendingImageName;
+  Uint8List? _pendingImageBytes;
   CrisisSupportCard? _activeCrisisCard;
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
@@ -150,14 +153,34 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final picked = await _picker.pickImage(
         source: ImageSource.gallery,
-        imageQuality: 75,
+        imageQuality: 80,
         maxWidth: 1280,
       );
       if (picked == null) return;
-      final bytes = await picked.readAsBytes();
+      final rawBytes = await picked.readAsBytes();
+      if (rawBytes.isEmpty) {
+        throw Exception('الملف فارغ');
+      }
+      final prepared = await prepareImageForUpload(
+        rawBytes,
+        filename: picked.name,
+      );
+      // Vercel Serverless request body limit is 4.5 MB (base64 adds ~33% overhead)
+      if (prepared.bytes.lengthInBytes > 2800000) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('حجم الصورة كبير جداً، من فضلك اختر صورة أصغر من 3 ميجا.'),
+            ),
+          );
+        }
+        return;
+      }
       setState(() {
-        _pendingImageBase64 = base64Encode(bytes);
+        _pendingImageBase64 = prepared.base64Data;
+        _pendingImageMimeType = prepared.mimeType;
         _pendingImageName = picked.name;
+        _pendingImageBytes = prepared.bytes;
       });
     } catch (e) {
       if (mounted) {
@@ -174,12 +197,16 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_sending) return;
 
     final imageB64 = _pendingImageBase64;
+    final imageMime = _pendingImageMimeType ?? 'image/jpeg';
+    final imageBytes = _pendingImageBytes;
     if (quickPrompt == null) _controller.clear();
 
     setState(() {
       _sending = true;
       _pendingImageBase64 = null;
+      _pendingImageMimeType = null;
       _pendingImageName = null;
+      _pendingImageBytes = null;
       _messages.add(
         ChatMessageModel(
           id: 'local-${DateTime.now().millisecondsSinceEpoch}',
@@ -188,6 +215,7 @@ class _ChatScreenState extends State<ChatScreen> {
           mediaType: imageB64 != null ? 'image' : null,
           isIncognito: _incognito,
           createdAt: DateTime.now().toIso8601String(),
+          localImageBytes: imageBytes,
         ),
       );
     });
@@ -200,7 +228,7 @@ class _ChatScreenState extends State<ChatScreen> {
         message: text,
         isIncognito: _incognito,
         imageBase64: imageB64,
-        imageMimeType: imageB64 != null ? 'image/jpeg' : null,
+        imageMimeType: imageB64 != null ? imageMime : null,
       );
 
       for (final rem in res.createdReminders) {
@@ -288,46 +316,49 @@ class _ChatScreenState extends State<ChatScreen> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'أهلاً ${widget.user.displayName} 👋',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      _isRoasting
-                          ? 'وضع العصبي 🔥 شغّال — مفيش دلع النهارده!'
-                          : 'اسألني، شاركني يومك، أو قل لي "فكرني..."',
-                      style: TextStyle(
-                        color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+              Text(
+                'أهلاً ${widget.user.displayName} 👋',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-              FilterChip(
-                selected: _isRoasting,
-                selectedColor: AppTheme.coral.withValues(alpha: 0.28),
-                label: const Text('العصبي 🔥'),
-                onSelected: _switchingRole ? null : _toggleRoastingMode,
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                selected: _incognito,
-                label: Text(_incognito ? 'Incognito ON' : 'Memory ON'),
-                avatar: Icon(
-                  _incognito ? Icons.visibility_off : Icons.psychology_alt,
-                  size: 16,
+              const SizedBox(height: 2),
+              Text(
+                _isRoasting
+                    ? 'وضع العصبي 🔥 شغّال — مفيش دلع النهارده!'
+                    : 'اسألني، شاركني يومك، أو قل لي "فكرني..."',
+                style: TextStyle(
+                  color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
+                  fontSize: 12,
                 ),
-                onSelected: (v) => setState(() => _incognito = v),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilterChip(
+                    selected: _isRoasting,
+                    selectedColor: AppTheme.coral.withValues(alpha: 0.28),
+                    label: const Text('العصبي 🔥'),
+                    onSelected: _switchingRole ? null : _toggleRoastingMode,
+                  ),
+                  FilterChip(
+                    selected: _incognito,
+                    label: Text(_incognito ? 'Incognito ON' : 'Memory ON'),
+                    avatar: Icon(
+                      _incognito ? Icons.visibility_off : Icons.psychology_alt,
+                      size: 16,
+                    ),
+                    onSelected: (v) => setState(() => _incognito = v),
+                  ),
+                ],
               ),
             ],
           ),
@@ -453,7 +484,17 @@ class _ChatScreenState extends State<ChatScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                if (msg.mediaType == 'image')
+                                if (msg.localImageBytes != null) ...[
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.memory(
+                                      msg.localImageBytes!,
+                                      width: 220,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                ] else if (msg.mediaType == 'image')
                                   const Padding(
                                     padding: EdgeInsets.only(bottom: 4),
                                     child: Text(
@@ -475,15 +516,57 @@ class _ChatScreenState extends State<ChatScreen> {
                       },
                     ),
         ),
-        if (_pendingImageName != null)
+        if (_pendingImageBytes != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Chip(
-              label: Text('صورة جاهزة: $_pendingImageName'),
-              onDeleted: () => setState(() {
-                _pendingImageBase64 = null;
-                _pendingImageName = null;
-              }),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppTheme.cardSurface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.teal.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      _pendingImageBytes!,
+                      width: 52,
+                      height: 52,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _pendingImageName ?? 'صورة جاهزة للإرسال',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
+                        Text(
+                          '${(_pendingImageBytes!.lengthInBytes / 1024).toStringAsFixed(0)} KB — اضغط إرسال',
+                          style: const TextStyle(color: AppTheme.teal, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'إزالة الصورة',
+                    onPressed: () => setState(() {
+                      _pendingImageBase64 = null;
+                      _pendingImageMimeType = null;
+                      _pendingImageName = null;
+                      _pendingImageBytes = null;
+                    }),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
             ),
           ),
         SafeArea(
@@ -492,11 +575,12 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
             child: Row(
               children: [
-                IconButton(
-                  onPressed: _pickImage,
-                  tooltip: 'إرفاق صورة',
-                  icon: const Icon(Icons.image_outlined, color: AppTheme.teal),
+                IconButton.filledTonal(
+                  onPressed: _sending ? null : _pickImage,
+                  tooltip: 'رفع صورة',
+                  icon: const Icon(Icons.add_photo_alternate_rounded, color: AppTheme.teal),
                 ),
+                const SizedBox(width: 6),
                 Expanded(
                   child: TextField(
                     controller: _controller,
