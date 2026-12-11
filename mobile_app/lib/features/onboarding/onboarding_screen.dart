@@ -539,29 +539,33 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            ChoiceChip(
-                              label: const Text('دافئة ورعاية ❤️'),
+                            _CompactChoicePill(
+                              label: 'دافئة ورعاية ❤️',
                               selected: _baselineRole == 'warm_companion',
-                              onSelected: (_) =>
+                              accentColor: AppTheme.coral,
+                              onTap: () =>
                                   setState(() => _baselineRole = 'warm_companion'),
                             ),
-                            ChoiceChip(
-                              label: const Text('صديق مرح 😄'),
+                            _CompactChoicePill(
+                              label: 'صديق مرح 😄',
                               selected: _baselineRole == 'encouraging_friend',
-                              onSelected: (_) => setState(
+                              accentColor: AppTheme.teal,
+                              onTap: () => setState(
                                 () => _baselineRole = 'encouraging_friend',
                               ),
                             ),
-                            ChoiceChip(
-                              label: const Text('عملي هادئ ✨'),
+                            _CompactChoicePill(
+                              label: 'عملي هادئ ✨',
                               selected: _baselineRole == 'calm_organizer',
-                              onSelected: (_) =>
+                              accentColor: AppTheme.violet,
+                              onTap: () =>
                                   setState(() => _baselineRole = 'calm_organizer'),
                             ),
-                            ChoiceChip(
-                              label: const Text('العصبي / Roasting 🔥'),
+                            _CompactChoicePill(
+                              label: 'العصبي / Roasting 🔥',
                               selected: _baselineRole == 'roasting_mum',
-                              onSelected: (_) =>
+                              accentColor: AppTheme.amberGlow,
+                              onTap: () =>
                                   setState(() => _baselineRole = 'roasting_mum'),
                             ),
                           ],
@@ -794,11 +798,78 @@ class _AgeQuickChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChoiceChip(
-      visualDensity: VisualDensity.compact,
-      label: Text(label, style: const TextStyle(fontSize: 11.5)),
+    return _CompactChoicePill(
+      label: label,
       selected: selected,
-      onSelected: (_) => onTap(),
+      accentColor: AppTheme.teal,
+      fontSize: 11.5,
+      onTap: onTap,
+    );
+  }
+}
+
+class _CompactChoicePill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final Color accentColor;
+  final double fontSize;
+  final VoidCallback onTap;
+
+  const _CompactChoicePill({
+    required this.label,
+    required this.selected,
+    required this.accentColor,
+    this.fontSize = 12.5,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: selected
+              ? accentColor.withValues(alpha: 0.28)
+              : AppTheme.cardElevated.withValues(alpha: 0.72),
+          border: Border.all(
+            color: selected
+                ? accentColor
+                : Colors.white.withValues(alpha: 0.14),
+            width: selected ? 1.5 : 1.0,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: accentColor.withValues(alpha: 0.22),
+                    blurRadius: 10,
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selected) ...[
+              Icon(Icons.check_rounded, size: 15, color: accentColor),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: fontSize,
+                height: 1.35,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: AppTheme.cream,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

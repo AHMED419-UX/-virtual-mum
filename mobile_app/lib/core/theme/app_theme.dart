@@ -76,12 +76,18 @@ class AppTheme {
         backgroundColor: cardElevated,
         selectedColor: coral.withValues(alpha: 0.34),
         checkmarkColor: cream,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
         labelStyle: const TextStyle(
           color: cream,
+          fontSize: 12.5,
+          height: 1.3,
           fontWeight: FontWeight.w600,
         ),
         secondaryLabelStyle: const TextStyle(
           color: cream,
+          fontSize: 12.5,
+          height: 1.3,
           fontWeight: FontWeight.w700,
         ),
         side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
