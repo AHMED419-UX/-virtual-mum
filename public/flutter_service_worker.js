@@ -3,7 +3,8 @@ const MANIFEST = 'flutter-app-manifest';
 const TEMP = 'flutter-temp-cache';
 const CACHE_NAME = 'flutter-app-cache';
 
-const RESOURCES = {"assets/AssetManifest.bin": "9eb84a6de682cd0f271c1d1673fd9c51",
+const RESOURCES = {".well-known/security.txt": "72eb59bfea720e29d293886955eed44f",
+"assets/AssetManifest.bin": "9eb84a6de682cd0f271c1d1673fd9c51",
 "assets/AssetManifest.bin.json": "4223f0870842a12e5ce0c6858aac3a16",
 "assets/FontManifest.json": "dc3d03800ccca4601324923c0b1d6d57",
 "assets/fonts/MaterialIcons-Regular.otf": "ae831758a7d78b6c2f877f02a078be68",
@@ -26,15 +27,15 @@ const RESOURCES = {"assets/AssetManifest.bin": "9eb84a6de682cd0f271c1d1673fd9c51
 "canvaskit/skwasm_heavy.wasm": "b0be7910760d205ea4e011458df6ee01",
 "favicon.png": "5dcef449791fa27946b3d35ad8803796",
 "flutter.js": "24bc71911b75b5f8135c949e27a2984e",
-"flutter_bootstrap.js": "bae07f647118700b1154a453206e1f35",
+"flutter_bootstrap.js": "2b7ee33b025c2f9200ab97a73dc86883",
 "icons/Icon-192.png": "ac9a721a12bbc803b44f645561ecb1e1",
 "icons/Icon-512.png": "96e752610906ba2a93c65f8abe1645f1",
 "icons/Icon-maskable-192.png": "c457ef57daa1d16f64b27b786ec2ea3c",
 "icons/Icon-maskable-512.png": "301a7604d45b3e739efc881eb04896ea",
-"index.html": "57f5590a864f5b93f2437e87811def1c",
-"/": "57f5590a864f5b93f2437e87811def1c",
+"index.html": "0a60f309e9479207f62a9e1cb4e943d9",
+"/": "0a60f309e9479207f62a9e1cb4e943d9",
 "main.dart.js": "f88589fbb61c1358025dd79b0d0f810b",
-"manifest.json": "7ae264a29081e4d44c3bfdd3632145bf",
+"manifest.json": "d84e6127d211dc534e0f1a51e77878f2",
 "version.json": "3927774d3d12af0b0be88d4b5e24695b"};
 // The application shell files that are downloaded before a service worker can
 // start.

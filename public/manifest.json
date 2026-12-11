@@ -1,11 +1,11 @@
 {
-    "name": "virtual_mum_app",
-    "short_name": "virtual_mum_app",
+    "name": "Virtual Mum",
+    "short_name": "Virtual Mum",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0F172A",
+    "theme_color": "#0F172A",
+    "description": "Your Personal AI Life Companion — Smart Reminders, Adaptive Personality & Personal Memory.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
