@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 import httpx2
 from google import genai
@@ -369,18 +369,16 @@ class GeminiAIClient:
             return list(result.embeddings[0].values)
         return None
 
-    def run_chat_turn(
-        self,
+    @staticmethod
+    def _build_turn_history(
         *,
-        system_instruction: str,
         user_text: str,
         recent_messages: list[dict[str, Any]],
         image_base64: str | None,
         image_mime_type: str | None,
         audio_base64: str | None,
         audio_mime_type: str | None,
-        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
-    ) -> str:
+    ) -> list[dict[str, Any]]:
         history: list[dict[str, Any]] = []
         for msg in recent_messages:
             step_type = "user_input" if msg["role"] == "user" else "model_output"
@@ -424,17 +422,42 @@ class GeminiAIClient:
             )
 
         history.append({"type": "user_input", "content": user_content})
+        return history
 
+    def _candidate_models(self) -> list[str]:
         fallback_pool = (
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
             "gemini-4-hydrogen",
             "gemini-4-neon",
         )
-        candidate_models = [self.settings.gemini_chat_model]
+        models = [self.settings.gemini_chat_model]
         for fallback_model in fallback_pool:
-            if fallback_model not in candidate_models:
-                candidate_models.append(fallback_model)
+            if fallback_model not in models:
+                models.append(fallback_model)
+        return models
+
+    def run_chat_turn(
+        self,
+        *,
+        system_instruction: str,
+        user_text: str,
+        recent_messages: list[dict[str, Any]],
+        image_base64: str | None,
+        image_mime_type: str | None,
+        audio_base64: str | None,
+        audio_mime_type: str | None,
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
+    ) -> str:
+        history = self._build_turn_history(
+            user_text=user_text,
+            recent_messages=recent_messages,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+            audio_base64=audio_base64,
+            audio_mime_type=audio_mime_type,
+        )
+        candidate_models = self._candidate_models()
 
         last_exc: Exception | None = None
         for idx, model_name in enumerate(candidate_models):
@@ -455,7 +478,6 @@ class GeminiAIClient:
                     generation_config=gen_cfg,
                 )
 
-                # Resolve any function calls requested by Gemini in up to 3 tool rounds
                 for _ in range(3):
                     steps = getattr(interaction, "steps", None) or []
                     function_calls = [
@@ -516,6 +538,149 @@ class GeminiAIClient:
         if last_exc is not None:
             raise last_exc
         return ""
+
+    def run_chat_turn_stream(
+        self,
+        *,
+        system_instruction: str,
+        user_text: str,
+        recent_messages: list[dict[str, Any]],
+        image_base64: str | None,
+        image_mime_type: str | None,
+        audio_base64: str | None,
+        audio_mime_type: str | None,
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]],
+    ) -> Iterator[str]:
+        """Stream assistant text chunks incrementally while executing requested tool calls."""
+        history = self._build_turn_history(
+            user_text=user_text,
+            recent_messages=recent_messages,
+            image_base64=image_base64,
+            image_mime_type=image_mime_type,
+            audio_base64=audio_base64,
+            audio_mime_type=audio_mime_type,
+        )
+        candidate_models = self._candidate_models()
+        last_exc: Exception | None = None
+
+        for idx, model_name in enumerate(candidate_models):
+            turn_history = list(history)
+            gen_cfg = (
+                {"thinking_level": "low"}
+                if model_name.startswith("gemini-4")
+                else None
+            )
+            t0 = time.monotonic()
+            emitted_any = False
+            try:
+                for _ in range(3):
+                    stream = self.client.interactions.create(
+                        model=model_name,
+                        store=False,
+                        system_instruction=system_instruction,
+                        input=turn_history,
+                        tools=VIRTUAL_MUM_TOOLS,
+                        generation_config=gen_cfg,
+                        stream=True,
+                    )
+                    step_meta: dict[int, dict[str, Any]] = {}
+                    arg_buffers: dict[int, str] = {}
+                    thought_sigs: dict[int, str] = {}
+                    function_calls: list[dict[str, Any]] = []
+
+                    for ev in stream:
+                        et = getattr(ev, "event_type", None)
+                        if et == "step.start":
+                            step = getattr(ev, "step", None)
+                            if step is not None:
+                                step_meta[int(getattr(ev, "index", 0))] = step.model_dump(
+                                    exclude_none=True
+                                )
+                        elif et == "step.delta":
+                            s_idx = int(getattr(ev, "index", 0))
+                            delta = getattr(ev, "delta", None)
+                            dtype = getattr(delta, "type", None) if delta else None
+                            if dtype == "text":
+                                chunk = getattr(delta, "text", None) or ""
+                                if chunk:
+                                    emitted_any = True
+                                    yield chunk
+                            elif dtype == "arguments_delta":
+                                arg_buffers[s_idx] = arg_buffers.get(s_idx, "") + (
+                                    getattr(delta, "arguments", None) or ""
+                                )
+                            elif dtype == "thought_signature":
+                                sig = getattr(delta, "signature", None)
+                                if sig:
+                                    thought_sigs[s_idx] = sig
+                        elif et == "step.stop":
+                            s_idx = int(getattr(ev, "index", 0))
+                            meta = step_meta.get(s_idx)
+                            if not meta:
+                                continue
+                            if meta.get("type") == "thought":
+                                if s_idx in thought_sigs:
+                                    meta["signature"] = thought_sigs[s_idx]
+                                turn_history.append(meta)
+                            elif meta.get("type") == "function_call":
+                                raw_args = arg_buffers.get(s_idx, "")
+                                try:
+                                    parsed_args = (
+                                        json.loads(raw_args)
+                                        if raw_args.strip()
+                                        else dict(meta.get("arguments") or {})
+                                    )
+                                except Exception:
+                                    parsed_args = {}
+                                meta["arguments"] = parsed_args
+                                turn_history.append(meta)
+                                function_calls.append(meta)
+
+                    if not function_calls:
+                        logger = getattr(self, "event_logger", None)
+                        if logger is not None:
+                            elapsed = int((time.monotonic() - t0) * 1000)
+                            try:
+                                logger("chat_stream", model_name, idx > 0, elapsed)
+                            except Exception:
+                                pass
+                        return
+
+                    for fc in function_calls:
+                        tool_result = tool_executor(
+                            str(fc.get("name", "")),
+                            dict(fc.get("arguments") or {}),
+                        )
+                        turn_history.append(
+                            {
+                                "type": "function_result",
+                                "name": fc.get("name"),
+                                "call_id": fc.get("id"),
+                                "result": [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(tool_result, ensure_ascii=False),
+                                    }
+                                ],
+                            }
+                        )
+                return
+            except Exception as exc:
+                if emitted_any:
+                    raise
+                last_exc = exc
+                err_str = str(exc).lower()
+                if any(
+                    marker in err_str
+                    for marker in ("503", "429", "high demand", "service_unavailable", "unavailable", "timeout", "timed out")
+                ):
+                    if idx + 1 < len(candidate_models):
+                        time.sleep(0.3)
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc
 
     def evolve_persona_and_memories(
         self,

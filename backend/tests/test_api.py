@@ -92,15 +92,102 @@ class FakeGeminiClient:
         }
 
 
-def _build_client(tmp_path: Path) -> tuple[TestClient, FakeGeminiClient]:
+class _AuthedClient:
+    """Test helper automatically capturing session access tokens per user while testing real auth."""
+
+    def __init__(self, app: Any) -> None:
+        self._raw = TestClient(app)
+        self._tokens: dict[str, str] = {}
+        self._owners: dict[str, str] = {}
+        self._last_token: str | None = None
+
+    def _pick_token(
+        self, url: str, kwargs: dict[str, Any]
+    ) -> str | None:
+        json_body = kwargs.get("json")
+        params = kwargs.get("params") or {}
+        data_body = kwargs.get("data") or {}
+        candidates: list[str] = []
+        if isinstance(json_body, dict):
+            for k in ("user_id", "requester_id", "reporter_id"):
+                if json_body.get(k):
+                    candidates.append(str(json_body[k]))
+        if isinstance(data_body, dict) and data_body.get("user_id"):
+            candidates.append(str(data_body["user_id"]))
+        if isinstance(params, dict) and params.get("user_id"):
+            candidates.append(str(params["user_id"]))
+        for part in url.split("?")[0].split("/"):
+            if part in self._tokens:
+                candidates.append(part)
+            elif part in self._owners:
+                candidates.append(self._owners[part])
+        for cid in candidates:
+            if cid in self._tokens:
+                return self._tokens[cid]
+        return self._last_token
+
+    def _record_response(self, resp: Any, fallback_uid: str | None = None) -> None:
+        try:
+            body = resp.json()
+        except Exception:
+            return
+        if not isinstance(body, dict):
+            return
+        uid = fallback_uid
+        if isinstance(body.get("user"), dict) and body["user"].get("id"):
+            uid = str(body["user"]["id"])
+            if body.get("access_token"):
+                self._tokens[uid] = str(body["access_token"])
+                self._last_token = str(body["access_token"])
+        if uid:
+            for key in ("memory", "reminder", "habit", "contact"):
+                if isinstance(body.get(key), dict) and body[key].get("id"):
+                    self._owners[str(body[key]["id"])] = uid
+            for list_key in ("created_reminders", "saved_memories"):
+                for item in body.get(list_key) or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        self._owners[str(item["id"])] = uid
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> Any:
+        headers = dict(kwargs.pop("headers", None) or {})
+        if "Authorization" not in headers and "authorization" not in headers:
+            tok = self._pick_token(url, kwargs)
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+        kwargs["headers"] = headers
+        req_uid = None
+        if isinstance(kwargs.get("json"), dict) and kwargs["json"].get("user_id"):
+            req_uid = str(kwargs["json"]["user_id"])
+        resp = getattr(self._raw, method)(url, **kwargs)
+        self._record_response(resp, fallback_uid=req_uid)
+        return resp
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return self._request("get", url, **kwargs)
+
+    def post(self, url: str, **kwargs: Any) -> Any:
+        return self._request("post", url, **kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> Any:
+        return self._request("patch", url, **kwargs)
+
+    def delete(self, url: str, **kwargs: Any) -> Any:
+        return self._request("delete", url, **kwargs)
+
+
+def _build_client(tmp_path: Path) -> tuple[_AuthedClient, FakeGeminiClient]:
     db = Database(str(tmp_path / "test_virtual_mum.db"))
     fake_ai = FakeGeminiClient()
     app = create_app(
         db=db,
         ai_client=fake_ai,
-        settings=Settings(gemini_api_key="test-key", sqlite_db_path=str(tmp_path / "x.db")),
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "x.db"),
+            admin_api_key="test-admin-secret",
+        ),
     )
-    return TestClient(app), fake_ai
+    return _AuthedClient(app), fake_ai
 
 
 def test_full_companion_flow(tmp_path: Path) -> None:
@@ -311,7 +398,8 @@ def test_health_multipart_goals_and_reset(tmp_path: Path) -> None:
 
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json()["gemini_chat_model"] == "gemini-3.5-flash-lite"
+    assert health.json()["gemini_configured"] is True
+    assert "gemini_chat_model" not in health.json()
 
     user_id = client.post(
         "/users",
@@ -487,7 +575,7 @@ def test_google_oauth_sync_and_gmail_notifications(tmp_path: Path) -> None:
         email_service=EmailService(cfg, transport=email_transport),
         google_oauth_client=FakeGoogleOAuthClient(),
     )
-    client = TestClient(app)
+    client = _AuthedClient(app)
 
     auth_cfg = client.get("/auth/config").json()
     assert auth_cfg == {"google_oauth_configured": True, "gmail_smtp_configured": True}
@@ -722,6 +810,7 @@ def test_web_push_crypto_scheduler_habits_moods_and_gdpr(tmp_path: Path) -> None
             vapid_private_key=v_priv,
             vapid_public_key=v_pub,
             cron_secret="cron-123",
+            admin_api_key="admin-secret-xyz",
             rate_limit_enabled=True,
             rate_limit_rpm=50,
         ),
@@ -729,7 +818,7 @@ def test_web_push_crypto_scheduler_habits_moods_and_gdpr(tmp_path: Path) -> None
             private_key_b64=v_priv, public_key_b64=v_pub, transport=push_transport
         ),
     )
-    client = TestClient(app)
+    client = _AuthedClient(app)
 
     u = client.post(
         "/users",
@@ -782,7 +871,14 @@ def test_web_push_crypto_scheduler_habits_moods_and_gdpr(tmp_path: Path) -> None
     exported = client.get(f"/users/{uid}/export")
     assert exported.status_code == 200
     assert exported.json()["user"]["display_name"] == "لمياء"
-    assert client.get("/admin/analytics").json()["analytics"]["total_users"] >= 1
+    # Analytics locked down behind X-Admin-Key
+    assert client.get("/admin/analytics").status_code == 403
+    assert (
+        client.get("/admin/analytics", headers={"X-Admin-Key": "admin-secret-xyz"}).json()[
+            "analytics"
+        ]["total_users"]
+        >= 1
+    )
     assert client.delete(f"/users/{uid}").json()["deleted"] is True
     assert client.get(f"/users/{uid}").status_code == 404
 
@@ -815,7 +911,7 @@ def test_security_radar_block_report_injection_rate_limit_and_roast_eval(tmp_pat
             rate_limit_rpm=3,
         ),
     )
-    client = TestClient(app)
+    client = _AuthedClient(app)
 
     u1 = client.post(
         "/users",
@@ -876,7 +972,7 @@ def test_gender_age_adaptation_and_male_female_neural_tts(tmp_path: Path) -> Non
             rate_limit_enabled=False,
         ),
     )
-    client = TestClient(app)
+    client = _AuthedClient(app)
 
     # Teen user (<18) auto-disables 18+ radar even if requested
     minor = client.post(
@@ -959,6 +1055,122 @@ def test_gender_age_adaptation_and_male_female_neural_tts(tmp_path: Path) -> Non
     )
     assert api_tts.status_code == 200
     assert api_tts.json()["voice_id"] == "ar-eg-assistant-11"
+
+
+def test_production_hardening_auth_idor_legal_age_and_streaming(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "prod_hardening.db"))
+    fake_ai = FakeGeminiClient()
+    embed_calls = 0
+    orig_embed = fake_ai.embed_text
+
+    def _counting_embed(text: str) -> list[float] | None:
+        nonlocal embed_calls
+        embed_calls += 1
+        return orig_embed(text)
+
+    fake_ai.embed_text = _counting_embed  # type: ignore[method-assign]
+    app = create_app(
+        db=db,
+        ai_client=fake_ai,
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "prod_hardening.db"),
+            admin_api_key="prod-admin-secret",
+            rate_limit_enabled=False,
+        ),
+    )
+    raw = TestClient(app)
+
+    # 1. Public admin analytics & user listing strictly locked
+    assert raw.get("/admin/analytics").status_code == 403
+    assert raw.get("/users").status_code == 403
+    assert (
+        raw.get("/admin/analytics", headers={"X-Admin-Key": "prod-admin-secret"}).status_code
+        == 200
+    )
+
+    # 2. Legal / Privacy / Terms / Contact pages & contact form submission
+    assert raw.get("/privacy").status_code == 200
+    assert "سياسة الخصوصية" in raw.get("/privacy").text
+    assert raw.get("/terms").status_code == 200
+    assert "شروط الاستخدام" in raw.get("/terms").text
+    assert raw.get("/contact").status_code == 200
+    ticket = raw.post(
+        "/contact",
+        json={
+            "name": "طارق",
+            "email": "tarek@example.com",
+            "category": "support",
+            "message": "تحتاج المساعدة في تفعيل الإشعارات.",
+        },
+    )
+    assert ticket.status_code == 200
+    assert ticket.json()["received"] is True
+
+    # 3. Age < 13 rejected & Terms acceptance enforced
+    assert (
+        raw.post("/users", json={"display_name": "طفل", "age": 10}).status_code == 422
+    )
+    assert (
+        raw.post(
+            "/users", json={"display_name": "أحمد", "age": 22, "terms_accepted": False}
+        ).status_code
+        == 422
+    )
+
+    # Teen (13-17) with guardian consent disables location & radar strictly
+    teen_res = raw.post(
+        "/users",
+        json={
+            "display_name": "مازن",
+            "age": 15,
+            "guardian_consent": True,
+            "terms_accepted": True,
+            "radar_opt_in": True,
+            "location_consent": True,
+        },
+    ).json()
+    assert teen_res["user"]["guardian_consent"] is True
+    assert teen_res["user"]["radar_opt_in"] is False
+    assert teen_res["user"]["location_consent"] is False
+
+    # 4. Cross-user IDOR prevented via Bearer session token
+    u1_res = raw.post(
+        "/users", json={"display_name": "مستخدم 1", "age": 24, "terms_accepted": True}
+    ).json()
+    u2_res = raw.post(
+        "/users", json={"display_name": "مستخدم 2", "age": 25, "terms_accepted": True}
+    ).json()
+    u1_id, u1_tok = u1_res["user"]["id"], u1_res["access_token"]
+    u2_tok = u2_res["access_token"]
+
+    assert raw.get(f"/users/{u1_id}/memories").status_code == 401
+    assert (
+        raw.get(
+            f"/users/{u1_id}/memories",
+            headers={"Authorization": f"Bearer {u2_tok}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        raw.get(
+            f"/users/{u1_id}/memories",
+            headers={"Authorization": f"Bearer {u1_tok}"},
+        ).status_code
+        == 200
+    )
+
+    # 5. Fast SSE Streaming /chat/stream & skip redundant embed_text when <= 12 memories
+    stream_res = raw.post(
+        "/chat/stream",
+        headers={"Authorization": f"Bearer {u1_tok}"},
+        json={"user_id": u1_id, "message": "إزيك النهاردة؟"},
+    )
+    assert stream_res.status_code == 200
+    assert "text/event-stream" in stream_res.headers["content-type"]
+    assert '"type": "delta"' in stream_res.text
+    assert '"type": "done"' in stream_res.text
+    assert embed_calls == 0
 
 
 

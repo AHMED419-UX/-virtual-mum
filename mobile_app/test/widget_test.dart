@@ -23,6 +23,9 @@ void main() {
 
       final mockHttp = MockClient((request) async {
         final path = request.url.path;
+        if (path.endsWith('/chat/stream')) {
+          return http.Response('{"detail": "use /chat fallback in test"}', 501);
+        }
         if (path.endsWith('/chat')) {
           return chatCompleter.future;
         }
@@ -241,11 +244,16 @@ void main() {
       expect(find.text('صوت ولد 👨'), findsOneWidget);
       expect(find.text('جرّب الصوت 🔊'), findsOneWidget);
       expect(find.text('العصبي / Roasting 🔥'), findsOneWidget);
+      expect(find.text('10-12 طفولة'), findsNothing);
+      expect(find.text('سياسة الخصوصية'), findsOneWidget);
+      expect(find.text('شروط الاستخدام'), findsOneWidget);
+      expect(find.text('تواصل معنا'), findsOneWidget);
 
-      // Selecting <18 updates minor safety banner automatically
+      // Selecting <18 updates minor safety banner & guardian consent card automatically
       await tester.tap(find.text('13-17 مراهقة'));
       await tester.pump();
       expect(find.textContaining('مراهقة (16 سنة)'), findsOneWidget);
+      expect(find.text('إقرار موافقة ولي الأمر (13 – 17 عاماً)'), findsOneWidget);
 
       // 2. Signed-in home shell shows Roasting toggle, male/female voice switcher, and 3-dot + long-wait tips UX
       const demoUser = UserProfile(
@@ -365,6 +373,10 @@ void main() {
       );
       expect(find.text('تصدير بياناتي JSON'), findsOneWidget);
       expect(find.text('حذف حسابي نهائياً'), findsOneWidget);
+      expect(find.text('سياسة الخصوصية'), findsOneWidget);
+      expect(find.text('شروط الاستخدام'), findsOneWidget);
+      expect(find.text('تواصل معنا'), findsOneWidget);
+      expect(find.text('إحصائيات النظام (Analytics)'), findsNothing);
     },
   );
 }

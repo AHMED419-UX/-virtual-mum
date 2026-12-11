@@ -61,6 +61,24 @@ class ChatTurnResult {
   }
 }
 
+class ChatStreamEvent {
+  final String type; // 'delta' | 'done'
+  final String? textChunk;
+  final ChatTurnResult? doneResult;
+
+  const ChatStreamEvent._({
+    required this.type,
+    this.textChunk,
+    this.doneResult,
+  });
+
+  factory ChatStreamEvent.delta(String text) =>
+      ChatStreamEvent._(type: 'delta', textChunk: text);
+
+  factory ChatStreamEvent.done(ChatTurnResult result) =>
+      ChatStreamEvent._(type: 'done', doneResult: result);
+}
+
 class VirtualMumApiClient {
   static const Duration _defaultTimeout = Duration(seconds: 12);
   static const Duration _chatTimeout = Duration(seconds: 45);
@@ -69,12 +87,22 @@ class VirtualMumApiClient {
   };
 
   String baseUrl;
+  String? sessionToken;
   final http.Client _client;
 
   VirtualMumApiClient({
     required this.baseUrl,
+    this.sessionToken,
     http.Client? client,
   }) : _client = client ?? http.Client();
+
+  Map<String, String> _headers({bool json = false}) {
+    return {
+      if (json) ..._jsonHeaders,
+      if (sessionToken != null && sessionToken!.isNotEmpty)
+        'Authorization': 'Bearer $sessionToken',
+    };
+  }
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final normalized = baseUrl.endsWith('/')
@@ -84,7 +112,9 @@ class VirtualMumApiClient {
   }
 
   Future<http.Response> _get(String path, [Map<String, String>? query]) {
-    return _client.get(_uri(path, query)).timeout(_defaultTimeout);
+    return _client
+        .get(_uri(path, query), headers: _headers())
+        .timeout(_defaultTimeout);
   }
 
   Future<http.Response> _post(
@@ -92,10 +122,11 @@ class VirtualMumApiClient {
     Object? body,
     Duration timeout = _defaultTimeout,
   }) {
+    final hdrs = _headers(json: body != null);
     return _client
         .post(
           _uri(path),
-          headers: body != null ? _jsonHeaders : null,
+          headers: hdrs.isNotEmpty ? hdrs : null,
           body: body != null ? jsonEncode(body) : null,
         )
         .timeout(timeout);
@@ -103,12 +134,15 @@ class VirtualMumApiClient {
 
   Future<http.Response> _patch(String path, {required Object body}) {
     return _client
-        .patch(_uri(path), headers: _jsonHeaders, body: jsonEncode(body))
+        .patch(_uri(path), headers: _headers(json: true), body: jsonEncode(body))
         .timeout(_defaultTimeout);
   }
 
   Future<http.Response> _delete(String path, [Map<String, String>? query]) {
-    return _client.delete(_uri(path, query)).timeout(_defaultTimeout);
+    final hdrs = _headers();
+    return _client
+        .delete(_uri(path, query), headers: hdrs.isNotEmpty ? hdrs : null)
+        .timeout(_defaultTimeout);
   }
 
   Map<String, dynamic> _decode(http.Response res) {
@@ -163,6 +197,9 @@ class VirtualMumApiClient {
   Future<UserProfile> exchangeGoogleToken(String token) async {
     final res = await _post('/auth/google/exchange', body: {'token': token});
     final data = _decode(res);
+    if (data['access_token'] is String && (data['access_token'] as String).isNotEmpty) {
+      sessionToken = data['access_token'] as String;
+    }
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 
@@ -179,6 +216,8 @@ class VirtualMumApiClient {
     String userGender = 'unspecified',
     int? age,
     String voiceGender = 'female',
+    bool termsAccepted = true,
+    bool guardianConsent = false,
   }) async {
     final res = await _post(
       '/users',
@@ -192,6 +231,8 @@ class VirtualMumApiClient {
         'radar_opt_in': radarOptIn,
         'location_consent': locationConsent,
         'age_verified_18': ageVerified18,
+        'terms_accepted': termsAccepted,
+        'guardian_consent': guardianConsent,
         if (email != null && email.isNotEmpty) 'email': email,
         if (notificationEmail != null && notificationEmail.isNotEmpty)
           'notification_email': notificationEmail,
@@ -199,6 +240,9 @@ class VirtualMumApiClient {
       },
     );
     final data = _decode(res);
+    if (data['access_token'] is String && (data['access_token'] as String).isNotEmpty) {
+      sessionToken = data['access_token'] as String;
+    }
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 
@@ -310,6 +354,56 @@ class VirtualMumApiClient {
       },
     );
     return ChatTurnResult.fromJson(_decode(res));
+  }
+
+  Stream<ChatStreamEvent> streamChat({
+    required String userId,
+    required String message,
+    bool? isIncognito,
+    String? imageBase64,
+    String? imageMimeType,
+    String? audioBase64,
+    String? audioMimeType,
+  }) async* {
+    final req = http.Request('POST', _uri('/chat/stream'));
+    req.headers.addAll(_headers(json: true));
+    req.body = jsonEncode({
+      'user_id': userId,
+      'message': message,
+      'is_incognito': ?isIncognito,
+      'image_base64': ?imageBase64,
+      'image_mime_type': ?imageMimeType,
+      'audio_base64': ?audioBase64,
+      'audio_mime_type': ?audioMimeType,
+      'client_timezone_iso': DateTime.now().toIso8601String(),
+    });
+    final streamed = await _client.send(req).timeout(_chatTimeout);
+    if (streamed.statusCode >= 400) {
+      throw ApiException(streamed.statusCode, 'تعذر بدء البث المباشر');
+    }
+    final lines = streamed.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+    await for (final line in lines) {
+      final trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      final rawJson = trimmed.substring(5).trim();
+      if (rawJson.isEmpty) continue;
+      final parsed = Map<String, dynamic>.from(jsonDecode(rawJson) as Map);
+      final evType = parsed['type'] as String?;
+      if (evType == 'delta') {
+        final chunk = (parsed['text'] as String?) ?? '';
+        if (chunk.isNotEmpty) yield ChatStreamEvent.delta(chunk);
+      } else if (evType == 'done' && parsed['response'] is Map) {
+        yield ChatStreamEvent.done(
+          ChatTurnResult.fromJson(
+            Map<String, dynamic>.from(parsed['response'] as Map),
+          ),
+        );
+      } else if (evType == 'error') {
+        throw ApiException(503, (parsed['detail'] ?? 'Stream error').toString());
+      }
+    }
   }
 
   Future<List<ReminderModel>> getReminders(String userId) async {
@@ -778,9 +872,23 @@ class VirtualMumApiClient {
     _decode(res);
   }
 
-  Future<Map<String, dynamic>> getAdminAnalytics() async {
-    final res = await _get('/admin/analytics');
-    final data = _decode(res);
-    return Map<String, dynamic>.from((data['analytics'] as Map?) ?? const {});
+  Future<Map<String, dynamic>> submitContactMessage({
+    String? userId,
+    required String name,
+    String? email,
+    required String category,
+    required String message,
+  }) async {
+    final res = await _post(
+      '/contact',
+      body: {
+        'user_id': ?userId,
+        'name': name,
+        'email': ?email,
+        'category': category,
+        'message': message,
+      },
+    );
+    return _decode(res);
   }
 }

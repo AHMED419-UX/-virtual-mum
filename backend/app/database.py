@@ -117,6 +117,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         user_gender TEXT NOT NULL DEFAULT 'unspecified',
         age INTEGER,
         voice_gender TEXT NOT NULL DEFAULT 'female',
+        guardian_consent INTEGER NOT NULL DEFAULT 0,
+        terms_accepted_at TEXT,
         created_at TEXT NOT NULL
     )
     """,
@@ -293,6 +295,17 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS contact_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        name TEXT NOT NULL,
+        email TEXT,
+        category TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -354,6 +367,8 @@ class Database:
             ("users", "user_gender", "TEXT NOT NULL DEFAULT 'unspecified'"),
             ("users", "age", "INTEGER"),
             ("users", "voice_gender", "TEXT NOT NULL DEFAULT 'female'"),
+            ("users", "guardian_consent", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "terms_accepted_at", "TEXT"),
             ("reminders", "email_sent_at", "TEXT"),
             ("reminders", "push_sent_at", "TEXT"),
         )
@@ -451,6 +466,8 @@ class Database:
             "user_gender": row.get("user_gender") or "unspecified",
             "age": row.get("age"),
             "voice_gender": row.get("voice_gender") or "female",
+            "guardian_consent": bool(row.get("guardian_consent")),
+            "terms_accepted_at": row.get("terms_accepted_at"),
             "created_at": row["created_at"],
         }
 
@@ -474,14 +491,19 @@ class Database:
         user_gender: str = "unspecified",
         age: int | None = None,
         voice_gender: str = "female",
+        guardian_consent: bool = False,
+        terms_accepted_at: str | None = None,
     ) -> dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = utc_now_iso()
         traits = self._default_traits(baseline_role, locale)
+        is_minor = age is not None and age < 18
         effective_age_18 = (age >= 18) if age is not None else age_verified_18
-        effective_radar = radar_opt_in if (age is None or age >= 18) else False
+        effective_radar = False if is_minor else radar_opt_in
+        effective_location = False if is_minor else location_consent
         norm_gender = user_gender if user_gender in {"male", "female", "unspecified"} else "unspecified"
         norm_voice = voice_gender if voice_gender in {"male", "female"} else "female"
+        accepted_ts = terms_accepted_at or now
         norm_email = email.strip().lower() if email and email.strip() else None
         norm_notif = (
             notification_email.strip().lower()
@@ -496,10 +518,10 @@ class Database:
                     radar_opt_in, incognito_default, location_consent,
                     email, google_sub, avatar_url, notification_email, email_notifications,
                     age_verified_18, radar_night_hide, timezone_offset_minutes,
-                    user_gender, age, voice_gender,
+                    user_gender, age, voice_gender, guardian_consent, terms_accepted_at,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -508,7 +530,7 @@ class Database:
                     baseline_role,
                     int(effective_radar),
                     int(incognito_default),
-                    int(location_consent),
+                    int(effective_location),
                     norm_email,
                     google_sub,
                     avatar_url,
@@ -520,6 +542,8 @@ class Database:
                     norm_gender,
                     age,
                     norm_voice,
+                    int(guardian_consent),
+                    accepted_ts,
                     now,
                 ),
             )
@@ -728,6 +752,7 @@ class Database:
         user_gender: str | None = None,
         age: int | None = None,
         voice_gender: str | None = None,
+        guardian_consent: bool | None = None,
     ) -> dict[str, Any] | None:
         user = self.get_user(user_id)
         if not user:
@@ -739,11 +764,12 @@ class Database:
             else (user["age_verified_18"] if age_verified_18 is None else age_verified_18)
         )
         new_radar = user["radar_opt_in"] if radar_opt_in is None else radar_opt_in
+        new_incog = user["incognito_default"] if incognito_default is None else incognito_default
+        new_loc = user["location_consent"] if location_consent is None else location_consent
         if new_age_val is not None and new_age_val < 18:
             new_age = False
             new_radar = False
-        new_incog = user["incognito_default"] if incognito_default is None else incognito_default
-        new_loc = user["location_consent"] if location_consent is None else location_consent
+            new_loc = False
         new_night = user["radar_night_hide"] if radar_night_hide is None else radar_night_hide
         new_tz = (
             user["timezone_offset_minutes"]
@@ -760,13 +786,18 @@ class Database:
             if voice_gender is None
             else voice_gender
         )
+        new_guardian = (
+            user.get("guardian_consent", False)
+            if guardian_consent is None
+            else guardian_consent
+        )
         with self._conn() as conn:
             conn.execute(
                 """
                 UPDATE users
                 SET radar_opt_in = ?, incognito_default = ?, location_consent = ?,
                     age_verified_18 = ?, radar_night_hide = ?, timezone_offset_minutes = ?,
-                    user_gender = ?, age = ?, voice_gender = ?
+                    user_gender = ?, age = ?, voice_gender = ?, guardian_consent = ?
                 WHERE id = ?
                 """,
                 (
@@ -779,6 +810,7 @@ class Database:
                     new_gender,
                     new_age_val,
                     new_voice,
+                    int(new_guardian),
                     user_id,
                 ),
             )
@@ -1256,6 +1288,20 @@ class Database:
                 (user_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_emergency_contact(self, contact_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM emergency_contacts WHERE id = ?", (contact_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_friendship(self, friendship_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM friendships WHERE id = ?", (friendship_id,)
+            ).fetchone()
+        return dict(row) if row else None
 
     def delete_emergency_contact(self, contact_id: str) -> bool:
         with self._conn() as conn:
@@ -1872,6 +1918,35 @@ class Database:
             if latencies
             else 0,
             "models_usage": model_counts,
+        }
+
+    def add_contact_message(
+        self,
+        *,
+        name: str,
+        category: str,
+        message: str,
+        email: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        cid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO contact_messages (id, user_id, name, email, category, message, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (cid, user_id, name, email, category, message, now),
+            )
+        return {
+            "id": cid,
+            "user_id": user_id,
+            "name": name,
+            "email": email,
+            "category": category,
+            "message": message,
+            "created_at": now,
         }
 
     def export_user_data(self, user_id: str) -> dict[str, Any] | None:

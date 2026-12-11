@@ -3,6 +3,7 @@
 import base64
 from collections import deque
 from datetime import datetime, timedelta, timezone
+import hmac
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,13 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
@@ -40,6 +47,7 @@ from .gemini_service import (
 from .models import (
     ChatRequest,
     ChatResponse,
+    ContactMessageRequest,
     EmailNotificationSettingsRequest,
     EmergencyContactCreateRequest,
     FriendLocationShareUpdate,
@@ -73,6 +81,11 @@ from .services.google_auth_service import (
     sanitize_app_origin,
     sign_payload,
     verify_payload,
+)
+from .services.legal_pages import (
+    render_contact_html,
+    render_privacy_policy_html,
+    render_terms_html,
 )
 from .services.radar_service import RadarService
 from .services.sos_service import SosService
@@ -141,7 +154,7 @@ def create_app(
         if (
             cfg.rate_limit_enabled
             and request.method == "POST"
-            and request.url.path in {"/chat", "/chat/multipart"}
+            and request.url.path in {"/chat", "/chat/stream", "/chat/multipart"}
         ):
             client_ip = (
                 (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
@@ -199,6 +212,42 @@ def create_app(
         )
         return cached_push_svc
 
+    def _issue_session_token(user_id: str) -> str:
+        return sign_payload(
+            {"uid": user_id, "type": "session"},
+            cfg.effective_oauth_secret,
+            ttl_seconds=60 * 60 * 24 * 30,
+        )
+
+    def _require_auth_user(
+        request: Request, target_user_id: str | None = None
+    ) -> str:
+        if not cfg.require_user_auth:
+            return target_user_id or ""
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if not auth_header.lower().startswith("bearer "):
+            raise HTTPException(
+                status_code=401, detail="يرجى تسجيل الدخول لإتمام هذا الإجراء."
+            )
+        token = auth_header[7:].strip()
+        payload = verify_payload(token, cfg.effective_oauth_secret)
+        if not payload or payload.get("type") != "session" or not payload.get("uid"):
+            raise HTTPException(
+                status_code=401, detail="انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً."
+            )
+        uid = str(payload["uid"])
+        if target_user_id is not None and uid != target_user_id:
+            raise HTTPException(
+                status_code=403, detail="غير مصرح بالوصول إلى بيانات حساب آخر."
+            )
+        return uid
+
+    def _require_admin(request: Request) -> None:
+        expected = cfg.effective_admin_api_key
+        supplied = (request.headers.get("x-admin-key") or "").strip()
+        if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+            raise HTTPException(status_code=403, detail="Admin access required.")
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {
@@ -207,12 +256,40 @@ def create_app(
             "gemini_configured": bool(
                 cfg.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
             ),
-            "gemini_chat_model": cfg.gemini_chat_model,
-            "gemini_embedding_model": cfg.gemini_embedding_model,
             "google_oauth_configured": cfg.google_oauth_configured,
             "gmail_smtp_configured": cfg.gmail_smtp_configured,
             "web_push_enabled": True,
         }
+
+    # --- Legal, Privacy, Terms & Contact ---
+    @app.get("/privacy", response_class=HTMLResponse)
+    def privacy_policy_page() -> HTMLResponse:
+        return HTMLResponse(content=render_privacy_policy_html())
+
+    @app.get("/terms", response_class=HTMLResponse)
+    def terms_of_service_page() -> HTMLResponse:
+        return HTMLResponse(content=render_terms_html())
+
+    @app.get("/contact", response_class=HTMLResponse)
+    def contact_page() -> HTMLResponse:
+        return HTMLResponse(content=render_contact_html())
+
+    @app.post("/contact")
+    def submit_contact_message(
+        req: ContactMessageRequest, request: Request
+    ) -> dict[str, Any]:
+        if req.user_id:
+            _require_auth_user(request, req.user_id)
+        if req.email and req.email.strip() and not is_valid_email(req.email):
+            raise HTTPException(status_code=422, detail="صيغة البريد الإلكتروني غير صحيحة.")
+        msg = database.add_contact_message(
+            name=req.name.strip(),
+            email=req.email.strip() if req.email else None,
+            category=req.category,
+            message=req.message.strip(),
+            user_id=req.user_id,
+        )
+        return {"received": True, "ticket_id": msg["id"]}
 
     # --- Google OAuth & Account Sync ---
     @app.get("/auth/config")
@@ -229,7 +306,7 @@ def create_app(
         locale: str = Query(default="ar_eg"),
         baseline_role: str = Query(default="warm_companion"),
         user_gender: str = Query(default="unspecified"),
-        age: int | None = Query(default=None, ge=5, le=120),
+        age: int | None = Query(default=None, ge=13, le=120),
         voice_gender: str = Query(default="female"),
         redirect_origin: str | None = Query(default=None),
     ) -> RedirectResponse:
@@ -354,11 +431,20 @@ def create_app(
         user = database.get_user(str(payload["user_id"]))
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
-        return {"user": user, "persona": database.get_persona(user["id"])}
+        return {
+            "user": user,
+            "persona": database.get_persona(user["id"]),
+            "access_token": _issue_session_token(user["id"]),
+        }
 
     # --- Users & Onboarding ---
     @app.post("/users")
     def create_user(req: UserCreateRequest) -> dict[str, Any]:
+        if not req.terms_accepted:
+            raise HTTPException(
+                status_code=422,
+                detail="يجب الموافقة على شروط الاستخدام وسياسة الخصوصية أولاً.",
+            )
         if req.email and not is_valid_email(req.email):
             raise HTTPException(status_code=422, detail="Invalid email format.")
         if req.notification_email and not is_valid_email(req.notification_email):
@@ -381,23 +467,31 @@ def create_app(
             user_gender=req.user_gender,
             age=req.age,
             voice_gender=req.voice_gender,
+            guardian_consent=req.guardian_consent,
         )
         persona = database.get_persona(user["id"])
-        return {"user": user, "persona": persona}
+        return {
+            "user": user,
+            "persona": persona,
+            "access_token": _issue_session_token(user["id"]),
+        }
 
     @app.get("/users")
-    def list_users() -> dict[str, Any]:
+    def list_users(request: Request) -> dict[str, Any]:
+        _require_admin(request)
         return {"users": database.list_users()}
 
     @app.get("/users/{user_id}")
-    def get_user(user_id: str) -> dict[str, Any]:
+    def get_user(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         user = database.get_user(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
         return {"user": user, "persona": database.get_persona(user_id)}
 
     @app.get("/users/{user_id}/export")
-    def export_user_data(user_id: str) -> Response:
+    def export_user_data(user_id: str, request: Request) -> Response:
+        _require_auth_user(request, user_id)
         bundle = database.export_user_data(user_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="User not found")
@@ -411,13 +505,17 @@ def create_app(
         )
 
     @app.delete("/users/{user_id}")
-    def delete_user_account(user_id: str) -> dict[str, Any]:
+    def delete_user_account(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.delete_user_account(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"deleted": True}
 
     @app.patch("/users/{user_id}/consent")
-    def update_consents(user_id: str, req: UserUpdateConsentRequest) -> dict[str, Any]:
+    def update_consents(
+        user_id: str, req: UserUpdateConsentRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         updated = database.update_user_consents(
             user_id,
             radar_opt_in=req.radar_opt_in,
@@ -429,6 +527,7 @@ def create_app(
             user_gender=req.user_gender,
             age=req.age,
             voice_gender=req.voice_gender,
+            guardian_consent=req.guardian_consent,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="User not found")
@@ -436,8 +535,9 @@ def create_app(
 
     @app.patch("/users/{user_id}/email-settings")
     def update_email_settings(
-        user_id: str, req: EmailNotificationSettingsRequest
+        user_id: str, req: EmailNotificationSettingsRequest, request: Request
     ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if req.notification_email is not None and req.notification_email.strip():
             if not is_valid_email(req.notification_email):
                 raise HTTPException(status_code=422, detail="صيغة البريد الإلكتروني غير صحيحة.")
@@ -455,6 +555,7 @@ def create_app(
 
     @app.post("/users/{user_id}/email-test")
     def send_test_email(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         user = database.get_user(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -467,14 +568,16 @@ def create_app(
 
     # --- Adaptive Personality ---
     @app.get("/users/{user_id}/persona")
-    def get_persona(user_id: str) -> dict[str, Any]:
+    def get_persona(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         persona = database.get_persona(user_id)
         if not persona:
             raise HTTPException(status_code=404, detail="Persona not found")
         return persona
 
     @app.post("/users/{user_id}/persona/reset")
-    def reset_persona(user_id: str) -> dict[str, Any]:
+    def reset_persona(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         persona = database.reset_persona(user_id)
         if not persona:
             raise HTTPException(status_code=404, detail="User not found")
@@ -482,16 +585,20 @@ def create_app(
 
     @app.patch("/users/{user_id}/persona/baseline")
     def update_persona_baseline(
-        user_id: str, req: PersonaBaselineUpdateRequest
+        user_id: str, req: PersonaBaselineUpdateRequest, request: Request
     ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         persona = database.set_baseline_role(user_id, req.baseline_role)
         if not persona:
             raise HTTPException(status_code=404, detail="User not found")
         return {"user": database.get_user(user_id), "persona": persona}
 
-    # --- AI Chat (JSON + Multipart Multimodal) ---
+    # --- AI Chat (JSON + SSE Streaming + Multipart Multimodal) ---
     @app.post("/chat", response_model=ChatResponse)
-    def chat(req: ChatRequest, background_tasks: BackgroundTasks) -> ChatResponse:
+    def chat(
+        req: ChatRequest, background_tasks: BackgroundTasks, request: Request
+    ) -> ChatResponse:
+        _require_auth_user(request, req.user_id)
         try:
             service = ChatService(
                 database,
@@ -524,8 +631,38 @@ def create_app(
                 detail=f"تعذر الحصول على رد من Gemini حاليًا، حاول مرة أخرى بعد لحظة: {exc}",
             ) from exc
 
+    @app.post("/chat/stream")
+    def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
+        _require_auth_user(request, req.user_id)
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found.")
+        service = ChatService(
+            database,
+            _get_ai_client(),
+            email_service=email_svc,
+            app_url=cfg.public_app_url or "https://virtual-mum.vercel.app",
+        )
+
+        def _event_generator():
+            try:
+                for event in service.handle_chat_stream(req):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                err_payload = {"type": "error", "detail": str(exc)}
+                yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @app.post("/chat/multipart", response_model=ChatResponse)
     async def chat_multipart(
+        request: Request,
         background_tasks: BackgroundTasks,
         user_id: str = Form(...),
         message: str = Form(""),
@@ -534,6 +671,7 @@ def create_app(
         image: UploadFile | None = File(None),
         audio: UploadFile | None = File(None),
     ) -> ChatResponse:
+        _require_auth_user(request, user_id)
         img_b64 = None
         img_mime = None
         if image is not None:
@@ -558,12 +696,13 @@ def create_app(
             audio_mime_type=aud_mime,
             client_timezone_iso=client_timezone_iso,
         )
-        return chat(req, background_tasks)
+        return chat(req, background_tasks, request)
 
     @app.get("/users/{user_id}/messages")
     def get_messages(
-        user_id: str, limit: int = Query(default=30, ge=1, le=200)
+        user_id: str, request: Request, limit: int = Query(default=30, ge=1, le=200)
     ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {
@@ -574,13 +713,15 @@ def create_app(
 
     # --- Memory Vault ---
     @app.get("/users/{user_id}/memories")
-    def list_memories(user_id: str) -> dict[str, Any]:
+    def list_memories(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"memories": database.list_memories(user_id)}
 
     @app.post("/memories")
-    def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
+    def create_memory(req: MemoryCreateRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         clean_content, rejected = sanitize_memory_content(req.content)
@@ -589,35 +730,30 @@ def create_app(
                 status_code=400,
                 detail="تم رفض المحتوى لاحتوائه على أوامر غير مسموح بحفظها في الذاكرة.",
             )
-        emb = None
-        try:
-            emb = _get_ai_client().embed_text(clean_content)
-        except Exception:
-            emb = None
         mem = database.add_memory(
             user_id=req.user_id,
             category=req.category,
             content=clean_content,
             importance=req.importance,
-            embedding=emb,
+            embedding=None,
             user_verified=req.user_verified,
         )
         return {"memory": mem}
 
     @app.patch("/memories/{memory_id}")
-    def update_memory(memory_id: str, req: MemoryUpdateRequest) -> dict[str, Any]:
-        emb = None
-        if req.content:
-            try:
-                emb = _get_ai_client().embed_text(req.content)
-            except Exception:
-                emb = None
+    def update_memory(
+        memory_id: str, req: MemoryUpdateRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_memory(memory_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        _require_auth_user(request, existing["user_id"])
         mem = database.update_memory(
             memory_id,
             category=req.category,
             content=req.content,
             importance=req.importance,
-            embedding=emb,
+            embedding=None,
             user_verified=req.user_verified,
         )
         if not mem:
@@ -625,13 +761,18 @@ def create_app(
         return {"memory": mem}
 
     @app.delete("/memories/{memory_id}")
-    def delete_memory(memory_id: str) -> dict[str, Any]:
+    def delete_memory(memory_id: str, request: Request) -> dict[str, Any]:
+        existing = database.get_memory(memory_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        _require_auth_user(request, existing["user_id"])
         if not database.delete_memory(memory_id):
             raise HTTPException(status_code=404, detail="Memory not found")
         return {"deleted": True}
 
     @app.delete("/users/{user_id}/memories")
-    def clear_memories(user_id: str) -> dict[str, Any]:
+    def clear_memories(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         count = database.clear_memories(user_id)
@@ -640,14 +781,16 @@ def create_app(
     # --- Smart Reminders (Done / Pass / Snooze + Gentle Follow-up) ---
     @app.get("/users/{user_id}/reminders")
     def list_reminders(
-        user_id: str, status: str | None = Query(default=None)
+        user_id: str, request: Request, status: str | None = Query(default=None)
     ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"reminders": database.list_reminders(user_id, status=status)}
 
     @app.post("/reminders")
     def create_reminder(req: ReminderCreateRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         user = database.get_user(req.user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -674,6 +817,7 @@ def create_app(
         rem = database.get_reminder(reminder_id)
         if not rem:
             raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, rem["user_id"])
         user = database.get_user(rem["user_id"])
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -693,7 +837,13 @@ def create_app(
         return {"reminder": rem, "email_notification": res}
 
     @app.post("/reminders/{reminder_id}/action")
-    def reminder_action(reminder_id: str, req: ReminderActionRequest) -> dict[str, Any]:
+    def reminder_action(
+        reminder_id: str, req: ReminderActionRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_reminder(reminder_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, existing["user_id"])
         new_due_at = None
         if req.action == "snooze":
             new_due_at = (
@@ -718,7 +868,8 @@ def create_app(
         return {"reminder": rem, "followup_suggestion": followup_prompt}
 
     @app.get("/users/{user_id}/reminders/followups")
-    def pending_followups(user_id: str) -> dict[str, Any]:
+    def pending_followups(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         reminders = database.list_reminders(user_id)
@@ -732,13 +883,17 @@ def create_app(
 
     # --- Emergency System ---
     @app.get("/users/{user_id}/emergency-contacts")
-    def list_emergency_contacts(user_id: str) -> dict[str, Any]:
+    def list_emergency_contacts(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"contacts": database.list_emergency_contacts(user_id)}
 
     @app.post("/emergency-contacts")
-    def add_emergency_contact(req: EmergencyContactCreateRequest) -> dict[str, Any]:
+    def add_emergency_contact(
+        req: EmergencyContactCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         contact = database.add_emergency_contact(
@@ -751,13 +906,18 @@ def create_app(
         return {"contact": contact}
 
     @app.delete("/emergency-contacts/{contact_id}")
-    def delete_emergency_contact(contact_id: str) -> dict[str, Any]:
+    def delete_emergency_contact(contact_id: str, request: Request) -> dict[str, Any]:
+        contact = database.get_emergency_contact(contact_id)
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contact not found")
+        _require_auth_user(request, contact["user_id"])
         if not database.delete_emergency_contact(contact_id):
             raise HTTPException(status_code=404, detail="Contact not found")
         return {"deleted": True}
 
     @app.post("/sos/trigger")
-    async def trigger_sos(req: SosTriggerRequest) -> dict[str, Any]:
+    async def trigger_sos(req: SosTriggerRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         try:
             return await sos_service.trigger_sos(
                 user_id=req.user_id,
@@ -780,7 +940,10 @@ def create_app(
 
     # --- Friend Radar & Shared Goals ---
     @app.post("/radar/presence")
-    def update_radar_presence(req: RadarPresenceRequest) -> dict[str, Any]:
+    def update_radar_presence(
+        req: RadarPresenceRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         try:
             presence = radar_service.update_presence(
                 user_id=req.user_id,
@@ -797,11 +960,13 @@ def create_app(
 
     @app.get("/radar/nearby")
     def get_nearby_users(
+        request: Request,
         user_id: str,
         latitude: float = Query(..., ge=-90.0, le=90.0),
         longitude: float = Query(..., ge=-180.0, le=180.0),
         radius_km: float = Query(default=5.0, ge=0.2, le=50.0),
     ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         try:
             users = radar_service.discover_nearby(
                 user_id=user_id,
@@ -816,7 +981,10 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @app.post("/friends/request")
-    def send_friend_request(req: FriendRequestCreate) -> dict[str, Any]:
+    def send_friend_request(
+        req: FriendRequestCreate, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.requester_id)
         if req.requester_id == req.addressee_id:
             raise HTTPException(status_code=400, detail="Cannot add yourself as a friend")
         if not database.get_user(req.requester_id) or not database.get_user(
@@ -831,7 +999,8 @@ def create_app(
         return {"friendship": database.create_friend_request(req.requester_id, req.addressee_id)}
 
     @app.post("/radar/block")
-    def block_radar_user(req: RadarBlockRequest) -> dict[str, Any]:
+    def block_radar_user(req: RadarBlockRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if req.user_id == req.target_user_id:
             raise HTTPException(status_code=400, detail="Cannot block yourself")
         if not database.get_user(req.user_id) or not database.get_user(req.target_user_id):
@@ -839,17 +1008,22 @@ def create_app(
         return {"block": database.block_user(req.user_id, req.target_user_id)}
 
     @app.delete("/radar/block/{target_user_id}")
-    def unblock_radar_user(target_user_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+    def unblock_radar_user(
+        target_user_id: str, request: Request, user_id: str = Query(...)
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         return {"unblocked": database.unblock_user(user_id, target_user_id)}
 
     @app.get("/users/{user_id}/blocks")
-    def list_blocked_users(user_id: str) -> dict[str, Any]:
+    def list_blocked_users(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"blocks": database.list_blocked_users(user_id)}
 
     @app.post("/radar/report")
-    def report_radar_user(req: RadarReportRequest) -> dict[str, Any]:
+    def report_radar_user(req: RadarReportRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.reporter_id)
         if req.reporter_id == req.target_user_id:
             raise HTTPException(status_code=400, detail="Cannot report yourself")
         if not database.get_user(req.reporter_id) or not database.get_user(req.target_user_id):
@@ -870,7 +1044,10 @@ def create_app(
         return {"public_key": svc.public_key_b64}
 
     @app.post("/push/subscribe")
-    def subscribe_web_push(req: PushSubscribeRequest) -> dict[str, Any]:
+    def subscribe_web_push(
+        req: PushSubscribeRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         sub = database.save_push_subscription(
@@ -883,7 +1060,8 @@ def create_app(
         return {"subscription": sub}
 
     @app.post("/users/{user_id}/push-test")
-    def send_test_push(user_id: str) -> dict[str, Any]:
+    def send_test_push(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         user = database.get_user(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -962,7 +1140,8 @@ def create_app(
 
     # --- Daily Brief, Mood Journal, Weekly Insights & Habits ---
     @app.get("/users/{user_id}/daily-brief")
-    def get_daily_brief(user_id: str) -> dict[str, Any]:
+    def get_daily_brief(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         user = database.get_user(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -1029,8 +1208,14 @@ def create_app(
         }
 
     @app.post("/tts")
-    def synthesize_tts(req: TtsSynthesizeRequest) -> dict[str, Any]:
+    def synthesize_tts(req: TtsSynthesizeRequest, request: Request) -> dict[str, Any]:
         """Generate high-quality neural male or female speech using Gemini 3.8 TTS."""
+        if req.user_id:
+            _require_auth_user(request, req.user_id)
+        elif len(req.text) > 220:
+            raise HTTPException(
+                status_code=401, detail="يرجى تسجيل الدخول لتحويل النصوص الطويلة إلى صوت."
+            )
         user = database.get_user(req.user_id) if req.user_id else None
         voice_gender = req.voice_gender or (user.get("voice_gender") if user else "female") or "female"
         role = req.baseline_role or (user.get("baseline_role") if user else "warm_companion") or "warm_companion"
@@ -1056,39 +1241,48 @@ def create_app(
             ) from exc
 
     @app.post("/moods")
-    def create_mood_log(req: MoodLogCreateRequest) -> dict[str, Any]:
+    def create_mood_log(req: MoodLogCreateRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"mood": database.add_mood_log(req.user_id, req.mood, req.energy, req.note)}
 
     @app.get("/users/{user_id}/moods")
-    def list_mood_logs(user_id: str) -> dict[str, Any]:
+    def list_mood_logs(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"moods": database.list_mood_logs(user_id)}
 
     @app.get("/users/{user_id}/insights/weekly")
-    def weekly_insights(user_id: str) -> dict[str, Any]:
+    def weekly_insights(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"insights": database.get_weekly_insights(user_id)}
 
     @app.post("/habits")
-    def create_habit(req: HabitCreateRequest) -> dict[str, Any]:
+    def create_habit(req: HabitCreateRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"habit": database.create_habit(req.user_id, req.title, req.frequency)}
 
     @app.get("/users/{user_id}/habits")
-    def list_habits(user_id: str) -> dict[str, Any]:
+    def list_habits(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"habits": database.list_habits(user_id)}
 
     @app.post("/habits/{habit_id}/checkin")
     def checkin_habit(
-        habit_id: str, req: HabitCheckinRequest | None = None
+        habit_id: str, request: Request, req: HabitCheckinRequest | None = None
     ) -> dict[str, Any]:
+        existing = database.get_habit(habit_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Habit not found")
+        _require_auth_user(request, existing["user_id"])
         updated = database.checkin_habit(
             habit_id, req.local_date if req else None
         )
@@ -1097,24 +1291,33 @@ def create_app(
         return {"habit": updated}
 
     @app.delete("/habits/{habit_id}")
-    def delete_habit(habit_id: str) -> dict[str, Any]:
+    def delete_habit(habit_id: str, request: Request) -> dict[str, Any]:
+        existing = database.get_habit(habit_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Habit not found")
+        _require_auth_user(request, existing["user_id"])
         if not database.delete_habit(habit_id):
             raise HTTPException(status_code=404, detail="Habit not found")
         return {"deleted": True}
 
-    # --- Admin / Project Defense Analytics ---
+    # --- Protected Admin Analytics (Admin-only via X-Admin-Key) ---
     @app.get("/admin/analytics")
-    def admin_analytics() -> dict[str, Any]:
+    def admin_analytics(request: Request) -> dict[str, Any]:
+        _require_admin(request)
         return {"analytics": database.get_analytics_summary()}
 
     @app.get("/users/{user_id}/friends")
-    def list_friends(user_id: str) -> dict[str, Any]:
+    def list_friends(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"friendships": database.list_friendships(user_id)}
 
     @app.post("/friends/{friendship_id}/respond")
-    def respond_friend(friendship_id: str, req: FriendRequestRespond) -> dict[str, Any]:
+    def respond_friend(
+        friendship_id: str, req: FriendRequestRespond, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         try:
             updated = database.respond_friend_request(
                 friendship_id, req.user_id, req.decision
@@ -1127,8 +1330,9 @@ def create_app(
 
     @app.patch("/friends/{friendship_id}/location-sharing")
     def update_friend_location(
-        friendship_id: str, req: FriendLocationShareUpdate
+        friendship_id: str, req: FriendLocationShareUpdate, request: Request
     ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         expires_at = (
             RadarService.compute_expiry_iso(req.duration_minutes)
             if req.share_exact_location
@@ -1147,13 +1351,15 @@ def create_app(
         return {"friendship": updated}
 
     @app.post("/goals")
-    def create_goal(req: SharedGoalCreateRequest) -> dict[str, Any]:
+    def create_goal(req: SharedGoalCreateRequest, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"goal": database.add_shared_goal(req.user_id, req.title, req.category)}
 
     @app.get("/users/{user_id}/goals")
-    def list_goals(user_id: str) -> dict[str, Any]:
+    def list_goals(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {"goals": database.list_shared_goals(user_id)}

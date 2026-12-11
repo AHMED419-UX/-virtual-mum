@@ -7,6 +7,7 @@ import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
+import '../../core/widgets/legal_support_sheets.dart';
 
 class SafetySocialScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -33,7 +34,6 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   List<SharedGoalModel> _goals = [];
   List<BlockedUserModel> _blockedUsers = [];
   Map<String, dynamic>? _lastSosResult;
-  Map<String, dynamic>? _analytics;
   bool _loading = true;
   bool _sosSending = false;
   bool _radarLoading = false;
@@ -74,7 +74,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
 
   Future<void> _saveIdentityProfile() async {
     final parsedAge = int.tryParse(_ageCtrl.text.trim()) ?? _age;
-    final clampedAge = parsedAge.clamp(6, 110);
+    final clampedAge = parsedAge.clamp(13, 110);
     final updated = await widget.apiClient.updateConsents(
       widget.user.id,
       userGender: _userGender,
@@ -326,13 +326,6 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     if (mounted) {
       widget.onAccountDeleted?.call();
     }
-  }
-
-  Future<void> _loadAnalytics() async {
-    try {
-      final stats = await widget.apiClient.getAdminAnalytics();
-      if (mounted) setState(() => _analytics = stats);
-    } catch (_) {}
   }
 
   Future<void> _addEmergencyContactDialog() async {
@@ -976,7 +969,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
           ),
           const SizedBox(height: 12),
 
-          // --- Privacy Rights & System Analytics Card ---
+          // --- Privacy Rights, Policies & Support Card ---
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -988,7 +981,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       Icon(Icons.verified_user_outlined, color: AppTheme.teal),
                       SizedBox(width: 8),
                       Text(
-                        'الخصوصية، بياناتك، وإحصائيات النظام',
+                        'الخصوصية، الشروط، والدعم',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                       ),
                     ],
@@ -999,14 +992,36 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
+                        onPressed: () => showPrivacyPolicySheet(
+                          context,
+                          baseUrl: widget.apiClient.baseUrl,
+                        ),
+                        icon: const Icon(Icons.privacy_tip_outlined, size: 18),
+                        label: const Text('سياسة الخصوصية'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => showTermsOfServiceSheet(
+                          context,
+                          baseUrl: widget.apiClient.baseUrl,
+                        ),
+                        icon: const Icon(Icons.gavel_rounded, size: 18),
+                        label: const Text('شروط الاستخدام'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => showContactSupportDialog(
+                          context,
+                          apiClient: widget.apiClient,
+                          userId: widget.user.id,
+                          defaultName: widget.user.displayName,
+                          defaultEmail: widget.user.email,
+                        ),
+                        icon: const Icon(Icons.support_agent_rounded, size: 18),
+                        label: const Text('تواصل معنا'),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: _exportMyData,
                         icon: const Icon(Icons.download_rounded, size: 18),
                         label: const Text('تصدير بياناتي JSON'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _loadAnalytics,
-                        icon: const Icon(Icons.analytics_outlined, size: 18),
-                        label: const Text('إحصائيات النظام (Analytics)'),
                       ),
                       FilledButton.icon(
                         style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
@@ -1016,22 +1031,6 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       ),
                     ],
                   ),
-                  if (_analytics != null) ...[
-                    const Divider(height: 20),
-                    Text(
-                      'المستخدمون: ${_analytics!['total_users']} • الرسائل: ${_analytics!['total_messages']} • التذكيرات: ${_analytics!['total_reminders']} • اشتراكات Push: ${_analytics!['push_subscriptions']}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'استدعاءات AI: ${_analytics!['ai_calls_recorded']} • نسبة Fallback: ${_analytics!['fallback_rate_percent']}% • متوسط السرعة: ${_analytics!['average_ai_latency_ms']} ms',
-                      style: const TextStyle(fontSize: 12, color: AppTheme.teal),
-                    ),
-                    Text(
-                      'استخدام الموديلات: ${_analytics!['models_usage']}',
-                      style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
-                    ),
-                  ],
                 ],
               ),
             ),

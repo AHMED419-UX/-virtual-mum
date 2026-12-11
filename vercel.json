@@ -69,6 +69,9 @@
   ],
   "rewrites": [
     { "source": "/health", "destination": "/api/index" },
+    { "source": "/privacy", "destination": "/api/index" },
+    { "source": "/terms", "destination": "/api/index" },
+    { "source": "/contact", "destination": "/api/index" },
     { "source": "/auth/(.*)", "destination": "/api/index" },
     { "source": "/push/(.*)", "destination": "/api/index" },
     { "source": "/cron/(.*)", "destination": "/api/index" },

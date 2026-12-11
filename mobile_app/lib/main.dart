@@ -101,6 +101,9 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
           try {
             final googleUser = await _apiClient.exchangeGoogleToken(googleToken);
             await prefs.setString('user_id', googleUser.id);
+            if (_apiClient.sessionToken != null) {
+              await prefs.setString('session_token', _apiClient.sessionToken!);
+            }
             if (mounted) {
               setState(() {
                 _user = googleUser;
@@ -120,14 +123,26 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
       }
 
       final savedUserId = prefs.getString('user_id');
-      if (savedUserId != null && savedUserId.isNotEmpty) {
-        final loaded = await _apiClient.getUser(savedUserId);
-        if (mounted) {
-          setState(() {
-            _user = loaded;
-            _bootstrapping = false;
-          });
-          return;
+      final savedToken = prefs.getString('session_token');
+      if (savedUserId != null &&
+          savedUserId.isNotEmpty &&
+          savedToken != null &&
+          savedToken.isNotEmpty) {
+        _apiClient.sessionToken = savedToken;
+        try {
+          final loaded = await _apiClient.getUser(savedUserId);
+          if (mounted) {
+            setState(() {
+              _user = loaded;
+              _bootstrapping = false;
+            });
+            return;
+          }
+        } catch (_) {
+          // Session invalid or expired: clear stale tokens cleanly
+          _apiClient.sessionToken = null;
+          await prefs.remove('user_id');
+          await prefs.remove('session_token');
         }
       }
     } catch (_) {
@@ -144,6 +159,9 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('user_id', user.id);
       await prefs.setString('backend_url', baseUrl);
+      if (_apiClient.sessionToken != null) {
+        await prefs.setString('session_token', _apiClient.sessionToken!);
+      }
     } catch (_) {}
     if (mounted) {
       setState(() => _user = user);
@@ -151,9 +169,11 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
   }
 
   Future<void> _logout() async {
+    _apiClient.sessionToken = null;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('user_id');
+      await prefs.remove('session_token');
     } catch (_) {}
     if (mounted) {
       setState(() => _user = null);

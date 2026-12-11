@@ -1,6 +1,6 @@
-"""Chat, memory retrieval, tool execution, and adaptive persona orchestration."""
+"""Chat, memory retrieval, tool execution, streaming, and adaptive persona orchestration."""
 
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from ..database import Database
 from ..gemini_service import (
@@ -18,7 +18,7 @@ from .email_service import EmailService
 
 
 class ChatService:
-    """Coordinates safety checks, RAG memory, Gemini tools, and persona updates."""
+    """Coordinates safety checks, RAG memory, Gemini tools, streaming, and persona updates."""
 
     def __init__(
         self,
@@ -32,9 +32,10 @@ class ChatService:
         self.email_service = email_service
         self.app_url = app_url
 
-    def handle_chat(
-        self, req: ChatRequest, *, defer_evolution: bool = False
-    ) -> ChatResponse:
+    def _prepare_context(
+        self, req: ChatRequest
+    ) -> dict[str, Any]:
+        """Validate user, check crisis safety, fetch compact memory context, and build tool hooks."""
         user = self.db.get_user(req.user_id)
         if not user:
             raise KeyError("User not found.")
@@ -43,45 +44,46 @@ class ChatService:
             user["incognito_default"] if req.is_incognito is None else req.is_incognito
         )
         persona = self.db.get_persona(req.user_id) or {
-            "traits": {"preferred_language": user["locale"]}
+            "traits": {"preferred_language": user["locale"]},
+            "interaction_count": 0,
         }
         traits = persona["traits"]
+        interaction_count = int(persona.get("interaction_count", 0))
 
         safety = assess_message_safety(req.message, locale=user["locale"])
         if safety.is_crisis and safety.support_card:
+            self.db.add_message(req.user_id, "user", req.message, is_incognito=True)
             self.db.add_message(
-                req.user_id,
-                "user",
-                req.message,
-                is_incognito=True,
+                req.user_id, "assistant", safety.support_card["message"], is_incognito=True
             )
-            self.db.add_message(
+            return {
+                "crisis_response": ChatResponse(
+                    reply=safety.support_card["message"],
+                    is_incognito=True,
+                    crisis_support=safety.support_card,
+                    persona_traits=traits,
+                    retrieved_memory_count=0,
+                )
+            }
+
+        all_memories = self.db.list_memories(req.user_id)
+        if len(all_memories) <= 12:
+            # All key memories fit cleanly in prompt without burning an embedding HTTP round-trip
+            retrieved_memories = all_memories[:8]
+        else:
+            query_emb = None
+            if req.message.strip():
+                try:
+                    query_emb = self.ai_client.embed_text(req.message)
+                except Exception:
+                    query_emb = None
+            retrieved_memories = self.db.search_memories(
                 req.user_id,
-                "assistant",
-                safety.support_card["message"],
-                is_incognito=True,
-            )
-            return ChatResponse(
-                reply=safety.support_card["message"],
-                is_incognito=True,
-                crisis_support=safety.support_card,
-                persona_traits=traits,
-                retrieved_memory_count=0,
+                req.message or "general context",
+                query_embedding=query_emb,
+                limit=8,
             )
 
-        query_emb = None
-        if req.message.strip():
-            try:
-                query_emb = self.ai_client.embed_text(req.message)
-            except Exception:
-                query_emb = None
-
-        retrieved_memories = self.db.search_memories(
-            req.user_id,
-            req.message or "general context",
-            query_embedding=query_emb,
-            limit=8,
-        )
         all_reminders = self.db.list_reminders(req.user_id)
         active_reminders = [
             r for r in all_reminders if r["status"] in {"pending", "snoozed"}
@@ -142,17 +144,12 @@ class ChatService:
                         if rejected
                         else "Empty content.",
                     }
-                emb = None
-                try:
-                    emb = self.ai_client.embed_text(content)
-                except Exception:
-                    emb = None
                 mem = self.db.add_memory(
                     user_id=req.user_id,
                     category=str(args.get("category", "general")),
                     content=content,
                     importance=int(args.get("importance", 3)),
-                    embedding=emb,
+                    embedding=None,
                     user_verified=False,
                 )
                 saved_memories.append(mem)
@@ -160,17 +157,30 @@ class ChatService:
 
             return {"status": "unknown_tool", "name": name}
 
-        reply_text = self.ai_client.run_chat_turn(
-            system_instruction=system_prompt,
-            user_text=req.message,
-            recent_messages=recent_messages,
-            image_base64=req.image_base64,
-            image_mime_type=req.image_mime_type,
-            audio_base64=req.audio_base64,
-            audio_mime_type=req.audio_mime_type,
-            tool_executor=execute_tool,
-        )
+        return {
+            "user": user,
+            "is_incognito": is_incognito,
+            "traits": traits,
+            "interaction_count": interaction_count,
+            "retrieved_memories": retrieved_memories,
+            "all_reminders": all_reminders,
+            "recent_messages": recent_messages,
+            "system_prompt": system_prompt,
+            "created_reminders": created_reminders,
+            "saved_memories": saved_memories,
+            "email_notifications": email_notifications,
+            "execute_tool": execute_tool,
+        }
 
+    def _finalize_turn(
+        self,
+        *,
+        req: ChatRequest,
+        ctx: dict[str, Any],
+        reply_text: str,
+        defer_evolution: bool,
+    ) -> ChatResponse:
+        is_incognito: bool = ctx["is_incognito"]
         media_type = (
             "image"
             if req.image_base64
@@ -190,27 +200,127 @@ class ChatService:
             is_incognito=is_incognito,
         )
 
+        traits: dict[str, Any] = ctx["traits"]
+        saved_memories: list[dict[str, Any]] = ctx["saved_memories"]
         updated_traits = traits
+        # Run full LLM evolution on first interaction and every 4th turn to keep replies fast
+        should_evolve_llm = ctx["interaction_count"] == 0 or (
+            (ctx["interaction_count"] + 1) % 4 == 0
+        )
         if not defer_evolution and not is_incognito and req.message.strip():
-            updated_traits, extra_memories = self.run_post_turn_evolution(
-                user_id=req.user_id,
-                traits=traits,
-                user_text=req.message,
-                reply_text=reply_text,
-                all_reminders=all_reminders,
-            )
-            saved_memories.extend(extra_memories)
+            if should_evolve_llm:
+                updated_traits, extra_memories = self.run_post_turn_evolution(
+                    user_id=req.user_id,
+                    traits=traits,
+                    user_text=req.message,
+                    reply_text=reply_text,
+                    all_reminders=ctx["all_reminders"],
+                )
+                saved_memories.extend(extra_memories)
+            else:
+                self.db.update_persona(req.user_id, traits, increment_interactions=True)
 
         return ChatResponse(
             reply=reply_text,
             is_incognito=is_incognito,
             crisis_support=None,
-            created_reminders=created_reminders,
+            created_reminders=ctx["created_reminders"],
             saved_memories=saved_memories,
             persona_traits=updated_traits,
-            retrieved_memory_count=len(retrieved_memories),
-            email_notifications=email_notifications,
+            retrieved_memory_count=len(ctx["retrieved_memories"]),
+            email_notifications=ctx["email_notifications"],
         )
+
+    def handle_chat(
+        self, req: ChatRequest, *, defer_evolution: bool = False
+    ) -> ChatResponse:
+        ctx = self._prepare_context(req)
+        if "crisis_response" in ctx:
+            return ctx["crisis_response"]
+
+        reply_text = self.ai_client.run_chat_turn(
+            system_instruction=ctx["system_prompt"],
+            user_text=req.message,
+            recent_messages=ctx["recent_messages"],
+            image_base64=req.image_base64,
+            image_mime_type=req.image_mime_type,
+            audio_base64=req.audio_base64,
+            audio_mime_type=req.audio_mime_type,
+            tool_executor=ctx["execute_tool"],
+        )
+        return self._finalize_turn(
+            req=req,
+            ctx=ctx,
+            reply_text=reply_text,
+            defer_evolution=defer_evolution,
+        )
+
+    def handle_chat_stream(self, req: ChatRequest) -> Iterator[dict[str, Any]]:
+        """Yield incremental text deltas immediately, then persist turn and yield done frame."""
+        ctx = self._prepare_context(req)
+        if "crisis_response" in ctx:
+            crisis: ChatResponse = ctx["crisis_response"]
+            yield {"type": "delta", "text": crisis.reply}
+            yield {"type": "done", "response": crisis.model_dump()}
+            return
+
+        stream_fn: Callable[..., Iterator[str]] | None = getattr(
+            self.ai_client, "run_chat_turn_stream", None
+        )
+        chunks: list[str] = []
+        if stream_fn is not None:
+            for chunk in stream_fn(
+                system_instruction=ctx["system_prompt"],
+                user_text=req.message,
+                recent_messages=ctx["recent_messages"],
+                image_base64=req.image_base64,
+                image_mime_type=req.image_mime_type,
+                audio_base64=req.audio_base64,
+                audio_mime_type=req.audio_mime_type,
+                tool_executor=ctx["execute_tool"],
+            ):
+                if chunk:
+                    chunks.append(chunk)
+                    yield {"type": "delta", "text": chunk}
+            reply_text = "".join(chunks).strip()
+        else:
+            reply_text = self.ai_client.run_chat_turn(
+                system_instruction=ctx["system_prompt"],
+                user_text=req.message,
+                recent_messages=ctx["recent_messages"],
+                image_base64=req.image_base64,
+                image_mime_type=req.image_mime_type,
+                audio_base64=req.audio_base64,
+                audio_mime_type=req.audio_mime_type,
+                tool_executor=ctx["execute_tool"],
+            )
+            if reply_text:
+                yield {"type": "delta", "text": reply_text}
+
+        response = self._finalize_turn(
+            req=req,
+            ctx=ctx,
+            reply_text=reply_text,
+            defer_evolution=True,
+        )
+        yield {"type": "done", "response": response.model_dump()}
+
+        if not ctx["is_incognito"] and req.message.strip():
+            should_evolve_llm = ctx["interaction_count"] == 0 or (
+                (ctx["interaction_count"] + 1) % 4 == 0
+            )
+            if should_evolve_llm:
+                self.run_post_turn_evolution(
+                    user_id=req.user_id,
+                    traits=ctx["traits"],
+                    user_text=req.message,
+                    reply_text=reply_text,
+                    all_reminders=ctx["all_reminders"],
+                )
+            else:
+                self.db.update_persona(
+                    req.user_id, ctx["traits"], increment_interactions=True
+                )
 
     def run_post_turn_evolution(
         self,
@@ -225,7 +335,9 @@ class ChatService:
         current_traits = traits or (
             self.db.get_persona(user_id) or {"traits": {}}
         )["traits"]
-        reminders = all_reminders if all_reminders is not None else self.db.list_reminders(user_id)
+        reminders = (
+            all_reminders if all_reminders is not None else self.db.list_reminders(user_id)
+        )
         stats = {
             "done_count": sum(1 for r in reminders if r["status"] == "done"),
             "snooze_total": sum(r["snooze_count"] for r in reminders),
@@ -248,17 +360,12 @@ class ChatService:
             for item in evolution.get("extracted_memories", [])[:2]:
                 fact = str(item.get("content", "")).strip()
                 if fact and fact.lower() not in existing_contents:
-                    emb = None
-                    try:
-                        emb = self.ai_client.embed_text(fact)
-                    except Exception:
-                        emb = None
                     mem = self.db.add_memory(
                         user_id=user_id,
                         category=str(item.get("category", "general")),
                         content=fact,
                         importance=int(item.get("importance", 3)),
-                        embedding=emb,
+                        embedding=None,
                         user_verified=False,
                     )
                     added.append(mem)

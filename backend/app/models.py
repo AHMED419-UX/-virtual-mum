@@ -20,7 +20,7 @@ class UserCreateRequest(BaseModel):
     locale: str = Field(default="ar_eg", max_length=20)
     baseline_role: BaselineRole = "warm_companion"
     user_gender: UserGender = "unspecified"
-    age: Optional[int] = Field(default=None, ge=5, le=120)
+    age: Optional[int] = Field(default=None, ge=13, le=120)
     voice_gender: VoiceGender = "female"
     radar_opt_in: bool = False
     incognito_default: bool = False
@@ -31,6 +31,8 @@ class UserCreateRequest(BaseModel):
     age_verified_18: bool = False
     radar_night_hide: bool = True
     timezone_offset_minutes: int = Field(default=120, ge=-720, le=840)
+    terms_accepted: bool = True
+    guardian_consent: bool = False
 
 
 class EmailNotificationSettingsRequest(BaseModel):
@@ -50,8 +52,17 @@ class UserUpdateConsentRequest(BaseModel):
     radar_night_hide: Optional[bool] = None
     timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
     user_gender: Optional[UserGender] = None
-    age: Optional[int] = Field(default=None, ge=5, le=120)
+    age: Optional[int] = Field(default=None, ge=13, le=120)
     voice_gender: Optional[VoiceGender] = None
+    guardian_consent: Optional[bool] = None
+
+
+class ContactMessageRequest(BaseModel):
+    user_id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=100)
+    email: Optional[str] = Field(default=None, max_length=254)
+    category: Literal["support", "privacy", "abuse_report", "feedback"] = "support"
+    message: str = Field(..., min_length=5, max_length=3000)
 
 
 class TtsSynthesizeRequest(BaseModel):

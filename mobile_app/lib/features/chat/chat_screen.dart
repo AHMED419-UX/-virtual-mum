@@ -428,7 +428,66 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToBottom();
 
     try {
-      final res = await widget.apiClient.sendChat(
+      ChatTurnResult? res;
+      final canStream = imageB64 == null && voiceAudio == null;
+      String? streamMsgId;
+
+      if (canStream) {
+        final buf = StringBuffer();
+        try {
+          await for (final ev in widget.apiClient.streamChat(
+            userId: widget.user.id,
+            message: text,
+            isIncognito: _incognito,
+          )) {
+            if (!mounted) return;
+            if (ev.type == 'delta' && (ev.textChunk ?? '').isNotEmpty) {
+              buf.write(ev.textChunk);
+              if (streamMsgId == null) {
+                _stopWaitingTimers();
+                streamMsgId = 'stream-${DateTime.now().millisecondsSinceEpoch}';
+                setState(() {
+                  _takingLong = false;
+                  _messages.add(
+                    ChatMessageModel(
+                      id: streamMsgId!,
+                      role: 'assistant',
+                      content: buf.toString(),
+                      isIncognito: _incognito,
+                      createdAt: DateTime.now().toIso8601String(),
+                    ),
+                  );
+                });
+              } else {
+                setState(() {
+                  final idx = _messages.indexWhere((m) => m.id == streamMsgId);
+                  if (idx >= 0) {
+                    _messages[idx] = ChatMessageModel(
+                      id: streamMsgId!,
+                      role: 'assistant',
+                      content: buf.toString(),
+                      isIncognito: _incognito,
+                      createdAt: _messages[idx].createdAt,
+                    );
+                  }
+                });
+              }
+              _scrollToBottom();
+            } else if (ev.type == 'done' && ev.doneResult != null) {
+              res = ev.doneResult;
+            }
+          }
+        } catch (_) {
+          // If stream fails before receiving text chunks, fall back transparently to /chat
+          if (streamMsgId == null) {
+            res = null;
+          } else {
+            rethrow;
+          }
+        }
+      }
+
+      res ??= await widget.apiClient.sendChat(
         userId: widget.user.id,
         message: text,
         isIncognito: _incognito,
@@ -455,7 +514,8 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       if (mounted) {
-        final emailSentCount = res.emailNotifications
+        final finalRes = res;
+        final emailSentCount = finalRes.emailNotifications
             .where((e) => e['sent'] == true)
             .length;
         if (emailSentCount > 0) {
@@ -466,17 +526,25 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
         setState(() {
-          _activeCrisisCard = res.crisisSupport;
-          _messages.add(
-            ChatMessageModel(
-              id: 'reply-${DateTime.now().millisecondsSinceEpoch}',
-              role: 'assistant',
-              content: res.reply,
-              isIncognito: res.isIncognito,
-              createdAt: DateTime.now().toIso8601String(),
-              crisisSupport: res.crisisSupport,
-            ),
+          _activeCrisisCard = finalRes.crisisSupport;
+          final persistedMsg = ChatMessageModel(
+            id: 'reply-${DateTime.now().millisecondsSinceEpoch}',
+            role: 'assistant',
+            content: finalRes.reply,
+            isIncognito: finalRes.isIncognito,
+            createdAt: DateTime.now().toIso8601String(),
+            crisisSupport: finalRes.crisisSupport,
           );
+          if (streamMsgId != null) {
+            final idx = _messages.indexWhere((m) => m.id == streamMsgId);
+            if (idx >= 0) {
+              _messages[idx] = persistedMsg;
+            } else {
+              _messages.add(persistedMsg);
+            }
+          } else {
+            _messages.add(persistedMsg);
+          }
         });
         _scrollToBottom();
       }

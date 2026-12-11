@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/google_oauth_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
+import '../../core/widgets/legal_support_sheets.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -37,6 +38,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _locationConsent = false;
   bool _radarOptIn = false;
   bool _ageVerified18 = true;
+  bool _termsAccepted = false;
+  bool _guardianConsent = false;
   bool _submitting = false;
   bool _googleLoading = false;
   bool _previewingVoice = false;
@@ -74,7 +77,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   void _setAge(int nextAge) {
-    final clamped = nextAge.clamp(6, 99);
+    final clamped = nextAge.clamp(13, 99);
     setState(() {
       _age = clamped;
       final txt = clamped.toString();
@@ -92,15 +95,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   String _ageStageDescription(int age, String gender) {
     final isFem = gender == 'female';
-    if (age < 13) {
-      return isFem
-          ? 'طفولة ($age سنة): كلام بسيط وحنون للمذاكرة والعادات الصحية، مع حماية كاملة للأطفال.'
-          : 'طفولة ($age سنة): كلام بسيط وحنون للمذاكرة والعادات الصحية، مع حماية كاملة للأطفال.';
-    }
     if (age < 18) {
       return isFem
-          ? 'مراهقة ($age سنة): دعم للدراسة وتنظيم الوقت بثقة ولطف، مع إغلاق رادار الغرباء لحمايتك 🔒.'
-          : 'مراهقة ($age سنة): دعم للدراسة وتنظيم الوقت بثقة، مع إغلاق رادار الغرباء لحمايتك 🔒.';
+          ? 'مراهقة ($age سنة): دعم للدراسة وتنظيم الوقت بثقة ولطف، مع إغلاق الرادار والموقع لحمايتك 🔒.'
+          : 'مراهقة ($age سنة): دعم للدراسة وتنظيم الوقت بثقة، مع إغلاق الرادار والموقع لحمايتك 🔒.';
     }
     if (age <= 25) {
       return 'شباب وجامعة ($age سنة): أسلوب حيوي ومرح يوازن الدراسة والشغل وأهدافك، والرادار متاح اختيارياً.';
@@ -164,6 +162,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _signInWithGoogle() async {
+    if (!_termsAccepted) {
+      setState(() => _error = 'يرجى الموافقة على شروط الاستخدام وسياسة الخصوصية أولاً');
+      return;
+    }
+    if (_age < 18 && !_guardianConsent) {
+      setState(() => _error = 'مطلوب تأكيد موافقة ولي الأمر لمن هم بين 13 و17 عاماً');
+      return;
+    }
     setState(() {
       _googleLoading = true;
       _error = null;
@@ -191,8 +197,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       return;
     }
     final parsedAge = int.tryParse(_ageController.text.trim());
-    if (parsedAge == null || parsedAge < 6 || parsedAge > 110) {
-      setState(() => _error = 'من فضلك أدخل عمراً صحيحاً (بين 6 و 110 سنة)');
+    if (parsedAge == null || parsedAge < 13 || parsedAge > 110) {
+      setState(() => _error = 'الحد الأدنى للعمر هو 13 عاماً (أدخل عمراً بين 13 و110)');
+      return;
+    }
+    if (!_termsAccepted) {
+      setState(() => _error = 'يرجى الموافقة على شروط الاستخدام وسياسة الخصوصية للمتابعة');
+      return;
+    }
+    if (parsedAge < 18 && !_guardianConsent) {
+      setState(() => _error = 'يرجى تأكيد موافقة ولي الأمر لمن هم بين 13 و17 عاماً');
       return;
     }
     final notifEmail = _emailController.text.trim();
@@ -217,8 +231,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         age: parsedAge,
         voiceGender: _voiceGender,
         radarOptIn: parsedAge >= 18 ? _radarOptIn : false,
-        locationConsent: _locationConsent,
+        locationConsent: parsedAge >= 18 ? _locationConsent : false,
         ageVerified18: parsedAge >= 18 && _ageVerified18,
+        termsAccepted: _termsAccepted,
+        guardianConsent: parsedAge < 18 ? _guardianConsent : false,
         notificationEmail: notifEmail.isEmpty ? null : notifEmail,
         emailNotifications: notifEmail.isNotEmpty,
       );
@@ -407,7 +423,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 ),
                                 onChanged: (val) {
                                   final n = int.tryParse(val.trim());
-                                  if (n != null && n >= 6 && n <= 99) {
+                                  if (n != null && n >= 13 && n <= 99) {
                                     setState(() {
                                       _age = n;
                                       if (n < 18) {
@@ -424,10 +440,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           ],
                         ),
                         Slider(
-                          value: _age.toDouble().clamp(8, 70),
-                          min: 8,
-                          max: 70,
-                          divisions: 62,
+                          value: _age.toDouble().clamp(13, 80),
+                          min: 13,
+                          max: 80,
+                          divisions: 67,
                           activeColor: AppTheme.teal,
                           label: '$_age سنة',
                           onChanged: (v) => _setAge(v.round()),
@@ -436,11 +452,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           spacing: 6,
                           runSpacing: 6,
                           children: [
-                            _AgeQuickChip(
-                              label: '10-12 طفولة',
-                              selected: _age < 13,
-                              onTap: () => _setAge(11),
-                            ),
                             _AgeQuickChip(
                               label: '13-17 مراهقة',
                               selected: _age >= 13 && _age < 18,
@@ -654,6 +665,83 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             labelText: 'Backend API URL (FastAPI)',
                             hintText: 'http://10.0.2.2:8000',
                           ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_age < 18) ...[
+                    const SizedBox(height: 12),
+                    GlassCard(
+                      glowColor: AppTheme.amberGlow,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: _guardianConsent,
+                        onChanged: (v) =>
+                            setState(() => _guardianConsent = v ?? false),
+                        title: const Text(
+                          'إقرار موافقة ولي الأمر (13 – 17 عاماً)',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: const Text(
+                          'أقر بأن لدي موافقة ولي أمري، ومع ذلك يظل الرادار والموقع مغلقين تلقائياً.',
+                          style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  GlassCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Column(
+                      children: [
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: _termsAccepted,
+                          onChanged: (v) =>
+                              setState(() => _termsAccepted = v ?? false),
+                          title: const Text(
+                            'أوافق على شروط الاستخدام وسياسة الخصوصية (السن 13+)',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: const Text(
+                            'لا يتم مشاركة موقعك أو ظهورك في الرادار إلا بموافقة إضافية صريحة منك.',
+                            style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+                          ),
+                        ),
+                        Wrap(
+                          spacing: 12,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            TextButton(
+                              onPressed: () => showPrivacyPolicySheet(
+                                context,
+                                baseUrl: _urlController.text.trim(),
+                              ),
+                              child: const Text('سياسة الخصوصية'),
+                            ),
+                            TextButton(
+                              onPressed: () => showTermsOfServiceSheet(
+                                context,
+                                baseUrl: _urlController.text.trim(),
+                              ),
+                              child: const Text('شروط الاستخدام'),
+                            ),
+                            TextButton(
+                              onPressed: () {
+                                widget.apiClient.baseUrl = _urlController.text.trim();
+                                showContactSupportDialog(
+                                  context,
+                                  apiClient: widget.apiClient,
+                                  defaultName: _nameController.text.trim(),
+                                  defaultEmail: _emailController.text.trim(),
+                                );
+                              },
+                              child: const Text('تواصل معنا'),
+                            ),
+                          ],
                         ),
                       ],
                     ),

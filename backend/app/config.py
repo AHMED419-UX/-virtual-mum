@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     vapid_public_key: str = ""
     vapid_subject: str = "mailto:dfknsdfndslfjwqwp@gmail.com"
     cron_secret: str = ""
+    admin_api_key: str = ""
+    require_user_auth: bool = True
     rate_limit_enabled: bool = True
     rate_limit_rpm: int = 90
     allow_local_fallback: bool = False
@@ -117,6 +119,14 @@ class Settings(BaseSettings):
     def effective_cron_secret(self) -> str:
         """Return optional secret guarding cron dispatch endpoints."""
         return (self.cron_secret or os.getenv("CRON_SECRET", "")).strip()
+
+    @property
+    def effective_admin_api_key(self) -> str:
+        """Return private admin key guarding analytics and directory endpoints."""
+        return (
+            self.admin_api_key
+            or os.getenv("ADMIN_API_KEY", "")
+        ).strip()
 
 
 @lru_cache
