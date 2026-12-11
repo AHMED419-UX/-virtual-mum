@@ -74,8 +74,17 @@ class AppTheme {
       ),
       chipTheme: ChipThemeData(
         backgroundColor: cardElevated,
-        selectedColor: coral.withValues(alpha: 0.26),
-        side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+        selectedColor: coral.withValues(alpha: 0.34),
+        checkmarkColor: cream,
+        labelStyle: const TextStyle(
+          color: cream,
+          fontWeight: FontWeight.w600,
+        ),
+        secondaryLabelStyle: const TextStyle(
+          color: cream,
+          fontWeight: FontWeight.w700,
+        ),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       navigationBarTheme: NavigationBarThemeData(

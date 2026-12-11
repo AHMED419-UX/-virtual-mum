@@ -553,7 +553,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                               ),
                             ),
                             ChoiceChip(
-                              label: const Text('عملي هادئ 📋'),
+                              label: const Text('عملي هادئ ✨'),
                               selected: _baselineRole == 'calm_organizer',
                               onSelected: (_) =>
                                   setState(() => _baselineRole = 'calm_organizer'),
