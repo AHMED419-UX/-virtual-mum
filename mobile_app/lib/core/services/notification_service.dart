@@ -16,15 +16,20 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  bool _tzInitialized = false;
   NotificationActionHandler? _onAction;
+
+  void _ensureTimeZonesInitialized() {
+    if (_tzInitialized) return;
+    tz_data.initializeTimeZones();
+    _tzInitialized = true;
+  }
 
   Future<void> init({NotificationActionHandler? onAction}) async {
     _onAction = onAction;
     if (_initialized || kIsWeb) {
       return;
     }
-
-    tz_data.initializeTimeZones();
 
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const darwinSettings = DarwinInitializationSettings();
@@ -73,6 +78,7 @@ class NotificationService {
     String? notes,
   }) async {
     if (!_initialized || kIsWeb) return;
+    _ensureTimeZonesInitialized();
     final targetTime = dueAt.isAfter(DateTime.now())
         ? dueAt
         : DateTime.now().add(const Duration(seconds: 10));

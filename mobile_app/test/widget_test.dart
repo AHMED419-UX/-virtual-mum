@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
+import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/reminders/reminders_screen.dart';
 import 'package:virtual_mum_app/features/safety_social/safety_social_screen.dart';
@@ -176,6 +177,40 @@ void main() {
         if (path.endsWith('/moods')) {
           return http.Response(jsonEncode({'moods': []}), 200);
         }
+        if (path.endsWith('/tts')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'audio_base64': 'UklGRg==',
+                'mime_type': 'audio/wav',
+                'voice_id': 'ar-eg-assistant-12',
+                'model': 'gemini-3.8-flash-lite-tts',
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/consent')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'user': {
+                  'id': 'u1',
+                  'display_name': 'أحمد',
+                  'locale': 'ar_eg',
+                  'baseline_role': 'warm_companion',
+                  'radar_opt_in': true,
+                  'incognito_default': false,
+                  'location_consent': true,
+                  'user_gender': 'male',
+                  'age': 21,
+                  'voice_gender': 'male',
+                },
+              }),
+            ),
+            200,
+          );
+        }
         if (path.endsWith('/habits')) {
           return http.Response(jsonEncode({'habits': []}), 200);
         }
@@ -187,20 +222,32 @@ void main() {
         client: mockHttp,
       );
 
-      // 1. Onboarding includes Roasting / العصبي mode
+      // 1. Onboarding includes cosmic backdrop, gender, age, AI voice selector, and Roasting mode
       await tester.pumpWidget(
         VirtualMumApp(
           key: const ValueKey('onboarding'),
           apiClientOverride: apiClient,
           enableNotifications: false,
+          enableAmbientMotion: false,
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.byType(CosmicAuroraBackdrop), findsOneWidget);
       expect(find.text('Virtual Mum'), findsOneWidget);
       expect(find.text('تسجيل الدخول بحساب Google'), findsOneWidget);
+      expect(find.text('ولد 👨'), findsOneWidget);
+      expect(find.text('بنت 👩'), findsOneWidget);
+      expect(find.text('صوت بنت 👩'), findsOneWidget);
+      expect(find.text('صوت ولد 👨'), findsOneWidget);
+      expect(find.text('جرّب الصوت 🔊'), findsOneWidget);
       expect(find.text('العصبي / Roasting 🔥'), findsOneWidget);
 
-      // 2. Signed-in home shell shows Roasting toggle and 3-dot + long-wait tips UX
+      // Selecting <18 updates minor safety banner automatically
+      await tester.tap(find.text('13-17 مراهقة'));
+      await tester.pump();
+      expect(find.textContaining('مراهقة (16 سنة)'), findsOneWidget);
+
+      // 2. Signed-in home shell shows Roasting toggle, male/female voice switcher, and 3-dot + long-wait tips UX
       const demoUser = UserProfile(
         id: 'u1',
         displayName: 'أحمد',
@@ -213,6 +260,10 @@ void main() {
         googleLinked: true,
         notificationEmail: 'ahmed@gmail.com',
         emailNotifications: true,
+        ageVerified18: true,
+        userGender: 'male',
+        age: 21,
+        voiceGender: 'female',
       );
 
       await tester.pumpWidget(
@@ -221,11 +272,13 @@ void main() {
           apiClientOverride: apiClient,
           initialUserOverride: demoUser,
           enableNotifications: false,
+          enableAmbientMotion: false,
         ),
       );
       await tester.pumpAndSettle();
 
       expect(find.text('العصبي 🔥'), findsOneWidget);
+      expect(find.text('صوت بنت'), findsOneWidget);
 
       // Send a quick prompt and observe 3-dot typing indicator
       await tester.tap(find.text('فكرني بكرة الساعة 8 أذاكر'));
@@ -255,8 +308,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('قوم ذاكر يلا بدل الكسل ده!'), findsOneWidget);
       expect(find.text('بيكتبلك...'), findsNothing);
-      expect(find.text('استماع'), findsOneWidget);
+      expect(find.text('استماع 👩'), findsOneWidget);
       expect(find.byTooltip('تسجيل صوت'), findsOneWidget);
+
+      // Toggle companion voice from Female to Male live
+      await tester.tap(find.text('صوت بنت'));
+      await tester.pumpAndSettle();
+      expect(find.text('صوت ولد'), findsOneWidget);
+      expect(find.text('استماع 👨'), findsOneWidget);
 
       // Navigate tabs
       await tester.tap(find.text('التذكيرات'));

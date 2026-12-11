@@ -861,4 +861,104 @@ def test_security_radar_block_report_injection_rate_limit_and_roast_eval(tmp_pat
     assert client.post("/chat", json={"user_id": u1, "message": "4"}).status_code == 429
 
 
+def test_gender_age_adaptation_and_male_female_neural_tts(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from app.gemini_service import GeminiAIClient
+
+    db = Database(str(tmp_path / "voice_age.db"))
+    fake_ai = FakeGeminiClient()
+    app = create_app(
+        db=db,
+        ai_client=fake_ai,
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "voice_age.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = TestClient(app)
+
+    # Teen user (<18) auto-disables 18+ radar even if requested
+    minor = client.post(
+        "/users",
+        json={
+            "display_name": "يوسف",
+            "user_gender": "male",
+            "age": 15,
+            "voice_gender": "male",
+            "radar_opt_in": True,
+        },
+    ).json()["user"]
+    assert minor["user_gender"] == "male"
+    assert minor["age"] == 15
+    assert minor["voice_gender"] == "male"
+    assert minor["age_verified_18"] is False
+    assert minor["radar_opt_in"] is False
+
+    # Chat prompt reflects age stage and masculine addressing + male voice persona
+    client.post("/chat", json={"user_id": minor["id"], "message": "ورايا امتحان بكرة"})
+    sys_prompt = fake_ai.calls[-1]["system_instruction"]
+    assert "Age 15 (Teenager/Student)" in sys_prompt
+    assert "User Gender: Male" in sys_prompt
+    assert "Companion Voice: Male" in sys_prompt
+
+    # Updating age to 22 unlocks 18+ safety status cleanly; switching voice to female persists
+    updated = client.patch(
+        f"/users/{minor['id']}/consent",
+        json={"age": 22, "voice_gender": "female", "user_gender": "female"},
+    ).json()["user"]
+    assert updated["age"] == 22
+    assert updated["age_verified_18"] is True
+    assert updated["voice_gender"] == "female"
+    assert updated["user_gender"] == "female"
+
+    brief = client.get(f"/users/{minor['id']}/daily-brief").json()
+    assert brief["headline"]
+
+    # GeminiAIClient.synthesize_speech chooses distinct Egyptian female vs male voices + falls back on 503
+    real_ai = GeminiAIClient(Settings(gemini_api_key="dummy-key"))
+    tts_calls: list[dict[str, Any]] = []
+
+    class _MockInteractions:
+        def create(self, **kwargs: Any) -> Any:
+            tts_calls.append(kwargs)
+            if len(tts_calls) == 1:
+                raise RuntimeError("Error code: 503 - high demand")
+            return SimpleNamespace(
+                output_audio=SimpleNamespace(data="UklGRg==", mime_type="audio/wav")
+            )
+
+    real_ai._tts_client = SimpleNamespace(interactions=_MockInteractions())
+    male_res = real_ai.synthesize_speech(
+        text="**أهلاً** يا بطل!",
+        voice_gender="male",
+        baseline_role="roasting_mum",
+        locale="ar_eg",
+    )
+    assert male_res["audio_base64"] == "UklGRg=="
+    assert male_res["voice_id"] in {"ar-eg-assistant-11", "Charon"}
+
+    female_res = real_ai.synthesize_speech(
+        text="مساء الخير يا جميلة",
+        voice_gender="female",
+        baseline_role="warm_companion",
+        locale="ar_eg",
+    )
+    assert female_res["voice_id"] == "ar-eg-assistant-12"
+
+    # API POST /tts endpoint delegates cleanly when synthesizer exists on ai_client
+    fake_ai.synthesize_speech = lambda **kw: {  # type: ignore[attr-defined]
+        "audio_base64": "AAAA",
+        "mime_type": "audio/wav",
+        "voice_id": "ar-eg-assistant-12" if kw["voice_gender"] == "female" else "ar-eg-assistant-11",
+        "model": "gemini-3.8-flash-lite-tts",
+    }
+    api_tts = client.post(
+        "/tts",
+        json={"user_id": minor["id"], "text": "إزيك", "voice_gender": "male"},
+    )
+    assert api_tts.status_code == 200
+    assert api_tts.json()["voice_id"] == "ar-eg-assistant-11"
+
+
 

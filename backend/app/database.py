@@ -114,6 +114,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         age_verified_18 INTEGER NOT NULL DEFAULT 0,
         radar_night_hide INTEGER NOT NULL DEFAULT 1,
         timezone_offset_minutes INTEGER NOT NULL DEFAULT 120,
+        user_gender TEXT NOT NULL DEFAULT 'unspecified',
+        age INTEGER,
+        voice_gender TEXT NOT NULL DEFAULT 'female',
         created_at TEXT NOT NULL
     )
     """,
@@ -348,6 +351,9 @@ class Database:
             ("users", "age_verified_18", "INTEGER NOT NULL DEFAULT 0"),
             ("users", "radar_night_hide", "INTEGER NOT NULL DEFAULT 1"),
             ("users", "timezone_offset_minutes", "INTEGER NOT NULL DEFAULT 120"),
+            ("users", "user_gender", "TEXT NOT NULL DEFAULT 'unspecified'"),
+            ("users", "age", "INTEGER"),
+            ("users", "voice_gender", "TEXT NOT NULL DEFAULT 'female'"),
             ("reminders", "email_sent_at", "TEXT"),
             ("reminders", "push_sent_at", "TEXT"),
         )
@@ -442,6 +448,9 @@ class Database:
                 if row.get("timezone_offset_minutes") is None
                 else row.get("timezone_offset_minutes")
             ),
+            "user_gender": row.get("user_gender") or "unspecified",
+            "age": row.get("age"),
+            "voice_gender": row.get("voice_gender") or "female",
             "created_at": row["created_at"],
         }
 
@@ -462,10 +471,17 @@ class Database:
         age_verified_18: bool = False,
         radar_night_hide: bool = True,
         timezone_offset_minutes: int = 120,
+        user_gender: str = "unspecified",
+        age: int | None = None,
+        voice_gender: str = "female",
     ) -> dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = utc_now_iso()
         traits = self._default_traits(baseline_role, locale)
+        effective_age_18 = (age >= 18) if age is not None else age_verified_18
+        effective_radar = radar_opt_in if (age is None or age >= 18) else False
+        norm_gender = user_gender if user_gender in {"male", "female", "unspecified"} else "unspecified"
+        norm_voice = voice_gender if voice_gender in {"male", "female"} else "female"
         norm_email = email.strip().lower() if email and email.strip() else None
         norm_notif = (
             notification_email.strip().lower()
@@ -480,16 +496,17 @@ class Database:
                     radar_opt_in, incognito_default, location_consent,
                     email, google_sub, avatar_url, notification_email, email_notifications,
                     age_verified_18, radar_night_hide, timezone_offset_minutes,
+                    user_gender, age, voice_gender,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
                     display_name,
                     locale,
                     baseline_role,
-                    int(radar_opt_in),
+                    int(effective_radar),
                     int(incognito_default),
                     int(location_consent),
                     norm_email,
@@ -497,9 +514,12 @@ class Database:
                     avatar_url,
                     norm_notif,
                     int(email_notifications),
-                    int(age_verified_18),
+                    int(effective_age_18),
                     int(radar_night_hide),
                     int(timezone_offset_minutes),
+                    norm_gender,
+                    age,
+                    norm_voice,
                     now,
                 ),
             )
@@ -511,12 +531,19 @@ class Database:
                 (user_id, baseline_role, json.dumps(traits, ensure_ascii=False), now),
             )
             # Seed identity memory so the companion always knows the user's name
+            seed_parts = [f"اسم المستخدم المفضل: {display_name}"]
+            if norm_gender == "male":
+                seed_parts.append("الجنس: ولد/شاب")
+            elif norm_gender == "female":
+                seed_parts.append("الجنس: بنت/شابة")
+            if age is not None:
+                seed_parts.append(f"العمر: {age} سنة")
             conn.execute(
                 """
                 INSERT INTO memories (id, user_id, category, content, importance, embedding_json, user_verified, created_at)
                 VALUES (?, ?, 'identity', ?, 5, NULL, 1, ?)
                 """,
-                (str(uuid.uuid4()), user_id, f"اسم المستخدم المفضل: {display_name}", now),
+                (str(uuid.uuid4()), user_id, " | ".join(seed_parts), now),
             )
         return self.get_user(user_id)  # type: ignore[return-value]
 
@@ -554,6 +581,9 @@ class Database:
         locale: str = "ar_eg",
         baseline_role: str = "warm_companion",
         link_user_id: str | None = None,
+        user_gender: str = "unspecified",
+        age: int | None = None,
+        voice_gender: str = "female",
     ) -> dict[str, Any]:
         """Sign in with an existing Google-linked account, link a guest account, or create a new one."""
         norm_email = email.strip().lower()
@@ -562,11 +592,27 @@ class Database:
         )
         if existing:
             notif_email = existing["notification_email"] or norm_email
+            next_gender = (
+                user_gender
+                if user_gender in {"male", "female"}
+                else (existing.get("user_gender") or "unspecified")
+            )
+            next_age = age if age is not None else existing.get("age")
+            next_age_18 = (
+                (next_age >= 18) if next_age is not None else bool(existing.get("age_verified_18"))
+            )
+            next_radar = bool(existing.get("radar_opt_in")) and (next_age is None or next_age >= 18)
+            next_voice = (
+                voice_gender
+                if voice_gender in {"male", "female"} and user_gender != "unspecified"
+                else (existing.get("voice_gender") or voice_gender or "female")
+            )
             with self._conn() as conn:
                 conn.execute(
                     """
                     UPDATE users
-                    SET google_sub = ?, email = ?, avatar_url = ?, notification_email = ?
+                    SET google_sub = ?, email = ?, avatar_url = ?, notification_email = ?,
+                        user_gender = ?, age = ?, age_verified_18 = ?, radar_opt_in = ?, voice_gender = ?
                     WHERE id = ?
                     """,
                     (
@@ -574,6 +620,11 @@ class Database:
                         norm_email,
                         avatar_url or existing.get("avatar_url"),
                         notif_email,
+                        next_gender,
+                        next_age,
+                        int(next_age_18),
+                        int(next_radar),
+                        next_voice,
                         existing["id"],
                     ),
                 )
@@ -624,6 +675,9 @@ class Database:
             avatar_url=avatar_url,
             notification_email=norm_email,
             email_notifications=True,
+            user_gender=user_gender,
+            age=age,
+            voice_gender=voice_gender,
         )
 
     def update_email_settings(
@@ -671,26 +725,48 @@ class Database:
         age_verified_18: bool | None = None,
         radar_night_hide: bool | None = None,
         timezone_offset_minutes: int | None = None,
+        user_gender: str | None = None,
+        age: int | None = None,
+        voice_gender: str | None = None,
     ) -> dict[str, Any] | None:
         user = self.get_user(user_id)
         if not user:
             return None
+        new_age_val = user.get("age") if age is None else age
+        new_age = (
+            (new_age_val >= 18)
+            if age is not None
+            else (user["age_verified_18"] if age_verified_18 is None else age_verified_18)
+        )
         new_radar = user["radar_opt_in"] if radar_opt_in is None else radar_opt_in
+        if new_age_val is not None and new_age_val < 18:
+            new_age = False
+            new_radar = False
         new_incog = user["incognito_default"] if incognito_default is None else incognito_default
         new_loc = user["location_consent"] if location_consent is None else location_consent
-        new_age = user["age_verified_18"] if age_verified_18 is None else age_verified_18
         new_night = user["radar_night_hide"] if radar_night_hide is None else radar_night_hide
         new_tz = (
             user["timezone_offset_minutes"]
             if timezone_offset_minutes is None
             else timezone_offset_minutes
         )
+        new_gender = (
+            user.get("user_gender") or "unspecified"
+            if user_gender is None
+            else user_gender
+        )
+        new_voice = (
+            user.get("voice_gender") or "female"
+            if voice_gender is None
+            else voice_gender
+        )
         with self._conn() as conn:
             conn.execute(
                 """
                 UPDATE users
                 SET radar_opt_in = ?, incognito_default = ?, location_consent = ?,
-                    age_verified_18 = ?, radar_night_hide = ?, timezone_offset_minutes = ?
+                    age_verified_18 = ?, radar_night_hide = ?, timezone_offset_minutes = ?,
+                    user_gender = ?, age = ?, voice_gender = ?
                 WHERE id = ?
                 """,
                 (
@@ -700,6 +776,9 @@ class Database:
                     int(new_age),
                     int(new_night),
                     int(new_tz),
+                    new_gender,
+                    new_age_val,
+                    new_voice,
                     user_id,
                 ),
             )

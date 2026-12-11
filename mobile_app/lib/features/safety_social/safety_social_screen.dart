@@ -6,6 +6,7 @@ import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/voice_helper.dart';
+import '../../core/widgets/cosmic_backdrop.dart';
 
 class SafetySocialScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -40,7 +41,11 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   late bool _radarOptIn;
   late bool _ageVerified18;
   late bool _radarNightHide;
+  late String _userGender;
+  late String _voiceGender;
+  late int _age;
   final _goalCtrl = TextEditingController();
+  final _ageCtrl = TextEditingController();
 
   // Default fallback coordinates (Cairo) used only if device GPS is unavailable in emulator/desktop
   double _lat = 30.0444;
@@ -53,13 +58,43 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     _radarOptIn = widget.user.radarOptIn;
     _ageVerified18 = widget.user.ageVerified18;
     _radarNightHide = widget.user.radarNightHide;
+    _userGender = widget.user.userGender;
+    _voiceGender = widget.user.voiceGender;
+    _age = widget.user.age ?? (_ageVerified18 ? 20 : 18);
+    _ageCtrl.text = widget.user.age?.toString() ?? '';
     _loadAll();
   }
 
   @override
   void dispose() {
     _goalCtrl.dispose();
+    _ageCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveIdentityProfile() async {
+    final parsedAge = int.tryParse(_ageCtrl.text.trim()) ?? _age;
+    final clampedAge = parsedAge.clamp(6, 110);
+    final updated = await widget.apiClient.updateConsents(
+      widget.user.id,
+      userGender: _userGender,
+      age: clampedAge,
+      voiceGender: _voiceGender,
+    );
+    setState(() {
+      _age = updated.age ?? clampedAge;
+      _ageCtrl.text = _age.toString();
+      _userGender = updated.userGender;
+      _voiceGender = updated.voiceGender;
+      _ageVerified18 = updated.ageVerified18;
+      _radarOptIn = updated.radarOptIn;
+    });
+    widget.onUserUpdated(updated);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم حفظ بيانات العمر والنوع والصوت ✅')),
+      );
+    }
   }
 
   Future<void> _refreshGps() async {
@@ -581,54 +616,58 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       ],
                     ),
                   ],
-                  const Divider(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  const Divider(height: 18),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    shape: const Border(),
+                    title: Text(
+                      'جهات اتصال الطوارئ (${_contacts.length})',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    trailing: TextButton.icon(
+                      onPressed: _addEmergencyContactDialog,
+                      icon: const Icon(Icons.person_add_alt_1, size: 18),
+                      label: const Text('إضافة'),
+                    ),
                     children: [
-                      const Text(
-                        'جهات اتصال الطوارئ',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      TextButton.icon(
-                        onPressed: _addEmergencyContactDialog,
-                        icon: const Icon(Icons.person_add_alt_1, size: 18),
-                        label: const Text('إضافة'),
-                      ),
+                      if (_contacts.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            'لم تضف جهات اتصال بعد.',
+                            style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                          ),
+                        )
+                      else
+                        ..._contacts.map(
+                          (c) => ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(c.contactName),
+                            subtitle: Text(
+                              '${c.phoneNumber}${c.relation != null ? " (${c.relation})" : ""}',
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                              onPressed: () async {
+                                await widget.apiClient.deleteEmergencyContact(c.id);
+                                await _loadAll();
+                              },
+                            ),
+                          ),
+                        ),
                     ],
                   ),
-                  if (_contacts.isEmpty)
-                    const Text(
-                      'لم تضف جهات اتصال بعد.',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
-                    )
-                  else
-                    ..._contacts.map(
-                      (c) => ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(c.contactName),
-                        subtitle: Text(
-                          '${c.phoneNumber}${c.relation != null ? " (${c.relation})" : ""}',
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline, size: 18),
-                          onPressed: () async {
-                            await widget.apiClient.deleteEmergencyContact(c.id);
-                            await _loadAll();
-                          },
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           // --- Friend Radar Card ---
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -639,35 +678,13 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       Text(
                         'Friend Radar & Goals',
                         style: TextStyle(
-                          fontSize: 18,
+                          fontSize: 17,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                     ],
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('أؤكد أن عمري 18 عاماً فأكثر'),
-                    subtitle: const Text('مطلوب لأمان رادار الأصدقاء'),
-                    value: _ageVerified18,
-                    onChanged: _toggleAgeVerified,
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('تفعيل الظهور في رادار الأصدقاء'),
-                    subtitle: const Text(
-                      'يُعرض القرب التقريبي فقط (~500m)؛ الموقع الدقيق يتطلب قبول الصداقة وموافقة مزدوجة',
-                    ),
-                    value: _radarOptIn,
-                    onChanged: _toggleRadarOptIn,
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('إخفاء الرادار تلقائياً بالليل (11م – 6ص)'),
-                    subtitle: const Text('حماية تلقائية ضد التتبع الليلي'),
-                    value: _radarNightHide,
-                    onChanged: _toggleNightHide,
-                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
@@ -675,6 +692,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                           controller: _goalCtrl,
                           decoration: const InputDecoration(
                             hintText: 'شارك هدفك الحالي (مثال: مذاكرة Flutter)',
+                            isDense: true,
                           ),
                         ),
                       ),
@@ -697,8 +715,41 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       _radarLoading ? 'جارٍ البحث...' : 'البحث عن مستخدمين قريبين',
                     ),
                   ),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    shape: const Border(),
+                    title: const Text(
+                      'إعدادات الأمان والخصوصية للرادار',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('أؤكد أن عمري 18 عاماً فأكثر'),
+                        subtitle: const Text('مطلوب لأمان رادار الأصدقاء'),
+                        value: _ageVerified18,
+                        onChanged: _toggleAgeVerified,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('تفعيل الظهور في رادار الأصدقاء'),
+                        subtitle: const Text(
+                          'يُعرض القرب التقريبي فقط (~500m)؛ الموقع الدقيق يتطلب قبول الصداقة وموافقة مزدوجة',
+                        ),
+                        value: _radarOptIn,
+                        onChanged: _toggleRadarOptIn,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('إخفاء الرادار تلقائياً بالليل (11م – 6ص)'),
+                        subtitle: const Text('حماية تلقائية ضد التتبع الليلي'),
+                        value: _radarNightHide,
+                        onChanged: _toggleNightHide,
+                      ),
+                    ],
+                  ),
                   if (_nearbyUsers.isNotEmpty) ...[
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     const Text(
                       'مستخدمون قريبون:',
                       style: TextStyle(fontWeight: FontWeight.w700),
@@ -744,7 +795,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ),
                   ],
                   if (_blockedUsers.isNotEmpty) ...[
-                    const Divider(height: 20),
+                    const Divider(height: 16),
                     const Text(
                       'المستخدمون المحظورون:',
                       style: TextStyle(fontWeight: FontWeight.w700),
@@ -768,7 +819,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ),
                   ],
                   if (_friendships.isNotEmpty) ...[
-                    const Divider(height: 24),
+                    const Divider(height: 18),
                     const Text(
                       'طلبات الصداقة والأصدقاء:',
                       style: TextStyle(fontWeight: FontWeight.w700),
@@ -835,7 +886,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     }),
                   ],
                   if (_goals.isNotEmpty) ...[
-                    const Divider(height: 24),
+                    const Divider(height: 18),
                     const Text(
                       'أهدافك المشتركة:',
                       style: TextStyle(fontWeight: FontWeight.w700),
@@ -854,12 +905,81 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+
+          // --- Identity, Age, & AI Voice Settings Card ---
+          GlassCard(
+            glowColor: AppTheme.violet,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.record_voice_over_rounded, color: AppTheme.violet),
+                    SizedBox(width: 8),
+                    Text(
+                      'الشخصية، السن، وصوت المساعد',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('أنت: ولد 👨'),
+                      selected: _userGender == 'male',
+                      onSelected: (_) => setState(() => _userGender = 'male'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('أنتِ: بنت 👩'),
+                      selected: _userGender == 'female',
+                      onSelected: (_) => setState(() => _userGender = 'female'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('صوت بنت 👩'),
+                      selected: _voiceGender == 'female',
+                      onSelected: (_) => setState(() => _voiceGender = 'female'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('صوت ولد 👨'),
+                      selected: _voiceGender == 'male',
+                      onSelected: (_) => setState(() => _voiceGender = 'male'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _ageCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'السن (يُحدّد أسلوب الكلام والأمان)',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: _saveIdentityProfile,
+                      child: const Text('حفظ'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
 
           // --- Privacy Rights & System Analytics Card ---
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

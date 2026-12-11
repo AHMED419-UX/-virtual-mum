@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,6 +8,7 @@ import 'core/models/models.dart';
 import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/url_cleaner.dart';
+import 'core/widgets/cosmic_backdrop.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/daily/daily_hub_screen.dart';
 import 'features/memory_vault/memory_vault_screen.dart';
@@ -23,12 +25,14 @@ class VirtualMumApp extends StatefulWidget {
   final VirtualMumApiClient? apiClientOverride;
   final UserProfile? initialUserOverride;
   final bool enableNotifications;
+  final bool enableAmbientMotion;
 
   const VirtualMumApp({
     super.key,
     this.apiClientOverride,
     this.initialUserOverride,
     this.enableNotifications = true,
+    this.enableAmbientMotion = true,
   });
 
   @override
@@ -67,15 +71,18 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
 
   Future<void> _bootstrap() async {
     if (widget.enableNotifications) {
-      await NotificationService.instance.init(
-        onAction: (reminderId, action) async {
-          try {
-            await _apiClient.reminderAction(
-              reminderId: reminderId,
-              action: action,
-            );
-          } catch (_) {}
-        },
+      // Initialize notifications in the background so startup & first frame aren't delayed
+      unawaited(
+        NotificationService.instance.init(
+          onAction: (reminderId, action) async {
+            try {
+              await _apiClient.reminderAction(
+                reminderId: reminderId,
+                action: action,
+              );
+            } catch (_) {}
+          },
+        ),
       );
     }
 
@@ -162,22 +169,31 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
       title: 'Virtual Mum',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme(),
-      home: Directionality(
-        textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-        child: _bootstrapping
-            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-            : _user == null
-                ? OnboardingScreen(
-                    apiClient: _apiClient,
-                    onCompleted: _handleOnboarded,
-                    initialAuthError: _initialAuthError,
+      home: AmbientMotionScope(
+        enabled: widget.enableAmbientMotion,
+        child: CosmicAuroraBackdrop(
+          roastingMode: _user?.baselineRole == 'roasting_mum',
+          child: Directionality(
+            textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+            child: _bootstrapping
+                ? const Scaffold(
+                    backgroundColor: Colors.transparent,
+                    body: Center(child: CircularProgressIndicator()),
                   )
-                : _HomeShell(
-                    apiClient: _apiClient,
-                    user: _user!,
-                    onUserUpdated: (u) => setState(() => _user = u),
-                    onLogout: _logout,
-                  ),
+                : _user == null
+                    ? OnboardingScreen(
+                        apiClient: _apiClient,
+                        onCompleted: _handleOnboarded,
+                        initialAuthError: _initialAuthError,
+                      )
+                    : _HomeShell(
+                        apiClient: _apiClient,
+                        user: _user!,
+                        onUserUpdated: (u) => setState(() => _user = u),
+                        onLogout: _logout,
+                      ),
+          ),
+        ),
       ),
     );
   }
@@ -202,11 +218,43 @@ class _HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<_HomeShell> {
   int _tabIndex = 0;
-  int _refreshSeed = 0;
+  final Set<int> _loadedTabs = {0};
+  final ValueNotifier<int> _remindersRefresh = ValueNotifier<int>(0);
+  final ValueNotifier<int> _dailyRefresh = ValueNotifier<int>(0);
+  final ValueNotifier<int> _memoriesRefresh = ValueNotifier<int>(0);
+
+  @override
+  void dispose() {
+    _remindersRefresh.dispose();
+    _dailyRefresh.dispose();
+    _memoriesRefresh.dispose();
+    super.dispose();
+  }
+
+  void _selectTab(int idx) {
+    final alreadyLoaded = _loadedTabs.contains(idx);
+    setState(() {
+      _tabIndex = idx;
+      _loadedTabs.add(idx);
+    });
+    // Quietly refresh already-mounted tabs without destroying widget state
+    if (alreadyLoaded) {
+      if (idx == 1) _remindersRefresh.value++;
+      if (idx == 2) _dailyRefresh.value++;
+      if (idx == 3) _memoriesRefresh.value++;
+    }
+  }
+
+  void _notifyChatUpdatedOthers() {
+    if (_loadedTabs.contains(1)) _remindersRefresh.value++;
+    if (_loadedTabs.contains(2)) _dailyRefresh.value++;
+    if (_loadedTabs.contains(3)) _memoriesRefresh.value++;
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: Row(
           children: [
@@ -244,41 +292,43 @@ class _HomeShellState extends State<_HomeShell> {
             apiClient: widget.apiClient,
             user: widget.user,
             onUserUpdated: widget.onUserUpdated,
-            onRemindersOrMemoriesUpdated: () =>
-                setState(() => _refreshSeed += 1),
+            onRemindersOrMemoriesUpdated: _notifyChatUpdatedOthers,
           ),
-          RemindersScreen(
-            key: ValueKey('rem-$_refreshSeed-${widget.user.notificationEmail}-${widget.user.emailNotifications}-${widget.user.googleLinked}'),
-            apiClient: widget.apiClient,
-            user: widget.user,
-            onUserUpdated: widget.onUserUpdated,
-          ),
-          DailyHubScreen(
-            key: ValueKey('daily-$_refreshSeed'),
-            apiClient: widget.apiClient,
-            user: widget.user,
-          ),
-          MemoryVaultScreen(
-            key: ValueKey('mem-$_refreshSeed'),
-            apiClient: widget.apiClient,
-            user: widget.user,
-          ),
-          SafetySocialScreen(
-            apiClient: widget.apiClient,
-            user: widget.user,
-            onUserUpdated: widget.onUserUpdated,
-            onAccountDeleted: widget.onLogout,
-          ),
+          _loadedTabs.contains(1)
+              ? RemindersScreen(
+                  apiClient: widget.apiClient,
+                  user: widget.user,
+                  onUserUpdated: widget.onUserUpdated,
+                  refreshTrigger: _remindersRefresh,
+                )
+              : const SizedBox.shrink(),
+          _loadedTabs.contains(2)
+              ? DailyHubScreen(
+                  apiClient: widget.apiClient,
+                  user: widget.user,
+                  refreshTrigger: _dailyRefresh,
+                )
+              : const SizedBox.shrink(),
+          _loadedTabs.contains(3)
+              ? MemoryVaultScreen(
+                  apiClient: widget.apiClient,
+                  user: widget.user,
+                  refreshTrigger: _memoriesRefresh,
+                )
+              : const SizedBox.shrink(),
+          _loadedTabs.contains(4)
+              ? SafetySocialScreen(
+                  apiClient: widget.apiClient,
+                  user: widget.user,
+                  onUserUpdated: widget.onUserUpdated,
+                  onAccountDeleted: widget.onLogout,
+                )
+              : const SizedBox.shrink(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() {
-          _tabIndex = idx;
-          if (idx == 1 || idx == 2 || idx == 3) {
-            _refreshSeed += 1;
-          }
-        }),
+        onDestinationSelected: _selectTab,
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.chat_bubble_outline),

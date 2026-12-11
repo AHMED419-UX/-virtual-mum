@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -12,12 +13,14 @@ class RemindersScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
   final void Function(UserProfile updated)? onUserUpdated;
+  final Listenable? refreshTrigger;
 
   const RemindersScreen({
     super.key,
     required this.apiClient,
     required this.user,
     this.onUserUpdated,
+    this.refreshTrigger,
   });
 
   @override
@@ -45,14 +48,36 @@ class _RemindersScreenState extends State<RemindersScreen> {
       text: widget.user.notificationEmail ?? widget.user.email ?? '',
     );
     _emailEnabled = widget.user.emailNotifications;
+    widget.refreshTrigger?.addListener(_onExternalRefresh);
     _loadReminders();
     _loadAuthStatus();
   }
 
   @override
+  void didUpdateWidget(covariant RemindersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalRefresh);
+      widget.refreshTrigger?.addListener(_onExternalRefresh);
+    }
+    if (oldWidget.user.notificationEmail != widget.user.notificationEmail ||
+        oldWidget.user.email != widget.user.email) {
+      _emailCtrl.text = widget.user.notificationEmail ?? widget.user.email ?? '';
+    }
+    if (oldWidget.user.emailNotifications != widget.user.emailNotifications) {
+      _emailEnabled = widget.user.emailNotifications;
+    }
+  }
+
+  @override
   void dispose() {
+    widget.refreshTrigger?.removeListener(_onExternalRefresh);
     _emailCtrl.dispose();
     super.dispose();
+  }
+
+  void _onExternalRefresh() {
+    _loadReminders();
   }
 
   Future<void> _loadAuthStatus() async {
@@ -385,112 +410,232 @@ class _RemindersScreenState extends State<RemindersScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.mail_outline_rounded, color: AppTheme.teal),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'إشعارات Gmail وحساب Google',
-                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                        ),
-                      ),
-                      if (widget.user.googleLinked)
-                        Chip(
-                          avatar: const Icon(Icons.verified_rounded, size: 16, color: AppTheme.teal),
-                          label: Text(widget.user.email ?? 'Google'),
-                        )
-                      else
-                        TextButton.icon(
-                          onPressed: () => launchGoogleSignIn(
-                            context: context,
-                            apiClient: widget.apiClient,
-                            linkUserId: widget.user.id,
-                            locale: widget.user.locale,
-                            baselineRole: widget.user.baselineRole,
-                          ),
-                          icon: const Icon(Icons.login_rounded, size: 18),
-                          label: const Text('ربط بـ Google'),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _emailCtrl,
-                          keyboardType: TextInputType.emailAddress,
-                          decoration: const InputDecoration(
-                            labelText: 'بريد Gmail للإشعارات',
-                            hintText: 'example@gmail.com',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: _savingEmail ? null : () => _saveEmailSettings(),
-                        child: Text(_savingEmail ? '...' : 'حفظ'),
-                      ),
-                    ],
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('إرسال إيميل Gmail تلقائياً عند إضافة تذكير'),
-                    subtitle: Text(
-                      _gmailSmtpConfigured
-                          ? 'خادم إرسال Gmail جاهز ومفعّل ✅'
-                          : 'أدخل بريدك واضغط زر الإرسال اليدوي أو فعّل Gmail SMTP في Vercel',
-                      style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
-                    ),
-                    value: _emailEnabled,
-                    onChanged: _savingEmail
-                        ? null
-                        : (v) => _saveEmailSettings(toggleValue: v),
-                  ),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: OutlinedButton.icon(
-                      onPressed: _testingEmail ? null : _sendTestEmail,
-                      icon: const Icon(Icons.send_rounded, size: 16),
-                      label: Text(_testingEmail ? 'جاري الإرسال...' : 'إرسال إيميل تجريبي'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
           const SizedBox(height: 10),
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.notifications_active_outlined, color: AppTheme.coral),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _pushSubscribed
-                              ? 'إشعارات المتصفح الفورية مفعّلة 🔔'
-                              : 'إشعارات المتصفح الفورية (Web Push)',
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+            child: ExpansionTile(
+              shape: const Border(),
+              leading: const Icon(Icons.mail_outline_rounded, color: AppTheme.teal),
+              title: const Text(
+                'إشعارات Gmail وحساب Google',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              subtitle: Text(
+                widget.user.googleLinked
+                    ? (widget.user.email ?? 'مربوط بحساب Google')
+                    : 'اضغط لضبط إشعارات Gmail',
+                style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                if (!widget.user.googleLinked)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      onPressed: () => launchGoogleSignIn(
+                        context: context,
+                        apiClient: widget.apiClient,
+                        linkUserId: widget.user.id,
+                        locale: widget.user.locale,
+                        baselineRole: widget.user.baselineRole,
+                      ),
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                      label: const Text('ربط بـ Google'),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'بريد Gmail للإشعارات',
+                          hintText: 'example@gmail.com',
+                          isDense: true,
                         ),
                       ),
-                    ],
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _savingEmail ? null : () => _saveEmailSettings(),
+                      child: Text(_savingEmail ? '...' : 'حفظ'),
+                    ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('إرسال إيميل Gmail تلقائياً عند إضافة تذكير'),
+                  subtitle: Text(
+                    _gmailSmtpConfigured
+                        ? 'خادم إرسال Gmail جاهز ومفعّل ✅'
+                        : 'أدخل بريدك واضغط زر الإرسال اليدوي أو فعّل Gmail SMTP في Vercel',
+                    style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
                   ),
-                  const SizedBox(height: 6),
+                  value: _emailEnabled,
+                  onChanged: _savingEmail
+                      ? null
+                      : (v) => _saveEmailSettings(toggleValue: v),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton.icon(
+                    onPressed: _testingEmail ? null : _sendTestEmail,
+                    icon: const Icon(Icons.send_rounded, size: 16),
+                    label: Text(_testingEmail ? 'جاري الإرسال...' : 'إرسال إيميل تجريبي'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_followupBanner != null) ...[
+            const SizedBox(height: 10),
+            Card(
+              color: AppTheme.teal.withValues(alpha: 0.14),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    const Icon(Icons.favorite_outline, color: AppTheme.teal),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(_followupBanner!)),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _followupBanner = null),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (_loading && _reminders.isEmpty)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(32),
+                child: CircularProgressIndicator(),
+              ),
+            )
+          else if (_reminders.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'لا توجد تذكيرات حتى الآن.\nجرب تقول في الشات: "فكرني بكرة الساعة 8 أذاكر" أو اضغط "جديد".',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppTheme.mutedText),
+                ),
+              ),
+            )
+          else
+            ..._reminders.map(
+              (rem) => RepaintBoundary(
+                child: Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                rem.title,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  decoration: rem.status == 'done'
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
+                            ),
+                            _StatusBadge(status: rem.status),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'الموعد: ${rem.dueAt}',
+                          style: const TextStyle(
+                            color: AppTheme.mutedText,
+                            fontSize: 12,
+                          ),
+                        ),
+                        if (rem.notes != null && rem.notes!.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(rem.notes!),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: () => _handleAction(rem, 'done'),
+                              icon: const Icon(Icons.check_circle_outline, size: 18),
+                              label: const Text('Done'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _handleAction(rem, 'pass'),
+                              icon: const Icon(Icons.skip_next_rounded, size: 18),
+                              label: Text('Pass (${rem.passCount})'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _handleAction(rem, 'snooze'),
+                              icon: const Icon(Icons.snooze_rounded, size: 18),
+                              label: Text('Snooze (${rem.snoozeCount})'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _sendingReminderId == rem.id
+                                  ? null
+                                  : () => _sendReminderEmailNow(rem),
+                              icon: Icon(
+                                rem.emailSentAt != null
+                                    ? Icons.mark_email_read_outlined
+                                    : Icons.mail_outline_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _sendingReminderId == rem.id
+                                    ? 'جاري...'
+                                    : rem.emailSentAt != null
+                                        ? 'إعادة إرسال لـ Gmail'
+                                        : 'أرسل لـ Gmail',
+                              ),
+                            ),
+                            if (rem.status != 'done')
+                              OutlinedButton.icon(
+                                onPressed: () => _openFocusTimer(rem),
+                                icon: const Icon(Icons.timer_outlined, size: 18, color: AppTheme.coral),
+                                label: Text(
+                                  (rem.snoozeCount + rem.passCount >= 2)
+                                      ? 'ابدأ 10 دقايق 🔥'
+                                      : 'تركيز 10 دقايق',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (kIsWeb) ...[
+            const SizedBox(height: 8),
+            Card(
+              child: ExpansionTile(
+                shape: const Border(),
+                leading: const Icon(Icons.notifications_active_outlined, color: AppTheme.coral),
+                title: Text(
+                  _pushSubscribed
+                      ? 'إشعارات المتصفح الفورية مفعّلة 🔔'
+                      : 'إشعارات المتصفح الفورية (Web Push)',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                children: [
                   const Text(
                     'تصلك تنبيهات التذكيرات على الموبايل والكمبيوتر حتى عند إغلاق الصفحة (VAPID Web Push).',
                     style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
@@ -515,139 +660,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 ],
               ),
             ),
-          ),
-          if (_followupBanner != null) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: AppTheme.teal.withValues(alpha: 0.14),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    const Icon(Icons.favorite_outline, color: AppTheme.teal),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(_followupBanner!)),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () => setState(() => _followupBanner = null),
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ],
-          const SizedBox(height: 12),
-          if (_loading)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: CircularProgressIndicator(),
-              ),
-            )
-          else if (_reminders.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'لا توجد تذكيرات حتى الآن.\nجرب تقول في الشات: "فكرني بكرة الساعة 8 أذاكر" أو اضغط "جديد".',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.mutedText),
-                ),
-              ),
-            )
-          else
-            ..._reminders.map(
-              (rem) => Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              rem.title,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                decoration: rem.status == 'done'
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                              ),
-                            ),
-                          ),
-                          _StatusBadge(status: rem.status),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'الموعد: ${rem.dueAt}',
-                        style: const TextStyle(
-                          color: AppTheme.mutedText,
-                          fontSize: 12,
-                        ),
-                      ),
-                      if (rem.notes != null && rem.notes!.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(rem.notes!),
-                      ],
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.tonalIcon(
-                            onPressed: () => _handleAction(rem, 'done'),
-                            icon: const Icon(Icons.check_circle_outline, size: 18),
-                            label: const Text('Done'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => _handleAction(rem, 'pass'),
-                            icon: const Icon(Icons.skip_next_rounded, size: 18),
-                            label: Text('Pass (${rem.passCount})'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => _handleAction(rem, 'snooze'),
-                            icon: const Icon(Icons.snooze_rounded, size: 18),
-                            label: Text('Snooze (${rem.snoozeCount})'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _sendingReminderId == rem.id
-                                ? null
-                                : () => _sendReminderEmailNow(rem),
-                            icon: Icon(
-                              rem.emailSentAt != null
-                                  ? Icons.mark_email_read_outlined
-                                  : Icons.mail_outline_rounded,
-                              size: 18,
-                            ),
-                            label: Text(
-                              _sendingReminderId == rem.id
-                                  ? 'جاري...'
-                                  : rem.emailSentAt != null
-                                      ? 'إعادة إرسال لـ Gmail'
-                                      : 'أرسل لـ Gmail',
-                            ),
-                          ),
-                          if (rem.status != 'done')
-                            OutlinedButton.icon(
-                              onPressed: () => _openFocusTimer(rem),
-                              icon: const Icon(Icons.timer_outlined, size: 18, color: AppTheme.coral),
-                              label: Text(
-                                (rem.snoozeCount + rem.passCount >= 2)
-                                    ? 'ابدأ 10 دقايق 🔥'
-                                    : 'تركيز 10 دقايق',
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );

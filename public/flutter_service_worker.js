@@ -7,7 +7,7 @@ const RESOURCES = {".well-known/security.txt": "72eb59bfea720e29d293886955eed44f
 "assets/AssetManifest.bin": "9eb84a6de682cd0f271c1d1673fd9c51",
 "assets/AssetManifest.bin.json": "4223f0870842a12e5ce0c6858aac3a16",
 "assets/FontManifest.json": "dc3d03800ccca4601324923c0b1d6d57",
-"assets/fonts/MaterialIcons-Regular.otf": "0a475361cbb5e1e85756e96d018f1aa7",
+"assets/fonts/MaterialIcons-Regular.otf": "c6b435cc5cf77d2d1df2d1713fd3615c",
 "assets/NOTICES": "c580fc08616dc8a7a0ec1eeab78c7945",
 "assets/packages/cupertino_icons/assets/CupertinoIcons.ttf": "33b7d9392238c04c131b6ce224e13711",
 "assets/packages/flutter_local_notifications_web/web/notifications_service_worker.js": "087634de8a8c1c49d00bcd212bf7feb4",
@@ -27,7 +27,7 @@ const RESOURCES = {".well-known/security.txt": "72eb59bfea720e29d293886955eed44f
 "canvaskit/skwasm_heavy.wasm": "b0be7910760d205ea4e011458df6ee01",
 "favicon.png": "5dcef449791fa27946b3d35ad8803796",
 "flutter.js": "24bc71911b75b5f8135c949e27a2984e",
-"flutter_bootstrap.js": "01425c380532950bf45bc5e7a6fdbbda",
+"flutter_bootstrap.js": "b49d97130992225a6245fc3502f7668c",
 "icons/Icon-192.png": "ac9a721a12bbc803b44f645561ecb1e1",
 "icons/Icon-512.png": "96e752610906ba2a93c65f8abe1645f1",
 "icons/Icon-maskable-192.png": "c457ef57daa1d16f64b27b786ec2ea3c",
@@ -35,12 +35,12 @@ const RESOURCES = {".well-known/security.txt": "72eb59bfea720e29d293886955eed44f
 "image_compress.js": "55fa0acfe31ca194270ac99e1e3ec2f0",
 "index.html": "4661c1c375fa43279b0e257d92861c35",
 "/": "4661c1c375fa43279b0e257d92861c35",
-"main.dart.js": "00cf47ed4bc2c7fa5c718901535a1fb4",
+"main.dart.js": "11940183fc8e4ac7d5cdd292f8fa5651",
 "manifest.json": "d84e6127d211dc534e0f1a51e77878f2",
 "push-sw.js": "8b8551724b340aef39085d32ee285e6f",
 "push_helper.js": "6802b9b152cb6a3affe9a8d46b769dc1",
 "version.json": "3927774d3d12af0b0be88d4b5e24695b",
-"voice_helper.js": "24a42d5c7d24c5b761bd535196ed8397"};
+"voice_helper.js": "3cbbbd2ad2bdfba3cef009dbda342788"};
 // The application shell files that are downloaded before a service worker can
 // start.
 const CORE = ["main.dart.js",

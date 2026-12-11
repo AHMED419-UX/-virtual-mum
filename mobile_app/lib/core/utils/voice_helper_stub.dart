@@ -7,7 +7,20 @@ Future<RecordedAudio?> stopVoiceRecordingPlatform() async => null;
 
 void cancelVoiceRecordingPlatform() {}
 
-String speakTextPlatform(String text, {String? preferredLang}) => 'ERR:unsupported';
+String speakTextPlatform(
+  String text, {
+  String? preferredLang,
+  String voiceGender = 'female',
+  void Function()? onEnded,
+}) =>
+    'ERR:unsupported';
+
+String playAudioBase64Platform(
+  String base64Data,
+  String mimeType, {
+  void Function()? onEnded,
+}) =>
+    'ERR:unsupported';
 
 void stopSpeakingPlatform() {}
 

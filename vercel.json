@@ -81,6 +81,7 @@
     { "source": "/users/(.*)", "destination": "/api/index" },
     { "source": "/chat", "destination": "/api/index" },
     { "source": "/chat/(.*)", "destination": "/api/index" },
+    { "source": "/tts", "destination": "/api/index" },
     { "source": "/memories", "destination": "/api/index" },
     { "source": "/memories/(.*)", "destination": "/api/index" },
     { "source": "/reminders", "destination": "/api/index" },

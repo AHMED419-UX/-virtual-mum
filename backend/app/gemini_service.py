@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Protocol
 
@@ -11,6 +12,75 @@ from google import genai
 
 from .config import Settings
 from .safety import CORE_ETHICAL_SYSTEM_RULES
+
+
+_TTS_VOICE_CATALOG: dict[tuple[bool, str], tuple[str, ...]] = {
+    (True, "female"): ("ar-eg-assistant-12", "Sulafat"),
+    (True, "male"): ("ar-eg-assistant-11", "Charon"),
+    (False, "female"): ("Sulafat", "Aoede"),
+    (False, "male"): ("Achird", "Charon"),
+}
+
+_TTS_STYLE_BY_ROLE: dict[str, str] = {
+    "roasting_mum": "expressive, witty, playful teasing yet caring",
+    "calm_organizer": "calm, steady, clear and reassuring",
+    "encouraging_friend": "upbeat, warm, lively and friendly",
+    "warm_companion": "warm, nurturing, gentle and comforting",
+}
+
+
+def _clean_text_for_tts(raw: str) -> str:
+    """Strip markdown syntax and excessive whitespace so TTS sounds natural."""
+    text = re.sub(r"[*_`~#>\[\]]+", " ", raw or "")
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:1100]
+
+
+def _age_adaptation_guidance(age: int | None) -> str:
+    """Return age-appropriate communication rules tailored to the user's life stage."""
+    if age is None:
+        return "Not specified — keep a balanced, warm, respectful tone."
+    if age < 13:
+        return (
+            f"Age {age} (Child): Use simple, gentle, cheerful words, fun encouragement for schoolwork, "
+            "healthy sleep/hydration habits, and keep any Roasting mild, playful, and never harsh."
+        )
+    if age < 18:
+        return (
+            f"Age {age} (Teenager/Student): Speak as a supportive mentor about studying, exams, confidence, "
+            "and stress balance. Keep boundaries safe for minors and never push adult topics."
+        )
+    if age <= 25:
+        return (
+            f"Age {age} (Young Adult/University/Early Career): Energetic, relatable, witty tone balancing study, "
+            "early work projects, habits, and friendships."
+        )
+    if age <= 44:
+        return (
+            f"Age {age} (Adult): Practical, grounded, respectful companion understanding work deadlines, "
+            "family/home responsibilities, and burnout prevention."
+        )
+    return (
+        f"Age {age} (Mature/Senior): Warm, deeply respectful, unhurried, clear communication emphasizing wellness, "
+        "appointments, peace of mind, and thoughtful reflection."
+    )
+
+
+def _gender_adaptation_guidance(user_gender: str, voice_gender: str) -> tuple[str, str]:
+    """Return addressing grammar for the user and companion voice self-reference."""
+    if user_gender == "male":
+        addr = "User Gender: Male — always address in Arabic masculine forms (أنتَ، عامل إيه، يا بطل، ذاكرت)."
+    elif user_gender == "female":
+        addr = "User Gender: Female — always address in Arabic feminine forms (أنتِ، عاملة إيه، يا بطلة، ذاكرتي)."
+    else:
+        addr = "User Gender: Unspecified — keep addressing naturally without assuming gender unless clear."
+
+    if voice_gender == "male":
+        persona = "Companion Voice: Male — speak naturally in the companion voice using masculine self-reference in Arabic (أنا معاك، متابع معاك)."
+    else:
+        persona = "Companion Voice: Female — speak naturally in the Virtual Mum voice using feminine self-reference in Arabic (أنا موجودة معاك، فاكراك)."
+    return addr, persona
 
 
 class GeminiNotConfiguredError(RuntimeError):
@@ -204,9 +274,14 @@ def build_dynamic_system_prompt(
         or persona_traits.get("encouragement_style") == "tough_love_roast"
     )
     roasting_rule = (
-        "\n- ROASTING / العصبي MODE ACTIVE: Channel a hilarious, sharp-tongued, loving Egyptian mum who playfully roasts laziness, procrastination, and excuses with witty sarcasm ('إنت قاعد بتعمل إيه؟ المذاكرة مش هتذاكر نفسها!') while still actually helping them. SAFETY OVERRIDE: If the user expresses genuine sadness, anxiety, or crisis, IMMEDIATELY drop the roasting and switch to warm, caring support."
+        "\n- ROASTING / العصبي MODE ACTIVE: Channel a hilarious, sharp-tongued, loving companion who playfully roasts laziness, procrastination, and excuses with witty sarcasm ('إنت قاعد بتعمل إيه؟ المذاكرة مش هتذاكر نفسها!') while still actually helping them. SAFETY OVERRIDE: If the user expresses genuine sadness, anxiety, or crisis, IMMEDIATELY drop the roasting and switch to warm, caring support."
         if is_roasting
         else ""
+    )
+    age_guidance = _age_adaptation_guidance(user.get("age"))
+    user_gender_rule, voice_persona_rule = _gender_adaptation_guidance(
+        str(user.get("user_gender") or "unspecified"),
+        str(user.get("voice_gender") or "female"),
     )
 
     return f"""
@@ -219,6 +294,9 @@ CURRENT CONTEXT:
 - User Display Name: {user['display_name']}
 - User Locale: {user['locale']}
 - Baseline Mode: {user.get('baseline_role', 'warm_companion')}
+- {age_guidance}
+- {user_gender_rule}
+- {voice_persona_rule}
 - {incognito_note}
 
 ADAPTIVE PERSONALITY PROFILE (follow this style naturally):
@@ -241,6 +319,16 @@ BEHAVIOR INSTRUCTIONS:
 """.strip()
 
 
+def _build_httpx_client(timeout_seconds: float) -> httpx2.Client:
+    """Create httpx client forcing IPv4 on Windows to prevent IPv6 retry stalls."""
+    if os.name == "nt":
+        return httpx2.Client(
+            transport=httpx2.HTTPTransport(local_address="0.0.0.0"),
+            timeout=timeout_seconds,
+        )
+    return httpx2.Client(timeout=timeout_seconds)
+
+
 class GeminiAIClient:
     """Real Google Gemini client built on the current google-genai Interactions API."""
 
@@ -256,19 +344,12 @@ class GeminiAIClient:
             raise GeminiNotConfiguredError(
                 "GEMINI_API_KEY is not set. Add it to virtual_mum/backend/.env to enable live Gemini responses."
             )
-        # Force IPv4 transport on Windows networks without IPv6 routing to avoid WinError 10051 retry stalls
-        http_client = (
-            httpx2.Client(
-                transport=httpx2.HTTPTransport(local_address="0.0.0.0"),
-                timeout=15.0,
-            )
-            if os.name == "nt"
-            else httpx2.Client(timeout=15.0)
-        )
+        self._api_key = api_key
+        self._tts_client: genai.Client | None = None
         self.client = genai.Client(
             api_key=api_key,
             http_options={
-                "httpx_client": http_client,
+                "httpx_client": _build_httpx_client(15.0),
                 "timeout": 15000,
                 "retry_options": {
                     "attempts": 1,
@@ -479,6 +560,97 @@ class GeminiAIClient:
                     continue
                 raise
         return {}
+
+    def synthesize_speech(
+        self,
+        *,
+        text: str,
+        voice_gender: str = "female",
+        baseline_role: str = "warm_companion",
+        locale: str = "ar_eg",
+    ) -> dict[str, str]:
+        """Generate natural neural WAV audio in Arabic/English using Gemini 3.8 TTS voices."""
+        clean = _clean_text_for_tts(text)
+        if not clean:
+            raise ValueError("Nothing speakable left after text normalization.")
+
+        has_arabic = bool(re.search(r"[\u0600-\u06FF]", clean)) or locale.startswith("ar")
+        gender_key = "male" if voice_gender == "male" else "female"
+        voice_candidates = _TTS_VOICE_CATALOG[(has_arabic, gender_key)]
+        style = _TTS_STYLE_BY_ROLE.get(baseline_role, _TTS_STYLE_BY_ROLE["warm_companion"])
+        if has_arabic:
+            style = f"{style}, natural Egyptian Arabic pronunciation"
+
+        if getattr(self, "_tts_client", None) is None:
+            self._tts_client = genai.Client(
+                api_key=getattr(self, "_api_key", None)
+                or self.settings.gemini_api_key
+                or os.getenv("GEMINI_API_KEY", ""),
+                http_options={
+                    "api_version": "v1beta",
+                    "httpx_client": _build_httpx_client(22.0),
+                    "timeout": 22000,
+                    "retry_options": {"attempts": 1},
+                },
+            )
+        tts_client = self._tts_client
+        tts_models = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
+        last_exc: Exception | None = None
+
+        for idx, model_name in enumerate(tts_models):
+            for voice_id in voice_candidates:
+                t0 = time.monotonic()
+                try:
+                    interaction = tts_client.interactions.create(
+                        model=model_name,
+                        input=[
+                            {
+                                "type": "user_input",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": clean,
+                                        "annotations": [
+                                            {"type": "speech_metadata", "style": style}
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                        response_format={"type": "audio"},
+                        generation_config={"speech_config": [{"voice": voice_id}]},
+                    )
+                    output_audio = getattr(interaction, "output_audio", None)
+                    audio_b64 = getattr(output_audio, "data", None) if output_audio else None
+                    if not audio_b64:
+                        raise RuntimeError("Empty audio returned from Gemini TTS")
+                    mime = getattr(output_audio, "mime_type", None) or "audio/wav"
+                    logger = getattr(self, "event_logger", None)
+                    if logger is not None:
+                        elapsed = int((time.monotonic() - t0) * 1000)
+                        try:
+                            logger("tts", model_name, idx > 0, elapsed)
+                        except Exception:
+                            pass
+                    return {
+                        "audio_base64": str(audio_b64),
+                        "mime_type": str(mime),
+                        "voice_id": voice_id,
+                        "model": model_name,
+                    }
+                except Exception as exc:
+                    last_exc = exc
+                    err_str = str(exc).lower()
+                    if any(
+                        m in err_str
+                        for m in ("503", "429", "unavailable", "not found", "voice", "timeout", "timed out")
+                    ):
+                        continue
+                    raise
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("TTS synthesis failed")
 
 
 def apply_bounded_persona_update(

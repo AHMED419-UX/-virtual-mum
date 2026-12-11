@@ -13,7 +13,19 @@ external JSPromise<JSString?>? _vmStopRecording();
 external void _vmCancelRecording();
 
 @JS('vmSpeakText')
-external JSString _vmSpeakText(JSString text, JSString? preferredLang);
+external JSString _vmSpeakText(
+  JSString text,
+  JSString? preferredLang,
+  JSString? voiceGender,
+  JSFunction? onEndedCb,
+);
+
+@JS('vmPlayAudioBase64')
+external JSString _vmPlayAudioBase64(
+  JSString base64Audio,
+  JSString mimeType,
+  JSFunction? onEndedCb,
+);
 
 @JS('vmStopSpeaking')
 external void _vmStopSpeaking();
@@ -55,9 +67,35 @@ void cancelVoiceRecordingPlatform() {
   } catch (_) {}
 }
 
-String speakTextPlatform(String text, {String? preferredLang}) {
+String speakTextPlatform(
+  String text, {
+  String? preferredLang,
+  String voiceGender = 'female',
+  void Function()? onEnded,
+}) {
   try {
-    return _vmSpeakText(text.toJS, preferredLang?.toJS).toDart;
+    return _vmSpeakText(
+      text.toJS,
+      preferredLang?.toJS,
+      voiceGender.toJS,
+      onEnded?.toJS,
+    ).toDart;
+  } catch (e) {
+    return 'ERR:$e';
+  }
+}
+
+String playAudioBase64Platform(
+  String base64Data,
+  String mimeType, {
+  void Function()? onEnded,
+}) {
+  try {
+    return _vmPlayAudioBase64(
+      base64Data.toJS,
+      mimeType.toJS,
+      onEnded?.toJS,
+    ).toDart;
   } catch (e) {
     return 'ERR:$e';
   }

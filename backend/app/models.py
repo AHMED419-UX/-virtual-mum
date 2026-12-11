@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 BaselineRole = Literal[
     "warm_companion", "encouraging_friend", "calm_organizer", "roasting_mum"
 ]
+UserGender = Literal["male", "female", "unspecified"]
+VoiceGender = Literal["female", "male"]
 ReminderStatus = Literal["pending", "done", "passed", "snoozed"]
 MemoryCategory = Literal[
     "identity", "goal", "habit", "preference", "schedule", "wellbeing", "general"
@@ -17,6 +19,9 @@ class UserCreateRequest(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=100)
     locale: str = Field(default="ar_eg", max_length=20)
     baseline_role: BaselineRole = "warm_companion"
+    user_gender: UserGender = "unspecified"
+    age: Optional[int] = Field(default=None, ge=5, le=120)
+    voice_gender: VoiceGender = "female"
     radar_opt_in: bool = False
     incognito_default: bool = False
     location_consent: bool = False
@@ -44,6 +49,17 @@ class UserUpdateConsentRequest(BaseModel):
     age_verified_18: Optional[bool] = None
     radar_night_hide: Optional[bool] = None
     timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+    user_gender: Optional[UserGender] = None
+    age: Optional[int] = Field(default=None, ge=5, le=120)
+    voice_gender: Optional[VoiceGender] = None
+
+
+class TtsSynthesizeRequest(BaseModel):
+    user_id: Optional[str] = None
+    text: str = Field(..., min_length=1, max_length=1500)
+    voice_gender: VoiceGender = "female"
+    baseline_role: Optional[BaselineRole] = None
+    locale: Optional[str] = Field(default=None, max_length=20)
 
 
 class PushSubscribeRequest(BaseModel):

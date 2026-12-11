@@ -11,6 +11,9 @@ Future<void> launchGoogleSignIn({
   String? linkUserId,
   String locale = 'ar_eg',
   String baselineRole = 'warm_companion',
+  String userGender = 'unspecified',
+  int? age,
+  String voiceGender = 'female',
 }) async {
   try {
     final cfg = await apiClient.getAuthConfig();
@@ -42,6 +45,9 @@ Future<void> launchGoogleSignIn({
       linkUserId: linkUserId,
       locale: locale,
       baselineRole: baselineRole,
+      userGender: userGender,
+      age: age,
+      voiceGender: voiceGender,
       redirectOrigin: kIsWeb ? Uri.base.origin : null,
     );
     await launchUrl(

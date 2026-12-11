@@ -7,11 +7,13 @@ import '../../core/theme/app_theme.dart';
 class DailyHubScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
+  final Listenable? refreshTrigger;
 
   const DailyHubScreen({
     super.key,
     required this.apiClient,
     required this.user,
+    this.refreshTrigger,
   });
 
   @override
@@ -43,14 +45,29 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshTrigger?.addListener(_onExternalRefresh);
     _loadAll();
   }
 
   @override
+  void didUpdateWidget(covariant DailyHubScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalRefresh);
+      widget.refreshTrigger?.addListener(_onExternalRefresh);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.refreshTrigger?.removeListener(_onExternalRefresh);
     _moodNoteCtrl.dispose();
     _habitTitleCtrl.dispose();
     super.dispose();
+  }
+
+  void _onExternalRefresh() {
+    _loadAll();
   }
 
   Future<void> _loadAll() async {
@@ -137,7 +154,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_loading && _brief == null && _insights == null) {
       return const Center(child: CircularProgressIndicator());
     }
 

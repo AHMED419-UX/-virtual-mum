@@ -60,6 +60,7 @@ from .models import (
     ReminderCreateRequest,
     SharedGoalCreateRequest,
     SosTriggerRequest,
+    TtsSynthesizeRequest,
     UserCreateRequest,
     UserUpdateConsentRequest,
 )
@@ -227,6 +228,9 @@ def create_app(
         link_user_id: str | None = Query(default=None),
         locale: str = Query(default="ar_eg"),
         baseline_role: str = Query(default="warm_companion"),
+        user_gender: str = Query(default="unspecified"),
+        age: int | None = Query(default=None, ge=5, le=120),
+        voice_gender: str = Query(default="female"),
         redirect_origin: str | None = Query(default=None),
     ) -> RedirectResponse:
         origin = _request_origin(request)
@@ -249,11 +253,18 @@ def create_app(
             in {"warm_companion", "encouraging_friend", "calm_organizer", "roasting_mum"}
             else "warm_companion"
         )
+        valid_user_gender = (
+            user_gender if user_gender in {"male", "female", "unspecified"} else "unspecified"
+        )
+        valid_voice_gender = voice_gender if voice_gender in {"male", "female"} else "female"
         state = sign_payload(
             {
                 "link_user_id": link_user_id,
                 "locale": locale[:20],
                 "baseline_role": valid_role,
+                "user_gender": valid_user_gender,
+                "age": age,
+                "voice_gender": valid_voice_gender,
                 "app_origin": app_origin,
                 "redirect_uri": redirect_uri,
             },
@@ -318,6 +329,9 @@ def create_app(
                 locale=str(state_data.get("locale") or "ar_eg"),
                 baseline_role=str(state_data.get("baseline_role") or "warm_companion"),
                 link_user_id=state_data.get("link_user_id"),
+                user_gender=str(state_data.get("user_gender") or "unspecified"),
+                age=state_data.get("age"),
+                voice_gender=str(state_data.get("voice_gender") or "female"),
             )
             token = sign_payload(
                 {"user_id": user["id"]}, cfg.effective_oauth_secret, ttl_seconds=300
@@ -364,6 +378,9 @@ def create_app(
             age_verified_18=req.age_verified_18,
             radar_night_hide=req.radar_night_hide,
             timezone_offset_minutes=req.timezone_offset_minutes,
+            user_gender=req.user_gender,
+            age=req.age,
+            voice_gender=req.voice_gender,
         )
         persona = database.get_persona(user["id"])
         return {"user": user, "persona": persona}
@@ -409,6 +426,9 @@ def create_app(
             age_verified_18=req.age_verified_18,
             radar_night_hide=req.radar_night_hide,
             timezone_offset_minutes=req.timezone_offset_minutes,
+            user_gender=req.user_gender,
+            age=req.age,
+            voice_gender=req.voice_gender,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="User not found")
@@ -956,13 +976,22 @@ def create_app(
         top_streak = max((int(h["current_streak"]) for h in habits), default=0)
         name = user["display_name"]
         role = user.get("baseline_role", "warm_companion")
+        age_val = user.get("age")
+        is_fem = user.get("user_gender") == "female"
+        hero_title = "يا بطلة" if is_fem else "يا بطل"
 
         if is_morning:
             if role == "roasting_mum":
                 headline = f"صباح الفل يا {name}! يلا فكّنا من النوم 🔥"
                 message = (
                     f"عندك {len(pending)} مهام منتظراك وأعلى سلسلة عادات {top_streak} يوم — "
-                    "ابدأ بأصغر خطوة دلوقتي بدل ما تسوّف!"
+                    + ("ابدئي بأصغر خطوة دلوقتي بدل التسويف!" if is_fem else "ابدأ بأصغر خطوة دلوقتي بدل ما تسوّف!")
+                )
+            elif age_val is not None and age_val < 18:
+                headline = f"صباح النور {hero_title} {name} 🌟"
+                message = (
+                    f"يوم دراسي/ممتع جديد! معاك {len(pending)} مهام اليوم"
+                    + (f" وسلسلة التزام {top_streak} أيام 🔥." if top_streak > 0 else " — اشرب مية وابدأ بهدوء.")
                 )
             else:
                 headline = f"صباح الخير يا {name} ☀️"
@@ -970,17 +999,21 @@ def create_app(
                     f"يومك قدامك! لديك {len(pending)} مهام نشطة"
                     + (f" وسلسلة عادات {top_streak} أيام 🔥." if top_streak > 0 else "، وأنا معاك خطوة بخطوة ❤️.")
                 )
-            checkin_question = "إيه أهم حاجة حابب تنجزها النهارده؟"
+            checkin_question = "إيه أهم حاجة حابب تنجزها النهارده؟" if not is_fem else "إيه أهم حاجة حابة تنجزيها النهارده؟"
         else:
             if role == "roasting_mum":
                 headline = f"مساء النشاط يا {name} 🌙"
                 message = (
                     f"باقي {len(pending)} مهام مفتوحة — خلّصت اللي عليك النهارده ولا قضّيتها فرجة؟ 😂"
+                    if not is_fem
+                    else f"باقي {len(pending)} مهام مفتوحة — خلّصتي اللي عليكي النهارده ولا قضّيتيها فرجة؟ 😂"
                 )
             else:
                 headline = f"مساء الهدوء يا {name} 🌙"
                 message = (
                     "يومك كان عامل إزاي النهارده؟ سجل مزاجك السريع وبص على تذكيراتك قبل ما ترتاح."
+                    if not is_fem
+                    else "يومك كان عامل إزاي النهارده؟ سجلي مزاجك السريع وبصي على تذكيراتك قبل ما ترتاحي."
                 )
             checkin_question = "كيف كان يومك ومشاعرك النهارده؟"
 
@@ -994,6 +1027,33 @@ def create_app(
             "habits_count": len(habits),
             "top_streak": top_streak,
         }
+
+    @app.post("/tts")
+    def synthesize_tts(req: TtsSynthesizeRequest) -> dict[str, Any]:
+        """Generate high-quality neural male or female speech using Gemini 3.8 TTS."""
+        user = database.get_user(req.user_id) if req.user_id else None
+        voice_gender = req.voice_gender or (user.get("voice_gender") if user else "female") or "female"
+        role = req.baseline_role or (user.get("baseline_role") if user else "warm_companion") or "warm_companion"
+        locale = req.locale or (user.get("locale") if user else "ar_eg") or "ar_eg"
+        client = _get_ai_client()
+        synth_fn = getattr(client, "synthesize_speech", None)
+        if synth_fn is None:
+            raise HTTPException(
+                status_code=501, detail="Neural TTS not supported on configured AI client."
+            )
+        try:
+            return synth_fn(
+                text=req.text,
+                voice_gender=voice_gender,
+                baseline_role=role,
+                locale=locale,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail=f"تعذر توليد الصوت الذكي الآن: {exc}"
+            ) from exc
 
     @app.post("/moods")
     def create_mood_log(req: MoodLogCreateRequest) -> dict[str, Any]:

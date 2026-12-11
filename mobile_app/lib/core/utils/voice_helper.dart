@@ -14,8 +14,29 @@ Future<RecordedAudio?> stopVoiceRecording() => platform.stopVoiceRecordingPlatfo
 
 void cancelVoiceRecording() => platform.cancelVoiceRecordingPlatform();
 
-String speakText(String text, {String? preferredLang}) =>
-    platform.speakTextPlatform(text, preferredLang: preferredLang);
+String speakText(
+  String text, {
+  String? preferredLang,
+  String voiceGender = 'female',
+  void Function()? onEnded,
+}) =>
+    platform.speakTextPlatform(
+      text,
+      preferredLang: preferredLang,
+      voiceGender: voiceGender,
+      onEnded: onEnded,
+    );
+
+String playAudioBase64(
+  String base64Data,
+  String mimeType, {
+  void Function()? onEnded,
+}) =>
+    platform.playAudioBase64Platform(
+      base64Data,
+      mimeType,
+      onEnded: onEnded,
+    );
 
 void stopSpeaking() => platform.stopSpeakingPlatform();
 

@@ -10,6 +10,7 @@ import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/image_helper.dart';
 import '../../core/utils/voice_helper.dart';
+import '../../core/widgets/cosmic_backdrop.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
   '💧 نصيحة: قوم اشرب كوباية مية دلوقتي — مخك 75% منه مية مش قهوة!',
@@ -61,6 +62,9 @@ class _ChatScreenState extends State<ChatScreen> {
   int _recordingSeconds = 0;
   Timer? _recordingTimer;
   String? _speakingMsgId;
+  String? _loadingVoiceMsgId;
+  late String _voiceGender;
+  final Map<String, Map<String, String>> _ttsAudioCache = {};
   CrisisSupportCard? _activeCrisisCard;
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
@@ -69,7 +73,16 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _incognito = widget.user.incognitoDefault;
+    _voiceGender = widget.user.voiceGender;
     _loadHistory();
+  }
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.voiceGender != widget.user.voiceGender) {
+      _voiceGender = widget.user.voiceGender;
+    }
   }
 
   @override
@@ -257,17 +270,122 @@ class _ChatScreenState extends State<ChatScreen> {
     await _send(null, recorded);
   }
 
-  void _toggleSpeakMessage(ChatMessageModel msg) {
-    if (_speakingMsgId == msg.id) {
+  Future<void> _toggleVoiceGender() async {
+    final nextVoice = _voiceGender == 'male' ? 'female' : 'male';
+    stopSpeaking();
+    setState(() {
+      _voiceGender = nextVoice;
+      _speakingMsgId = null;
+      _loadingVoiceMsgId = null;
+    });
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        voiceGender: nextVoice,
+      );
+      widget.onUserUpdated?.call(updated);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(
+              nextVoice == 'male'
+                  ? 'تم تحويل الصوت إلى: صوت ولد 👨'
+                  : 'تم تحويل الصوت إلى: صوت بنت 👩',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      // Keep local switch active even if network temporarily flickers
+    }
+  }
+
+  Future<void> _toggleSpeakMessage(ChatMessageModel msg) async {
+    if (_speakingMsgId == msg.id || _loadingVoiceMsgId == msg.id) {
       stopSpeaking();
-      setState(() => _speakingMsgId = null);
+      setState(() {
+        _speakingMsgId = null;
+        _loadingVoiceMsgId = null;
+      });
       return;
     }
+
+    stopSpeaking();
+    final cacheKey = '${msg.id}::$_voiceGender';
+    final cached = _ttsAudioCache[cacheKey];
+    if (cached != null) {
+      final playRes = playAudioBase64(
+        cached['base64']!,
+        cached['mime']!,
+        onEnded: () {
+          if (mounted && _speakingMsgId == msg.id) {
+            setState(() => _speakingMsgId = null);
+          }
+        },
+      );
+      if (playRes == 'OK') {
+        setState(() => _speakingMsgId = msg.id);
+        return;
+      }
+    }
+
+    setState(() {
+      _loadingVoiceMsgId = msg.id;
+      _speakingMsgId = null;
+    });
+
+    try {
+      final res = await widget.apiClient.synthesizeSpeech(
+        userId: widget.user.id,
+        text: msg.content,
+        voiceGender: _voiceGender,
+        baselineRole: widget.user.baselineRole,
+        locale: widget.user.locale,
+      );
+      final b64 = (res['audio_base64'] as String?) ?? '';
+      final mime = (res['mime_type'] as String?) ?? 'audio/wav';
+      if (!mounted || _loadingVoiceMsgId != msg.id) return;
+      if (b64.isNotEmpty) {
+        _ttsAudioCache[cacheKey] = {'base64': b64, 'mime': mime};
+        final playRes = playAudioBase64(
+          b64,
+          mime,
+          onEnded: () {
+            if (mounted && _speakingMsgId == msg.id) {
+              setState(() => _speakingMsgId = null);
+            }
+          },
+        );
+        if (playRes == 'OK') {
+          setState(() {
+            _loadingVoiceMsgId = null;
+            _speakingMsgId = msg.id;
+          });
+          return;
+        }
+      }
+    } catch (_) {
+      // Seamlessly fall back to browser Web Speech with matching gender tuning
+    }
+
+    if (!mounted || _loadingVoiceMsgId != msg.id) return;
     final lang = widget.user.locale.startsWith('ar') ? 'ar-EG' : 'en-US';
-    final res = speakText(msg.content, preferredLang: lang);
-    if (res == 'OK') {
-      setState(() => _speakingMsgId = msg.id);
-    } else {
+    final res = speakText(
+      msg.content,
+      preferredLang: lang,
+      voiceGender: _voiceGender,
+      onEnded: () {
+        if (mounted && _speakingMsgId == msg.id) {
+          setState(() => _speakingMsgId = null);
+        }
+      },
+    );
+    setState(() {
+      _loadingVoiceMsgId = null;
+      _speakingMsgId = res == 'OK' ? msg.id : null;
+    });
+    if (res != 'OK' && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('تعذر النطق الصوتي: $res')),
       );
@@ -401,61 +519,84 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bubbleMaxWidth = MediaQuery.sizeOf(context).width * 0.78;
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: Row(
             children: [
-              Text(
-                'أهلاً ${widget.user.displayName} 👋',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                _isRoasting
-                    ? 'وضع العصبي 🔥 شغّال — مفيش دلع النهارده!'
-                    : 'اسألني، شاركني يومك، أو قل لي "فكرني..."',
-                style: TextStyle(
-                  color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  FilterChip(
-                    selected: _isRoasting,
-                    selectedColor: AppTheme.coral.withValues(alpha: 0.28),
-                    label: const Text('العصبي 🔥'),
-                    onSelected: _switchingRole ? null : _toggleRoastingMode,
-                  ),
-                  FilterChip(
-                    selected: _incognito,
-                    label: Text(_incognito ? 'Incognito ON' : 'Memory ON'),
-                    avatar: Icon(
-                      _incognito ? Icons.visibility_off : Icons.psychology_alt,
-                      size: 16,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'أهلاً ${widget.user.displayName} 👋',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    onSelected: (v) => setState(() => _incognito = v),
-                  ),
-                ],
+                    Text(
+                      _isRoasting
+                          ? 'وضع العصبي 🔥 شغّال'
+                          : 'اسألني أو قل لي "فكرني..."',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'تغيير صوت المرافق (ولد / بنت)',
+                avatar: Text(
+                  _voiceGender == 'male' ? '👨' : '👩',
+                  style: const TextStyle(fontSize: 13),
+                ),
+                label: Text(
+                  _voiceGender == 'male' ? 'صوت ولد' : 'صوت بنت',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                onPressed: _toggleVoiceGender,
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                selected: _isRoasting,
+                selectedColor: AppTheme.coral.withValues(alpha: 0.28),
+                label: const Text('العصبي 🔥', style: TextStyle(fontSize: 12)),
+                onSelected: _switchingRole ? null : _toggleRoastingMode,
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                selected: _incognito,
+                label: Text(
+                  _incognito ? 'Incognito' : 'Memory',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                avatar: Icon(
+                  _incognito ? Icons.visibility_off : Icons.psychology_alt,
+                  size: 15,
+                ),
+                onSelected: (v) => setState(() => _incognito = v),
               ),
             ],
           ),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             children: [
               _QuickChip(
                 label: 'فكرني بكرة الساعة 8 أذاكر',
@@ -463,12 +604,12 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
               const SizedBox(width: 8),
               _QuickChip(
-                label: 'أنا مضغوط النهارده، رتب لي يومي',
+                label: 'رتب لي يومي',
                 onTap: () => _send('أنا مضغوط النهارده، ساعدني أرتب يومي'),
               ),
               const SizedBox(width: 8),
               _QuickChip(
-                label: 'مكسل أعمل أي حاجة، هزّقني 😂',
+                label: 'شجعني على طريقتك 😂',
                 onTap: () => _send('مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
               ),
               const SizedBox(width: 8),
@@ -481,11 +622,11 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         if (_activeCrisisCard != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Card(
               color: AppTheme.danger.withValues(alpha: 0.16),
               child: Padding(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -496,9 +637,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         color: AppTheme.cream,
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(_activeCrisisCard!.message),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
                       children: _activeCrisisCard!.actions.map((act) {
@@ -537,6 +678,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     )
                   : ListView.builder(
                       controller: _scrollController,
+                      cacheExtent: 300,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 8,
@@ -544,99 +686,147 @@ class _ChatScreenState extends State<ChatScreen> {
                       itemCount: _messages.length + (_sending ? 1 : 0),
                       itemBuilder: (context, idx) {
                         if (_sending && idx == _messages.length) {
-                          return _TypingIndicatorBubble(
-                            takingLong: _takingLong,
-                            tipText: _kWaitingTipsAndFacts[_tipIndex],
+                          return RepaintBoundary(
+                            child: _TypingIndicatorBubble(
+                              takingLong: _takingLong,
+                              tipText: _kWaitingTipsAndFacts[_tipIndex],
+                              maxWidth: bubbleMaxWidth,
+                            ),
                           );
                         }
                         final msg = _messages[idx];
                         final isUser = msg.role == 'user';
-                        return Align(
-                          alignment: isUser
-                              ? AlignmentDirectional.centerEnd
-                              : AlignmentDirectional.centerStart,
-                          child: Container(
-                            margin: const EdgeInsets.symmetric(vertical: 5),
-                            padding: const EdgeInsets.all(14),
-                            constraints: BoxConstraints(
-                              maxWidth: MediaQuery.of(context).size.width * 0.78,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isUser
-                                  ? AppTheme.coral.withValues(alpha: 0.22)
-                                  : AppTheme.cardSurface,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.08),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (msg.localImageBytes != null) ...[
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Image.memory(
-                                      msg.localImageBytes!,
-                                      width: 220,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                ] else if (msg.mediaType == 'image')
-                                  const Padding(
-                                    padding: EdgeInsets.only(bottom: 4),
-                                    child: Text(
-                                      '📷 صورة مرفقة',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: AppTheme.teal,
-                                      ),
-                                    ),
-                                  ),
-                                Text(
-                                  msg.content,
-                                  style: const TextStyle(height: 1.4),
+                        return RepaintBoundary(
+                          child: Align(
+                            alignment: isUser
+                                ? AlignmentDirectional.centerEnd
+                                : AlignmentDirectional.centerStart,
+                            child: Container(
+                              margin: const EdgeInsets.symmetric(vertical: 4),
+                              padding: const EdgeInsets.all(12),
+                              constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
+                              decoration: BoxDecoration(
+                                color: isUser
+                                    ? AppTheme.coral.withValues(alpha: 0.22)
+                                    : AppTheme.cardSurface,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.08),
                                 ),
-                                if (!isUser) ...[
-                                  const SizedBox(height: 4),
-                                  Align(
-                                    alignment: AlignmentDirectional.centerEnd,
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: () => _toggleSpeakMessage(msg),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              _speakingMsgId == msg.id
-                                                  ? Icons.stop_circle_outlined
-                                                  : Icons.volume_up_rounded,
-                                              size: 16,
-                                              color: AppTheme.teal,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              _speakingMsgId == msg.id
-                                                  ? 'إيقاف'
-                                                  : 'استماع',
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: AppTheme.teal,
-                                              ),
-                                            ),
-                                          ],
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (msg.localImageBytes != null) ...[
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.memory(
+                                        msg.localImageBytes!,
+                                        width: 220,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                  ] else if (msg.mediaType == 'image')
+                                    const Padding(
+                                      padding: EdgeInsets.only(bottom: 4),
+                                      child: Text(
+                                        '📷 صورة مرفقة',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: AppTheme.teal,
                                         ),
                                       ),
                                     ),
+                                  Text(
+                                    msg.content,
+                                    style: const TextStyle(height: 1.4),
                                   ),
+                                  if (!isUser) ...[
+                                    const SizedBox(height: 6),
+                                    Align(
+                                      alignment: AlignmentDirectional.centerEnd,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(10),
+                                        onTap: () => _toggleSpeakMessage(msg),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: (_speakingMsgId == msg.id
+                                                    ? AppTheme.coral
+                                                    : AppTheme.teal)
+                                                .withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: (_speakingMsgId == msg.id
+                                                      ? AppTheme.coral
+                                                      : AppTheme.teal)
+                                                  .withValues(alpha: 0.35),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (_loadingVoiceMsgId == msg.id) ...[
+                                                const SizedBox(
+                                                  width: 12,
+                                                  height: 12,
+                                                  child: CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                    color: AppTheme.teal,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                const Text(
+                                                  'جاري تحضير الصوت...',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: AppTheme.teal,
+                                                  ),
+                                                ),
+                                              ] else if (_speakingMsgId == msg.id) ...[
+                                                const VoiceWaveformBadge(
+                                                  active: true,
+                                                  color: AppTheme.coral,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                const Text(
+                                                  'إيقاف',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: AppTheme.coral,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ] else ...[
+                                                const Icon(
+                                                  Icons.volume_up_rounded,
+                                                  size: 15,
+                                                  color: AppTheme.teal,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  _voiceGender == 'male'
+                                                      ? 'استماع 👨'
+                                                      : 'استماع 👩',
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color: AppTheme.teal,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
                           ),
                         );
@@ -762,6 +952,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     onSubmitted: (_) => _send(),
                     decoration: const InputDecoration(
                       hintText: 'اكتب رسالتك أو طلب التذكير...',
+                      isDense: true,
                     ),
                   ),
                 ),
@@ -792,10 +983,12 @@ class _ChatScreenState extends State<ChatScreen> {
 class _TypingIndicatorBubble extends StatefulWidget {
   final bool takingLong;
   final String tipText;
+  final double maxWidth;
 
   const _TypingIndicatorBubble({
     required this.takingLong,
     required this.tipText,
+    required this.maxWidth,
   });
 
   @override
@@ -828,9 +1021,7 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 5),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
+        constraints: BoxConstraints(maxWidth: widget.maxWidth),
         decoration: BoxDecoration(
           color: AppTheme.cardSurface,
           borderRadius: BorderRadius.circular(16),
@@ -918,6 +1109,7 @@ class _QuickChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ActionChip(
+      visualDensity: VisualDensity.compact,
       label: Text(label, style: const TextStyle(fontSize: 12)),
       onPressed: onTap,
     );

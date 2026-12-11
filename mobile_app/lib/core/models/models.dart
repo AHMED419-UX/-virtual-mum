@@ -16,6 +16,9 @@ class UserProfile {
   final bool ageVerified18;
   final bool radarNightHide;
   final int timezoneOffsetMinutes;
+  final String userGender;
+  final int? age;
+  final String voiceGender;
 
   const UserProfile({
     required this.id,
@@ -33,6 +36,9 @@ class UserProfile {
     this.ageVerified18 = false,
     this.radarNightHide = true,
     this.timezoneOffsetMinutes = 120,
+    this.userGender = 'unspecified',
+    this.age,
+    this.voiceGender = 'female',
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -52,6 +58,42 @@ class UserProfile {
       ageVerified18: (json['age_verified_18'] as bool?) ?? false,
       radarNightHide: (json['radar_night_hide'] as bool?) ?? true,
       timezoneOffsetMinutes: (json['timezone_offset_minutes'] as int?) ?? 120,
+      userGender: (json['user_gender'] as String?) ?? 'unspecified',
+      age: (json['age'] as num?)?.toInt(),
+      voiceGender: (json['voice_gender'] as String?) ?? 'female',
+    );
+  }
+
+  UserProfile copyWith({
+    String? baselineRole,
+    bool? radarOptIn,
+    bool? incognitoDefault,
+    bool? locationConsent,
+    bool? ageVerified18,
+    bool? radarNightHide,
+    String? userGender,
+    int? age,
+    String? voiceGender,
+  }) {
+    return UserProfile(
+      id: id,
+      displayName: displayName,
+      locale: locale,
+      baselineRole: baselineRole ?? this.baselineRole,
+      radarOptIn: radarOptIn ?? this.radarOptIn,
+      incognitoDefault: incognitoDefault ?? this.incognitoDefault,
+      locationConsent: locationConsent ?? this.locationConsent,
+      email: email,
+      googleLinked: googleLinked,
+      avatarUrl: avatarUrl,
+      notificationEmail: notificationEmail,
+      emailNotifications: emailNotifications,
+      ageVerified18: ageVerified18 ?? this.ageVerified18,
+      radarNightHide: radarNightHide ?? this.radarNightHide,
+      timezoneOffsetMinutes: timezoneOffsetMinutes,
+      userGender: userGender ?? this.userGender,
+      age: age ?? this.age,
+      voiceGender: voiceGender ?? this.voiceGender,
     );
   }
 }

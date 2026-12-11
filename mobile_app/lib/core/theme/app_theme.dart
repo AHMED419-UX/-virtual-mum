@@ -1,42 +1,47 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
-  static const Color midnight = Color(0xFF0F172A);
-  static const Color cardSurface = Color(0xFF1E293B);
-  static const Color cardElevated = Color(0xFF263349);
+  static const Color deepSpace = Color(0xFF050817);
+  static const Color midnight = Color(0xFF0B112B);
+  static const Color cardSurface = Color(0xCC162040);
+  static const Color cardElevated = Color(0xD91F2C54);
   static const Color coral = Color(0xFFFA8871);
+  static const Color violet = Color(0xFF8B5CF6);
   static const Color teal = Color(0xFF2DD4BF);
+  static const Color amberGlow = Color(0xFFF59E0B);
   static const Color cream = Color(0xFFF8F0E6);
-  static const Color mutedText = Color(0xFF94A3B8);
+  static const Color mutedText = Color(0xFFA5B4CE);
   static const Color danger = Color(0xFFEF4444);
 
   static ThemeData darkTheme() {
     const scheme = ColorScheme.dark(
       primary: coral,
       secondary: teal,
+      tertiary: violet,
       surface: cardSurface,
       error: danger,
-      onPrimary: midnight,
-      onSecondary: midnight,
+      onPrimary: deepSpace,
+      onSecondary: deepSpace,
       onSurface: cream,
     );
 
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      scaffoldBackgroundColor: midnight,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: midnight,
+      scaffoldBackgroundColor: Colors.transparent,
+      appBarTheme: AppBarTheme(
+        backgroundColor: midnight.withValues(alpha: 0.68),
         foregroundColor: cream,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: false,
       ),
       cardTheme: CardThemeData(
         color: cardSurface,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -45,13 +50,21 @@ class AppTheme {
         hintStyle: const TextStyle(color: mutedText),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: teal, width: 1.4),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: coral,
-          foregroundColor: midnight,
+          foregroundColor: deepSpace,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
@@ -59,9 +72,15 @@ class AppTheme {
           textStyle: const TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
+      chipTheme: ChipThemeData(
+        backgroundColor: cardElevated,
+        selectedColor: coral.withValues(alpha: 0.26),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: cardSurface,
-        indicatorColor: coral.withValues(alpha: 0.2),
+        backgroundColor: midnight.withValues(alpha: 0.85),
+        indicatorColor: coral.withValues(alpha: 0.22),
         labelTextStyle: WidgetStateProperty.all(
           const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
         ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
@@ -61,6 +62,12 @@ class ChatTurnResult {
 }
 
 class VirtualMumApiClient {
+  static const Duration _defaultTimeout = Duration(seconds: 12);
+  static const Duration _chatTimeout = Duration(seconds: 45);
+  static const Map<String, String> _jsonHeaders = {
+    'Content-Type': 'application/json',
+  };
+
   String baseUrl;
   final http.Client _client;
 
@@ -76,6 +83,34 @@ class VirtualMumApiClient {
     return Uri.parse('$normalized$path').replace(queryParameters: query);
   }
 
+  Future<http.Response> _get(String path, [Map<String, String>? query]) {
+    return _client.get(_uri(path, query)).timeout(_defaultTimeout);
+  }
+
+  Future<http.Response> _post(
+    String path, {
+    Object? body,
+    Duration timeout = _defaultTimeout,
+  }) {
+    return _client
+        .post(
+          _uri(path),
+          headers: body != null ? _jsonHeaders : null,
+          body: body != null ? jsonEncode(body) : null,
+        )
+        .timeout(timeout);
+  }
+
+  Future<http.Response> _patch(String path, {required Object body}) {
+    return _client
+        .patch(_uri(path), headers: _jsonHeaders, body: jsonEncode(body))
+        .timeout(_defaultTimeout);
+  }
+
+  Future<http.Response> _delete(String path, [Map<String, String>? query]) {
+    return _client.delete(_uri(path, query)).timeout(_defaultTimeout);
+  }
+
   Map<String, dynamic> _decode(http.Response res) {
     final bodyText = utf8.decode(res.bodyBytes);
     final decoded = bodyText.isEmpty ? <String, dynamic>{} : jsonDecode(bodyText);
@@ -89,12 +124,12 @@ class VirtualMumApiClient {
   }
 
   Future<Map<String, dynamic>> health() async {
-    final res = await _client.get(_uri('/health'));
+    final res = await _get('/health');
     return _decode(res);
   }
 
   Future<Map<String, dynamic>> getAuthConfig() async {
-    final res = await _client.get(_uri('/auth/config'));
+    final res = await _get('/auth/config');
     return _decode(res);
   }
 
@@ -102,12 +137,20 @@ class VirtualMumApiClient {
     String? linkUserId,
     String locale = 'ar_eg',
     String baselineRole = 'warm_companion',
+    String userGender = 'unspecified',
+    int? age,
+    String voiceGender = 'female',
     String? redirectOrigin,
   }) {
     final params = <String, String>{
       'locale': locale,
       'baseline_role': baselineRole,
+      'user_gender': userGender,
+      'voice_gender': voiceGender,
     };
+    if (age != null) {
+      params['age'] = age.toString();
+    }
     if (linkUserId != null && linkUserId.isNotEmpty) {
       params['link_user_id'] = linkUserId;
     }
@@ -118,11 +161,7 @@ class VirtualMumApiClient {
   }
 
   Future<UserProfile> exchangeGoogleToken(String token) async {
-    final res = await _client.post(
-      _uri('/auth/google/exchange'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'token': token}),
-    );
+    final res = await _post('/auth/google/exchange', body: {'token': token});
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
@@ -137,14 +176,19 @@ class VirtualMumApiClient {
     String? notificationEmail,
     bool emailNotifications = false,
     bool ageVerified18 = false,
+    String userGender = 'unspecified',
+    int? age,
+    String voiceGender = 'female',
   }) async {
-    final res = await _client.post(
-      _uri('/users'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/users',
+      body: {
         'display_name': displayName,
         'locale': locale,
         'baseline_role': baselineRole,
+        'user_gender': userGender,
+        'age': ?age,
+        'voice_gender': voiceGender,
         'radar_opt_in': radarOptIn,
         'location_consent': locationConsent,
         'age_verified_18': ageVerified18,
@@ -152,7 +196,7 @@ class VirtualMumApiClient {
         if (notificationEmail != null && notificationEmail.isNotEmpty)
           'notification_email': notificationEmail,
         'email_notifications': emailNotifications,
-      }),
+      },
     );
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
@@ -163,25 +207,24 @@ class VirtualMumApiClient {
     String? notificationEmail,
     bool? emailNotifications,
   }) async {
-    final res = await _client.patch(
-      _uri('/users/$userId/email-settings'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _patch(
+      '/users/$userId/email-settings',
+      body: {
         'notification_email': ?notificationEmail,
         'email_notifications': ?emailNotifications,
-      }),
+      },
     );
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 
   Future<Map<String, dynamic>> sendTestEmail(String userId) async {
-    final res = await _client.post(_uri('/users/$userId/email-test'));
+    final res = await _post('/users/$userId/email-test');
     return _decode(res);
   }
 
   Future<UserProfile> getUser(String userId) async {
-    final res = await _client.get(_uri('/users/$userId'));
+    final res = await _get('/users/$userId');
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
@@ -193,24 +236,50 @@ class VirtualMumApiClient {
     bool? locationConsent,
     bool? ageVerified18,
     bool? radarNightHide,
+    String? userGender,
+    int? age,
+    String? voiceGender,
   }) async {
-    final res = await _client.patch(
-      _uri('/users/$userId/consent'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _patch(
+      '/users/$userId/consent',
+      body: {
         'radar_opt_in': ?radarOptIn,
         'incognito_default': ?incognitoDefault,
         'location_consent': ?locationConsent,
         'age_verified_18': ?ageVerified18,
         'radar_night_hide': ?radarNightHide,
-      }),
+        'user_gender': ?userGender,
+        'age': ?age,
+        'voice_gender': ?voiceGender,
+      },
     );
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 
+  Future<Map<String, dynamic>> synthesizeSpeech({
+    String? userId,
+    required String text,
+    String voiceGender = 'female',
+    String? baselineRole,
+    String? locale,
+  }) async {
+    final res = await _post(
+      '/tts',
+      timeout: const Duration(seconds: 25),
+      body: {
+        'user_id': ?userId,
+        'text': text,
+        'voice_gender': voiceGender,
+        'baseline_role': ?baselineRole,
+        'locale': ?locale,
+      },
+    );
+    return _decode(res);
+  }
+
   Future<List<ChatMessageModel>> getMessages(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/messages'));
+    final res = await _get('/users/$userId/messages');
     final data = _decode(res);
     return ((data['messages'] as List<dynamic>?) ?? const [])
         .map((e) => ChatMessageModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -226,10 +295,10 @@ class VirtualMumApiClient {
     String? audioBase64,
     String? audioMimeType,
   }) async {
-    final res = await _client.post(
-      _uri('/chat'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/chat',
+      timeout: _chatTimeout,
+      body: {
         'user_id': userId,
         'message': message,
         'is_incognito': ?isIncognito,
@@ -238,13 +307,13 @@ class VirtualMumApiClient {
         'audio_base64': ?audioBase64,
         'audio_mime_type': ?audioMimeType,
         'client_timezone_iso': DateTime.now().toIso8601String(),
-      }),
+      },
     );
     return ChatTurnResult.fromJson(_decode(res));
   }
 
   Future<List<ReminderModel>> getReminders(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/reminders'));
+    final res = await _get('/users/$userId/reminders');
     final data = _decode(res);
     return ((data['reminders'] as List<dynamic>?) ?? const [])
         .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -257,15 +326,14 @@ class VirtualMumApiClient {
     required String dueAtIso,
     String? notes,
   }) async {
-    final res = await _client.post(
-      _uri('/reminders'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/reminders',
+      body: {
         'user_id': userId,
         'title': title,
         'due_at': dueAtIso,
         'notes': ?notes,
-      }),
+      },
     );
     return _decode(res);
   }
@@ -286,7 +354,7 @@ class VirtualMumApiClient {
   }
 
   Future<Map<String, dynamic>> sendReminderEmail(String reminderId) async {
-    final res = await _client.post(_uri('/reminders/$reminderId/send-email'));
+    final res = await _post('/reminders/$reminderId/send-email');
     return _decode(res);
   }
 
@@ -295,24 +363,23 @@ class VirtualMumApiClient {
     required String action,
     int snoozeMinutes = 15,
   }) async {
-    final res = await _client.post(
-      _uri('/reminders/$reminderId/action'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/reminders/$reminderId/action',
+      body: {
         'action': action,
         'snooze_minutes': snoozeMinutes,
-      }),
+      },
     );
     return _decode(res);
   }
 
   Future<PersonaProfile> getPersona(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/persona'));
+    final res = await _get('/users/$userId/persona');
     return PersonaProfile.fromJson(_decode(res));
   }
 
   Future<PersonaProfile> resetPersona(String userId) async {
-    final res = await _client.post(_uri('/users/$userId/persona/reset'));
+    final res = await _post('/users/$userId/persona/reset');
     return PersonaProfile.fromJson(_decode(res));
   }
 
@@ -320,17 +387,16 @@ class VirtualMumApiClient {
     String userId,
     String baselineRole,
   ) async {
-    final res = await _client.patch(
-      _uri('/users/$userId/persona/baseline'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'baseline_role': baselineRole}),
+    final res = await _patch(
+      '/users/$userId/persona/baseline',
+      body: {'baseline_role': baselineRole},
     );
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 
   Future<List<MemoryModel>> getMemories(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/memories'));
+    final res = await _get('/users/$userId/memories');
     final data = _decode(res);
     return ((data['memories'] as List<dynamic>?) ?? const [])
         .map((e) => MemoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -343,38 +409,36 @@ class VirtualMumApiClient {
     required String content,
     int importance = 4,
   }) async {
-    final res = await _client.post(
-      _uri('/memories'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/memories',
+      body: {
         'user_id': userId,
         'category': category,
         'content': content,
         'importance': importance,
         'user_verified': true,
-      }),
+      },
     );
     final data = _decode(res);
     return MemoryModel.fromJson(Map<String, dynamic>.from(data['memory'] as Map));
   }
 
   Future<MemoryModel> updateMemory(String memoryId, String content) async {
-    final res = await _client.patch(
-      _uri('/memories/$memoryId'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'content': content, 'user_verified': true}),
+    final res = await _patch(
+      '/memories/$memoryId',
+      body: {'content': content, 'user_verified': true},
     );
     final data = _decode(res);
     return MemoryModel.fromJson(Map<String, dynamic>.from(data['memory'] as Map));
   }
 
   Future<void> deleteMemory(String memoryId) async {
-    final res = await _client.delete(_uri('/memories/$memoryId'));
+    final res = await _delete('/memories/$memoryId');
     _decode(res);
   }
 
   Future<List<EmergencyContactModel>> getEmergencyContacts(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/emergency-contacts'));
+    final res = await _get('/users/$userId/emergency-contacts');
     final data = _decode(res);
     return ((data['contacts'] as List<dynamic>?) ?? const [])
         .map((e) => EmergencyContactModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -387,15 +451,14 @@ class VirtualMumApiClient {
     required String phoneNumber,
     String? relation,
   }) async {
-    final res = await _client.post(
-      _uri('/emergency-contacts'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/emergency-contacts',
+      body: {
         'user_id': userId,
         'contact_name': contactName,
         'phone_number': phoneNumber,
         'relation': ?relation,
-      }),
+      },
     );
     final data = _decode(res);
     return EmergencyContactModel.fromJson(
@@ -404,7 +467,7 @@ class VirtualMumApiClient {
   }
 
   Future<void> deleteEmergencyContact(String contactId) async {
-    final res = await _client.delete(_uri('/emergency-contacts/$contactId'));
+    final res = await _delete('/emergency-contacts/$contactId');
     _decode(res);
   }
 
@@ -415,16 +478,15 @@ class VirtualMumApiClient {
     required bool locationConsentConfirmed,
     String? customMessage,
   }) async {
-    final res = await _client.post(
-      _uri('/sos/trigger'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/sos/trigger',
+      body: {
         'user_id': userId,
         'latitude': latitude,
         'longitude': longitude,
         'location_consent_confirmed': locationConsentConfirmed,
         'custom_message': ?customMessage,
-      }),
+      },
     );
     return _decode(res);
   }
@@ -436,16 +498,15 @@ class VirtualMumApiClient {
     String? currentGoal,
     required bool isVisible,
   }) async {
-    final res = await _client.post(
-      _uri('/radar/presence'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/radar/presence',
+      body: {
         'user_id': userId,
         'latitude': latitude,
         'longitude': longitude,
         'current_goal': ?currentGoal,
         'is_visible': isVisible,
-      }),
+      },
     );
     return _decode(res);
   }
@@ -455,13 +516,11 @@ class VirtualMumApiClient {
     required double latitude,
     required double longitude,
   }) async {
-    final res = await _client.get(
-      _uri('/radar/nearby', {
-        'user_id': userId,
-        'latitude': latitude.toString(),
-        'longitude': longitude.toString(),
-      }),
-    );
+    final res = await _get('/radar/nearby', {
+      'user_id': userId,
+      'latitude': latitude.toString(),
+      'longitude': longitude.toString(),
+    });
     final data = _decode(res);
     return ((data['nearby_users'] as List<dynamic>?) ?? const [])
         .map((e) => NearbyUserModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -472,19 +531,18 @@ class VirtualMumApiClient {
     required String requesterId,
     required String addresseeId,
   }) async {
-    final res = await _client.post(
-      _uri('/friends/request'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/friends/request',
+      body: {
         'requester_id': requesterId,
         'addressee_id': addresseeId,
-      }),
+      },
     );
     _decode(res);
   }
 
   Future<List<FriendshipModel>> listFriends(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/friends'));
+    final res = await _get('/users/$userId/friends');
     final data = _decode(res);
     return ((data['friendships'] as List<dynamic>?) ?? const [])
         .map((e) => FriendshipModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -496,10 +554,9 @@ class VirtualMumApiClient {
     required String userId,
     required String decision,
   }) async {
-    final res = await _client.post(
-      _uri('/friends/$friendshipId/respond'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'user_id': userId, 'decision': decision}),
+    final res = await _post(
+      '/friends/$friendshipId/respond',
+      body: {'user_id': userId, 'decision': decision},
     );
     _decode(res);
   }
@@ -510,14 +567,13 @@ class VirtualMumApiClient {
     required bool shareExactLocation,
     int durationMinutes = 30,
   }) async {
-    final res = await _client.patch(
-      _uri('/friends/$friendshipId/location-sharing'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _patch(
+      '/friends/$friendshipId/location-sharing',
+      body: {
         'user_id': userId,
         'share_exact_location': shareExactLocation,
         'duration_minutes': durationMinutes,
-      }),
+      },
     );
     _decode(res);
   }
@@ -527,21 +583,20 @@ class VirtualMumApiClient {
     required String title,
     String category = 'study',
   }) async {
-    final res = await _client.post(
-      _uri('/goals'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/goals',
+      body: {
         'user_id': userId,
         'title': title,
         'category': category,
-      }),
+      },
     );
     final data = _decode(res);
     return SharedGoalModel.fromJson(Map<String, dynamic>.from(data['goal'] as Map));
   }
 
   Future<List<SharedGoalModel>> listGoals(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/goals'));
+    final res = await _get('/users/$userId/goals');
     final data = _decode(res);
     return ((data['goals'] as List<dynamic>?) ?? const [])
         .map((e) => SharedGoalModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -553,10 +608,9 @@ class VirtualMumApiClient {
     required String userId,
     required String targetUserId,
   }) async {
-    final res = await _client.post(
-      _uri('/radar/block'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'user_id': userId, 'target_user_id': targetUserId}),
+    final res = await _post(
+      '/radar/block',
+      body: {'user_id': userId, 'target_user_id': targetUserId},
     );
     _decode(res);
   }
@@ -565,14 +619,12 @@ class VirtualMumApiClient {
     required String userId,
     required String targetUserId,
   }) async {
-    final res = await _client.delete(
-      _uri('/radar/block/$targetUserId', {'user_id': userId}),
-    );
+    final res = await _delete('/radar/block/$targetUserId', {'user_id': userId});
     _decode(res);
   }
 
   Future<List<BlockedUserModel>> listBlockedUsers(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/blocks'));
+    final res = await _get('/users/$userId/blocks');
     final data = _decode(res);
     return ((data['blocks'] as List<dynamic>?) ?? const [])
         .map((e) => BlockedUserModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -586,23 +638,22 @@ class VirtualMumApiClient {
     String? details,
     bool alsoBlock = true,
   }) async {
-    final res = await _client.post(
-      _uri('/radar/report'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/radar/report',
+      body: {
         'reporter_id': reporterId,
         'target_user_id': targetUserId,
         'reason': reason,
         'details': ?details,
         'also_block': alsoBlock,
-      }),
+      },
     );
     _decode(res);
   }
 
   // --- Web Push & Due Scheduler ---
   Future<String> getVapidPublicKey() async {
-    final res = await _client.get(_uri('/push/vapid-public-key'));
+    final res = await _get('/push/vapid-public-key');
     final data = _decode(res);
     return (data['public_key'] as String?) ?? '';
   }
@@ -614,33 +665,32 @@ class VirtualMumApiClient {
     required String auth,
     String? userAgent,
   }) async {
-    final res = await _client.post(
-      _uri('/push/subscribe'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/push/subscribe',
+      body: {
         'user_id': userId,
         'endpoint': endpoint,
         'p256dh': p256dh,
         'auth': auth,
         'user_agent': ?userAgent,
-      }),
+      },
     );
     _decode(res);
   }
 
   Future<Map<String, dynamic>> sendTestPush(String userId) async {
-    final res = await _client.post(_uri('/users/$userId/push-test'));
+    final res = await _post('/users/$userId/push-test');
     return _decode(res);
   }
 
   Future<Map<String, dynamic>> dispatchDueReminders() async {
-    final res = await _client.post(_uri('/cron/dispatch-due'));
+    final res = await _post('/cron/dispatch-due');
     return _decode(res);
   }
 
   // --- Daily Brief, Mood Journal, Weekly Insights & Habits ---
   Future<DailyBriefModel> getDailyBrief(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/daily-brief'));
+    final res = await _get('/users/$userId/daily-brief');
     return DailyBriefModel.fromJson(_decode(res));
   }
 
@@ -650,22 +700,21 @@ class VirtualMumApiClient {
     int energy = 3,
     String? note,
   }) async {
-    final res = await _client.post(
-      _uri('/moods'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
+    final res = await _post(
+      '/moods',
+      body: {
         'user_id': userId,
         'mood': mood,
         'energy': energy,
         'note': ?note,
-      }),
+      },
     );
     final data = _decode(res);
     return MoodLogModel.fromJson(Map<String, dynamic>.from(data['mood'] as Map));
   }
 
   Future<List<MoodLogModel>> listMoodLogs(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/moods'));
+    final res = await _get('/users/$userId/moods');
     final data = _decode(res);
     return ((data['moods'] as List<dynamic>?) ?? const [])
         .map((e) => MoodLogModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -673,7 +722,7 @@ class VirtualMumApiClient {
   }
 
   Future<WeeklyInsightsModel> getWeeklyInsights(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/insights/weekly'));
+    final res = await _get('/users/$userId/insights/weekly');
     final data = _decode(res);
     return WeeklyInsightsModel.fromJson(
       Map<String, dynamic>.from(data['insights'] as Map),
@@ -685,17 +734,16 @@ class VirtualMumApiClient {
     required String title,
     String frequency = 'daily',
   }) async {
-    final res = await _client.post(
-      _uri('/habits'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'user_id': userId, 'title': title, 'frequency': frequency}),
+    final res = await _post(
+      '/habits',
+      body: {'user_id': userId, 'title': title, 'frequency': frequency},
     );
     final data = _decode(res);
     return HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map));
   }
 
   Future<List<HabitModel>> listHabits(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/habits'));
+    final res = await _get('/users/$userId/habits');
     final data = _decode(res);
     return ((data['habits'] as List<dynamic>?) ?? const [])
         .map((e) => HabitModel.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -703,23 +751,22 @@ class VirtualMumApiClient {
   }
 
   Future<HabitModel> checkinHabit(String habitId, {String? localDate}) async {
-    final res = await _client.post(
-      _uri('/habits/$habitId/checkin'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'local_date': ?localDate}),
+    final res = await _post(
+      '/habits/$habitId/checkin',
+      body: {'local_date': ?localDate},
     );
     final data = _decode(res);
     return HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map));
   }
 
   Future<void> deleteHabit(String habitId) async {
-    final res = await _client.delete(_uri('/habits/$habitId'));
+    final res = await _delete('/habits/$habitId');
     _decode(res);
   }
 
   // --- Privacy Export/Delete & Admin Analytics ---
   Future<String> exportUserDataRaw(String userId) async {
-    final res = await _client.get(_uri('/users/$userId/export'));
+    final res = await _get('/users/$userId/export');
     if (res.statusCode >= 400) {
       throw ApiException(res.statusCode, 'تعذر تصدير البيانات');
     }
@@ -727,12 +774,12 @@ class VirtualMumApiClient {
   }
 
   Future<void> deleteUserAccount(String userId) async {
-    final res = await _client.delete(_uri('/users/$userId'));
+    final res = await _delete('/users/$userId');
     _decode(res);
   }
 
   Future<Map<String, dynamic>> getAdminAnalytics() async {
-    final res = await _client.get(_uri('/admin/analytics'));
+    final res = await _get('/admin/analytics');
     final data = _decode(res);
     return Map<String, dynamic>.from((data['analytics'] as Map?) ?? const {});
   }

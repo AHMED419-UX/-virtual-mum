@@ -107,25 +107,111 @@
     releaseTracks();
   };
 
-  window.vmSpeakText = function(text, preferredLang) {
+  var activeAudioEl = null;
+  var activeAudioUrl = null;
+
+  function releaseAudioEl() {
+    if (activeAudioEl) {
+      try {
+        activeAudioEl.onended = null;
+        activeAudioEl.onerror = null;
+        activeAudioEl.pause();
+      } catch (e) {}
+      activeAudioEl = null;
+    }
+    if (activeAudioUrl) {
+      try { URL.revokeObjectURL(activeAudioUrl); } catch (e) {}
+      activeAudioUrl = null;
+    }
+  }
+
+  function scoreVoiceCandidate(v, prefix, targetGender) {
+    var lang = String(v.lang || '').toLowerCase();
+    if (lang.indexOf(prefix) !== 0) return -1;
+    var score = 10;
+    if (lang === 'ar-eg' || lang === 'en-us') score += 5;
+    var name = String(v.name || '').toLowerCase();
+    var maleHints = ['male', 'guy', 'david', 'mark', 'shakir', 'naayf', 'hamed', 'tariq', 'hamdan', 'basil', 'omar', 'ismail', 'rami'];
+    var femaleHints = ['female', 'woman', 'salma', 'hoda', 'laila', 'fatima', 'noura', 'rana', 'amira', 'zira', 'aria', 'jenny', 'samantha', 'zariyah', 'nouf'];
+    var wantsMale = targetGender === 'male';
+    var hitTarget = (wantsMale ? maleHints : femaleHints).some(function(h) { return name.indexOf(h) >= 0; });
+    var hitOther = (wantsMale ? femaleHints : maleHints).some(function(h) { return name.indexOf(h) >= 0; });
+    if (hitTarget) score += 20;
+    if (hitOther) score -= 12;
+    if (name.indexOf('natural') >= 0 || name.indexOf('online') >= 0 || name.indexOf('google') >= 0) score += 6;
+    return score;
+  }
+
+  window.vmPlayAudioBase64 = function(b64, mimeType, onEndedCb) {
+    try {
+      window.vmStopSpeaking();
+      var binStr = atob(String(b64 || ''));
+      var bytes = new Uint8Array(binStr.length);
+      for (var i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      var blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+      var url = URL.createObjectURL(blob);
+      var audio = new Audio(url);
+      activeAudioEl = audio;
+      activeAudioUrl = url;
+      audio.onended = function() {
+        releaseAudioEl();
+        if (typeof onEndedCb === 'function') { try { onEndedCb(); } catch (e) {} }
+      };
+      audio.onerror = function() {
+        releaseAudioEl();
+        if (typeof onEndedCb === 'function') { try { onEndedCb(); } catch (e) {} }
+      };
+      var playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(function() {
+          releaseAudioEl();
+          if (typeof onEndedCb === 'function') { try { onEndedCb(); } catch (e) {} }
+        });
+      }
+      return 'OK';
+    } catch (e) {
+      releaseAudioEl();
+      return 'ERR:' + (e && e.message ? e.message : String(e));
+    }
+  };
+
+  window.vmSpeakText = function(text, preferredLang, voiceGender, onEndedCb) {
     try {
       if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
         return 'ERR:النطق الصوتي غير مدعوم في هذا المتصفح';
       }
-      window.speechSynthesis.cancel();
-      var clean = String(text || '').trim();
+      window.vmStopSpeaking();
+      var clean = String(text || '').replace(/[*_`~#>\[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
       if (!clean) return 'OK';
       var utter = new SpeechSynthesisUtterance(clean);
       var hasArabic = /[\u0600-\u06FF]/.test(clean);
       var lang = preferredLang || (hasArabic ? 'ar-EG' : 'en-US');
+      var wantsMale = voiceGender === 'male';
       utter.lang = lang;
       var voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
       if (voices && voices.length) {
         var prefix = hasArabic ? 'ar' : 'en';
-        var matched = voices.find(function(v) { return (v.lang || '').toLowerCase().indexOf(prefix) === 0; });
-        if (matched) utter.voice = matched;
+        var bestVoice = null;
+        var bestScore = -1;
+        for (var i = 0; i < voices.length; i++) {
+          var s = scoreVoiceCandidate(voices[i], prefix, wantsMale ? 'male' : 'female');
+          if (s > bestScore) {
+            bestScore = s;
+            bestVoice = voices[i];
+          }
+        }
+        if (bestVoice) utter.voice = bestVoice;
       }
-      utter.rate = 1.0;
+      utter.pitch = wantsMale ? 0.82 : 1.10;
+      utter.rate = wantsMale ? 0.98 : 1.02;
+      utter.onend = function() {
+        if (typeof onEndedCb === 'function') { try { onEndedCb(); } catch (e) {} }
+      };
+      utter.onerror = function() {
+        if (typeof onEndedCb === 'function') { try { onEndedCb(); } catch (e) {} }
+      };
       window.speechSynthesis.speak(utter);
       return 'OK';
     } catch (e) {
@@ -134,6 +220,7 @@
   };
 
   window.vmStopSpeaking = function() {
+    releaseAudioEl();
     try {
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     } catch (e) {}

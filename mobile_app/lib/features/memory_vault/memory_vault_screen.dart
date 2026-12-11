@@ -7,11 +7,13 @@ import '../../core/theme/app_theme.dart';
 class MemoryVaultScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
+  final Listenable? refreshTrigger;
 
   const MemoryVaultScreen({
     super.key,
     required this.apiClient,
     required this.user,
+    this.refreshTrigger,
   });
 
   @override
@@ -26,6 +28,26 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshTrigger?.addListener(_onExternalRefresh);
+    _loadData();
+  }
+
+  @override
+  void didUpdateWidget(covariant MemoryVaultScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalRefresh);
+      widget.refreshTrigger?.addListener(_onExternalRefresh);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshTrigger?.removeListener(_onExternalRefresh);
+    super.dispose();
+  }
+
+  void _onExternalRefresh() {
     _loadData();
   }
 
@@ -130,7 +152,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_loading && _persona == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final traits = _persona?.traits ?? const {};
@@ -142,7 +164,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
         children: [
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -154,7 +176,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         child: Text(
                           'Adaptive Personality',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 17,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -165,53 +187,6 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                       ),
                     ],
                   ),
-                  Text(
-                    'التفاعلات المحللة: ${_persona?.interactionCount ?? 0}',
-                    style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
-                  ),
-                  const SizedBox(height: 12),
-                  _TraitBar(
-                    label: 'المزاح والود (Humor)',
-                    value: (traits['humor_level'] as int?) ?? 2,
-                  ),
-                  const SizedBox(height: 8),
-                  _TraitBar(
-                    label: 'الرسمية (Formality)',
-                    value: (traits['formality_level'] as int?) ?? 2,
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      Chip(
-                        label: Text(
-                          'النمط: ${_persona?.baselineRole ?? widget.user.baselineRole}',
-                        ),
-                      ),
-                      Chip(
-                        label: Text(
-                          'الطول: ${traits['response_length'] ?? 'balanced'}',
-                        ),
-                      ),
-                      Chip(
-                        label: Text(
-                          'التشجيع: ${traits['encouragement_style'] ?? 'gentle_practical'}',
-                        ),
-                      ),
-                      Chip(
-                        label: Text(
-                          'اللهجة: ${traits['preferred_language'] ?? widget.user.locale}',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'تبديل النمط الأساسي سريعًا:',
-                    style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
-                  ),
-                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -223,7 +198,8 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         ('roasting_mum', 'العصبي / Roasting 🔥'),
                       ])
                         ChoiceChip(
-                          label: Text(entry.$2),
+                          visualDensity: VisualDensity.compact,
+                          label: Text(entry.$2, style: const TextStyle(fontSize: 12)),
                           selected:
                               (_persona?.baselineRole ??
                                   widget.user.baselineRole) ==
@@ -238,11 +214,52 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         ),
                     ],
                   ),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    shape: const Border(),
+                    title: Text(
+                      'تفاصيل التكيف (${_persona?.interactionCount ?? 0} تفاعل)',
+                      style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    ),
+                    children: [
+                      _TraitBar(
+                        label: 'المزاح والود (Humor)',
+                        value: (traits['humor_level'] as int?) ?? 2,
+                      ),
+                      const SizedBox(height: 8),
+                      _TraitBar(
+                        label: 'الرسمية (Formality)',
+                        value: (traits['formality_level'] as int?) ?? 2,
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          Chip(
+                            label: Text(
+                              'الطول: ${traits['response_length'] ?? 'balanced'}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
+                              'التشجيع: ${traits['encouragement_style'] ?? 'gentle_practical'}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
+                              'اللهجة: ${traits['preferred_language'] ?? widget.user.locale}',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Row(
             children: [
               const Expanded(
