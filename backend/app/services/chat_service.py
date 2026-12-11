@@ -10,14 +10,23 @@ from ..gemini_service import (
 )
 from ..models import ChatRequest, ChatResponse
 from ..safety import assess_message_safety
+from .email_service import EmailService
 
 
 class ChatService:
     """Coordinates safety checks, RAG memory, Gemini tools, and persona updates."""
 
-    def __init__(self, db: Database, ai_client: AIClientProtocol) -> None:
+    def __init__(
+        self,
+        db: Database,
+        ai_client: AIClientProtocol,
+        email_service: EmailService | None = None,
+        app_url: str = "https://virtual-mum.vercel.app",
+    ) -> None:
         self.db = db
         self.ai_client = ai_client
+        self.email_service = email_service
+        self.app_url = app_url
 
     def handle_chat(
         self, req: ChatRequest, *, defer_evolution: bool = False
@@ -86,6 +95,7 @@ class ChatService:
 
         created_reminders: list[dict[str, Any]] = []
         saved_memories: list[dict[str, Any]] = []
+        email_notifications: list[dict[str, Any]] = []
 
         def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if name == "create_reminder":
@@ -95,6 +105,16 @@ class ChatService:
                     due_at=str(args.get("due_at_iso", "")),
                     notes=args.get("notes"),
                 )
+                if self.email_service is not None and user.get("email_notifications"):
+                    email_res = self.email_service.send_reminder_email(
+                        user=user,
+                        reminder=rem,
+                        app_url=self.app_url,
+                        is_manual_nudge=False,
+                    )
+                    if email_res.get("sent"):
+                        rem = self.db.mark_reminder_email_sent(rem["id"]) or rem
+                    email_notifications.append({"reminder_id": rem["id"], **email_res})
                 created_reminders.append(rem)
                 return {"status": "created", "reminder": rem}
 
@@ -174,6 +194,7 @@ class ChatService:
             saved_memories=saved_memories,
             persona_traits=updated_traits,
             retrieved_memory_count=len(retrieved_memories),
+            email_notifications=email_notifications,
         )
 
     def run_post_turn_evolution(

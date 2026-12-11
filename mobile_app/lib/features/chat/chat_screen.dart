@@ -220,6 +220,16 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       if (mounted) {
+        final emailSentCount = res.emailNotifications
+            .where((e) => e['sent'] == true)
+            .length;
+        if (emailSentCount > 0) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('تم حفظ التذكير وإرسال إشعار على Gmail ✅'),
+            ),
+          );
+        }
         setState(() {
           _activeCrisisCard = res.crisisSupport;
           _messages.add(

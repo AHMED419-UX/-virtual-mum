@@ -21,6 +21,7 @@ class ChatTurnResult {
   final List<MemoryModel> savedMemories;
   final Map<String, dynamic> personaTraits;
   final int retrievedMemoryCount;
+  final List<Map<String, dynamic>> emailNotifications;
 
   const ChatTurnResult({
     required this.reply,
@@ -30,6 +31,7 @@ class ChatTurnResult {
     required this.savedMemories,
     required this.personaTraits,
     required this.retrievedMemoryCount,
+    this.emailNotifications = const [],
   });
 
   factory ChatTurnResult.fromJson(Map<String, dynamic> json) {
@@ -51,6 +53,9 @@ class ChatTurnResult {
         (json['persona_traits'] as Map<dynamic, dynamic>?) ?? const {},
       ),
       retrievedMemoryCount: (json['retrieved_memory_count'] as int?) ?? 0,
+      emailNotifications: ((json['email_notifications'] as List<dynamic>?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList(),
     );
   }
 }
@@ -88,12 +93,49 @@ class VirtualMumApiClient {
     return _decode(res);
   }
 
+  Future<Map<String, dynamic>> getAuthConfig() async {
+    final res = await _client.get(_uri('/auth/config'));
+    return _decode(res);
+  }
+
+  Uri buildGoogleLoginUri({
+    String? linkUserId,
+    String locale = 'ar_eg',
+    String baselineRole = 'warm_companion',
+    String? redirectOrigin,
+  }) {
+    final params = <String, String>{
+      'locale': locale,
+      'baseline_role': baselineRole,
+    };
+    if (linkUserId != null && linkUserId.isNotEmpty) {
+      params['link_user_id'] = linkUserId;
+    }
+    if (redirectOrigin != null && redirectOrigin.isNotEmpty) {
+      params['redirect_origin'] = redirectOrigin;
+    }
+    return _uri('/auth/google/login', params);
+  }
+
+  Future<UserProfile> exchangeGoogleToken(String token) async {
+    final res = await _client.post(
+      _uri('/auth/google/exchange'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'token': token}),
+    );
+    final data = _decode(res);
+    return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
+  }
+
   Future<UserProfile> createUser({
     required String displayName,
     required String locale,
     required String baselineRole,
     required bool radarOptIn,
     required bool locationConsent,
+    String? email,
+    String? notificationEmail,
+    bool emailNotifications = false,
   }) async {
     final res = await _client.post(
       _uri('/users'),
@@ -104,10 +146,36 @@ class VirtualMumApiClient {
         'baseline_role': baselineRole,
         'radar_opt_in': radarOptIn,
         'location_consent': locationConsent,
+        if (email != null && email.isNotEmpty) 'email': email,
+        if (notificationEmail != null && notificationEmail.isNotEmpty)
+          'notification_email': notificationEmail,
+        'email_notifications': emailNotifications,
       }),
     );
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
+  }
+
+  Future<UserProfile> updateEmailSettings(
+    String userId, {
+    String? notificationEmail,
+    bool? emailNotifications,
+  }) async {
+    final res = await _client.patch(
+      _uri('/users/$userId/email-settings'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'notification_email': ?notificationEmail,
+        'email_notifications': ?emailNotifications,
+      }),
+    );
+    final data = _decode(res);
+    return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
+  }
+
+  Future<Map<String, dynamic>> sendTestEmail(String userId) async {
+    final res = await _client.post(_uri('/users/$userId/email-test'));
+    return _decode(res);
   }
 
   Future<UserProfile> getUser(String userId) async {
@@ -177,7 +245,7 @@ class VirtualMumApiClient {
         .toList();
   }
 
-  Future<ReminderModel> createReminder({
+  Future<Map<String, dynamic>> createReminderWithStatus({
     required String userId,
     required String title,
     required String dueAtIso,
@@ -193,8 +261,27 @@ class VirtualMumApiClient {
         'notes': ?notes,
       }),
     );
-    final data = _decode(res);
+    return _decode(res);
+  }
+
+  Future<ReminderModel> createReminder({
+    required String userId,
+    required String title,
+    required String dueAtIso,
+    String? notes,
+  }) async {
+    final data = await createReminderWithStatus(
+      userId: userId,
+      title: title,
+      dueAtIso: dueAtIso,
+      notes: notes,
+    );
     return ReminderModel.fromJson(Map<String, dynamic>.from(data['reminder'] as Map));
+  }
+
+  Future<Map<String, dynamic>> sendReminderEmail(String reminderId) async {
+    final res = await _client.post(_uri('/reminders/$reminderId/send-email'));
+    return _decode(res);
   }
 
   Future<Map<String, dynamic>> reminderAction({

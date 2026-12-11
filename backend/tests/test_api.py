@@ -385,3 +385,219 @@ def test_postgres_url_parser_and_sql_placeholder_compat(tmp_path: Path) -> None:
 
     s = Settings(postgres_url="postgresql://u:p@host/db")
     assert s.effective_database_url == "postgresql://u:p@host/db"
+
+
+class FakeEmailTransport:
+    """In-memory SMTP double recording sent reminder and test emails."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    def send(
+        self,
+        *,
+        sender_email: str,
+        app_password: str,
+        recipient_email: str,
+        subject: str,
+        text_body: str,
+        html_body: str,
+    ) -> None:
+        self.sent.append(
+            {
+                "sender": sender_email,
+                "app_password": app_password,
+                "to": recipient_email,
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+            }
+        )
+
+
+class FakeGoogleOAuthClient:
+    """Deterministic Google OAuth token/profile exchanger."""
+
+    def fetch_user_profile(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        client_id: str,
+        client_secret: str,
+    ) -> dict[str, Any]:
+        assert code == "auth-code-123"
+        return {
+            "sub": "google-sub-999",
+            "email": "Ahmed.User@Gmail.com",
+            "email_verified": True,
+            "name": "Ahmed Google",
+            "picture": "https://example.com/avatar.png",
+        }
+
+
+def test_google_oauth_sync_and_gmail_notifications(tmp_path: Path) -> None:
+    from urllib.parse import parse_qs, urlparse
+    from app.services.email_service import EmailService
+
+    db = Database(str(tmp_path / "oauth_gmail.db"))
+    cfg = Settings(
+        gemini_api_key="test-key",
+        sqlite_db_path=str(tmp_path / "oauth_gmail.db"),
+        google_client_id="gid-123",
+        google_client_secret="gsec-456",
+        gmail_sender_email="virtualmum.bot@gmail.com",
+        gmail_app_password="abcd efgh ijkl mnop",
+        public_app_url="https://virtual-mum.vercel.app",
+    )
+    assert cfg.effective_gmail_app_password == "abcdefghijklmnop"
+    assert cfg.google_oauth_configured is True
+    assert cfg.gmail_smtp_configured is True
+
+    email_transport = FakeEmailTransport()
+    app = create_app(
+        db=db,
+        ai_client=FakeGeminiClient(),
+        settings=cfg,
+        email_service=EmailService(cfg, transport=email_transport),
+        google_oauth_client=FakeGoogleOAuthClient(),
+    )
+    client = TestClient(app)
+
+    auth_cfg = client.get("/auth/config").json()
+    assert auth_cfg == {"google_oauth_configured": True, "gmail_smtp_configured": True}
+
+    # 1. Start Google OAuth login redirect
+    login_resp = client.get(
+        "/auth/google/login?locale=ar_eg&baseline_role=roasting_mum",
+        follow_redirects=False,
+    )
+    assert login_resp.status_code == 302
+    google_auth_loc = urlparse(login_resp.headers["location"])
+    assert google_auth_loc.netloc == "accounts.google.com"
+    state = parse_qs(google_auth_loc.query)["state"][0]
+
+    # 2. Simulate Google OAuth callback
+    cb_resp = client.get(
+        f"/auth/google/callback?code=auth-code-123&state={state}",
+        follow_redirects=False,
+    )
+    assert cb_resp.status_code == 302
+    cb_loc = urlparse(cb_resp.headers["location"])
+    token = parse_qs(cb_loc.query)["google_token"][0]
+
+    # 3. Exchange short-lived token for persisted Google user profile
+    exch = client.post("/auth/google/exchange", json={"token": token})
+    assert exch.status_code == 200
+    g_user = exch.json()["user"]
+    assert g_user["google_linked"] is True
+    assert g_user["email"] == "ahmed.user@gmail.com"
+    assert g_user["notification_email"] == "ahmed.user@gmail.com"
+    assert g_user["email_notifications"] is True
+    assert g_user["baseline_role"] == "roasting_mum"
+
+    # 4. Creating reminder via Chat automatically triggers Gmail notification
+    chat_res = client.post(
+        "/chat",
+        json={"user_id": g_user["id"], "message": "فكرني أذاكر بكره"},
+    )
+    assert chat_res.status_code == 200
+    chat_body = chat_res.json()
+    assert len(chat_body["email_notifications"]) == 1
+    assert chat_body["email_notifications"][0]["sent"] is True
+    assert chat_body["created_reminders"][0]["email_sent_at"] is not None
+    assert len(email_transport.sent) == 1
+    assert email_transport.sent[0]["to"] == "ahmed.user@gmail.com"
+    assert "اصحى" in email_transport.sent[0]["subject"]
+
+    # 5. Re-logging in via Google from a second device returns the exact same account + memories
+    login_2 = client.get("/auth/google/login", follow_redirects=False)
+    state_2 = parse_qs(urlparse(login_2.headers["location"]).query)["state"][0]
+    cb_2 = client.get(
+        f"/auth/google/callback?code=auth-code-123&state={state_2}",
+        follow_redirects=False,
+    )
+    token_2 = parse_qs(urlparse(cb_2.headers["location"]).query)["google_token"][0]
+    exch_2 = client.post("/auth/google/exchange", json={"token": token_2})
+    assert exch_2.status_code == 200
+    assert exch_2.json()["user"]["id"] == g_user["id"]
+    assert len(client.get(f"/users/{g_user['id']}/reminders").json()["reminders"]) == 1
+
+    # 6. Manual send-email button & email-test & settings update
+    rem_id = chat_body["created_reminders"][0]["id"]
+    manual_res = client.post(f"/reminders/{rem_id}/send-email")
+    assert manual_res.status_code == 200
+    assert manual_res.json()["email_notification"]["sent"] is True
+    assert len(email_transport.sent) == 2
+
+    test_email_res = client.post(f"/users/{g_user['id']}/email-test")
+    assert test_email_res.status_code == 200
+    assert test_email_res.json()["sent"] is True
+    assert len(email_transport.sent) == 3
+
+    upd = client.patch(
+        f"/users/{g_user['id']}/email-settings",
+        json={"notification_email": "custom.inbox@gmail.com", "email_notifications": False},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["user"]["notification_email"] == "custom.inbox@gmail.com"
+    assert upd.json()["user"]["email_notifications"] is False
+
+    rem_no_auto = client.post(
+        "/reminders",
+        json={"user_id": g_user["id"], "title": "تجربة بدون تلقائي", "due_at": "2026-12-12T10:00:00Z"},
+    )
+    assert rem_no_auto.status_code == 200
+    assert rem_no_auto.json()["email_notification"] is None
+    assert len(email_transport.sent) == 3
+
+
+def test_legacy_sqlite_migration_adds_google_and_email_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            locale TEXT NOT NULL DEFAULT 'ar_eg',
+            baseline_role TEXT NOT NULL DEFAULT 'warm_companion',
+            radar_opt_in INTEGER NOT NULL DEFAULT 0,
+            incognito_default INTEGER NOT NULL DEFAULT 0,
+            location_consent INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE reminders (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            notes TEXT,
+            due_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            snooze_count INTEGER NOT NULL DEFAULT 0,
+            pass_count INTEGER NOT NULL DEFAULT 0,
+            followup_sent INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO users (id, display_name, created_at) VALUES ('u-old', 'OldUser', '2026-01-01T00:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = Database(str(db_file))
+    old_user = migrated.get_user("u-old")
+    assert old_user is not None
+    assert old_user["google_linked"] is False
+    assert old_user["email_notifications"] is False
+    assert old_user["email"] is None
+

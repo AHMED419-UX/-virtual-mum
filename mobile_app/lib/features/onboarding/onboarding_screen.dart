@@ -4,15 +4,18 @@ import 'package:flutter/material.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/google_oauth_helper.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final void Function(UserProfile user, String baseUrl) onCompleted;
+  final String? initialAuthError;
 
   const OnboardingScreen({
     super.key,
     required this.apiClient,
     required this.onCompleted,
+    this.initialAuthError,
   });
 
   @override
@@ -21,17 +24,20 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final _nameController = TextEditingController();
+  final _emailController = TextEditingController();
   late final TextEditingController _urlController;
   String _locale = 'ar_eg';
   String _baselineRole = 'warm_companion';
   bool _locationConsent = false;
   bool _radarOptIn = false;
   bool _submitting = false;
+  bool _googleLoading = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _error = widget.initialAuthError;
     const envUrl = String.fromEnvironment('API_BASE_URL');
     final isHostedWeb = kIsWeb &&
         Uri.base.host != 'localhost' &&
@@ -53,14 +59,38 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   void dispose() {
     _nameController.dispose();
+    _emailController.dispose();
     _urlController.dispose();
     super.dispose();
+  }
+
+  Future<void> _signInWithGoogle() async {
+    setState(() {
+      _googleLoading = true;
+      _error = null;
+    });
+    try {
+      widget.apiClient.baseUrl = _urlController.text.trim();
+      await launchGoogleSignIn(
+        context: context,
+        apiClient: widget.apiClient,
+        locale: _locale,
+        baselineRole: _baselineRole,
+      );
+    } finally {
+      if (mounted) setState(() => _googleLoading = false);
+    }
   }
 
   Future<void> _submit() async {
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       setState(() => _error = 'من فضلك اكتب اسمك أو اللقب المفضل لك');
+      return;
+    }
+    final notifEmail = _emailController.text.trim();
+    if (notifEmail.isNotEmpty && (!notifEmail.contains('@') || !notifEmail.contains('.'))) {
+      setState(() => _error = 'يرجى إدخال بريد Gmail صحيح أو ترك الخانة فارغة');
       return;
     }
 
@@ -78,6 +108,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         baselineRole: _baselineRole,
         radarOptIn: _radarOptIn,
         locationConsent: _locationConsent,
+        notificationEmail: notifEmail.isEmpty ? null : notifEmail,
+        emailNotifications: notifEmail.isNotEmpty,
       );
       widget.onCompleted(user, baseUrl);
     } catch (e) {
@@ -150,12 +182,49 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           fontSize: 15,
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _googleLoading ? null : _signInWithGoogle,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black87,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                          ),
+                          icon: _googleLoading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.g_mobiledata_rounded, size: 28),
+                          label: const Text(
+                            'تسجيل الدخول بحساب Google',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'يربط بياناتك وذكرياتك بين الموبايل والكمبيوتر مع إشعارات Gmail',
+                        style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
+                      ),
+                      const Divider(height: 26),
                       TextField(
                         controller: _nameController,
                         decoration: const InputDecoration(
                           labelText: 'الاسم أو اللقب المفضل (Display Name)',
                           hintText: 'مثال: أحمد / سارة',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'بريد Gmail لاستلام التذكيرات (اختياري)',
+                          hintText: 'name@gmail.com',
                         ),
                       ),
                       const SizedBox(height: 14),

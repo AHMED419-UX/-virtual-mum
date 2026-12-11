@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/health", "destination": "/api/index" },
+    { "source": "/auth/(.*)", "destination": "/api/index" },
     { "source": "/users", "destination": "/api/index" },
     { "source": "/users/(.*)", "destination": "/api/index" },
     { "source": "/chat", "destination": "/api/index" },

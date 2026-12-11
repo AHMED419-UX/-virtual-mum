@@ -6,14 +6,25 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+from urllib.parse import quote_plus, urlencode
 
 # Allow running cleanly with local .deps folder on systems where venv shims are restricted
 _DEPS_DIR = Path(__file__).resolve().parent.parent / ".deps"
 if _DEPS_DIR.exists() and str(_DEPS_DIR) not in sys.path:
     sys.path.insert(0, str(_DEPS_DIR))
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
@@ -26,10 +37,12 @@ from .gemini_service import (
 from .models import (
     ChatRequest,
     ChatResponse,
+    EmailNotificationSettingsRequest,
     EmergencyContactCreateRequest,
     FriendLocationShareUpdate,
     FriendRequestCreate,
     FriendRequestRespond,
+    GoogleTokenExchangeRequest,
     MemoryCreateRequest,
     MemoryUpdateRequest,
     PersonaBaselineUpdateRequest,
@@ -42,8 +55,37 @@ from .models import (
     UserUpdateConsentRequest,
 )
 from .services.chat_service import ChatService
+from .services.email_service import EmailService, is_valid_email
+from .services.google_auth_service import (
+    GoogleOAuthClientProtocol,
+    HttpxGoogleOAuthClient,
+    sanitize_app_origin,
+    sign_payload,
+    verify_payload,
+)
 from .services.radar_service import RadarService
 from .services.sos_service import SosService
+
+
+def _request_origin(request: Request) -> str:
+    """Resolve external origin cleanly behind Vercel HTTPS reverse proxies."""
+    proto = (
+        (request.headers.get("x-forwarded-proto") or request.url.scheme or "http")
+        .split(",")[0]
+        .strip()
+    )
+    host = (
+        (
+            request.headers.get("x-forwarded-host")
+            or request.headers.get("host")
+            or request.url.netloc
+        )
+        .split(",")[0]
+        .strip()
+    )
+    if host and not host.startswith(("localhost", "127.0.0.1")) and proto == "http":
+        proto = "https"
+    return f"{proto}://{host}".rstrip("/")
 
 
 def create_app(
@@ -51,11 +93,17 @@ def create_app(
     db: Database | None = None,
     ai_client: AIClientProtocol | None = None,
     settings: Settings | None = None,
+    email_service: EmailService | None = None,
+    google_oauth_client: GoogleOAuthClientProtocol | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI instance."""
     cfg = settings or get_settings()
     database = db or Database(
         cfg.effective_sqlite_path, database_url=cfg.effective_database_url
+    )
+    email_svc = email_service or EmailService(cfg)
+    oauth_client: GoogleOAuthClientProtocol = (
+        google_oauth_client or HttpxGoogleOAuthClient()
     )
     radar_service = RadarService(database)
     sos_service = SosService(database, cfg)
@@ -93,11 +141,148 @@ def create_app(
             ),
             "gemini_chat_model": cfg.gemini_chat_model,
             "gemini_embedding_model": cfg.gemini_embedding_model,
+            "google_oauth_configured": cfg.google_oauth_configured,
+            "gmail_smtp_configured": cfg.gmail_smtp_configured,
         }
+
+    # --- Google OAuth & Account Sync ---
+    @app.get("/auth/config")
+    def auth_config() -> dict[str, Any]:
+        return {
+            "google_oauth_configured": cfg.google_oauth_configured,
+            "gmail_smtp_configured": cfg.gmail_smtp_configured,
+        }
+
+    @app.get("/auth/google/login")
+    def google_login(
+        request: Request,
+        link_user_id: str | None = Query(default=None),
+        locale: str = Query(default="ar_eg"),
+        baseline_role: str = Query(default="warm_companion"),
+        redirect_origin: str | None = Query(default=None),
+    ) -> RedirectResponse:
+        origin = _request_origin(request)
+        app_origin = sanitize_app_origin(redirect_origin, origin, cfg)
+        if not cfg.google_oauth_configured:
+            if "application/json" in (request.headers.get("accept") or ""):
+                raise HTTPException(
+                    status_code=503,
+                    detail="GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured yet.",
+                )
+            return RedirectResponse(
+                url=f"{app_origin}/?auth_error=google_oauth_not_configured",
+                status_code=302,
+            )
+
+        redirect_uri = cfg.effective_google_redirect_uri or f"{origin}/auth/google/callback"
+        valid_role = (
+            baseline_role
+            if baseline_role
+            in {"warm_companion", "encouraging_friend", "calm_organizer", "roasting_mum"}
+            else "warm_companion"
+        )
+        state = sign_payload(
+            {
+                "link_user_id": link_user_id,
+                "locale": locale[:20],
+                "baseline_role": valid_role,
+                "app_origin": app_origin,
+                "redirect_uri": redirect_uri,
+            },
+            cfg.effective_oauth_secret,
+            ttl_seconds=900,
+        )
+        query = urlencode(
+            {
+                "client_id": cfg.effective_google_client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "access_type": "offline",
+                "prompt": "select_account",
+                "state": state,
+            }
+        )
+        return RedirectResponse(
+            url=f"https://accounts.google.com/o/oauth2/v2/auth?{query}",
+            status_code=302,
+        )
+
+    @app.get("/auth/google/callback")
+    def google_callback(
+        request: Request,
+        code: str | None = Query(default=None),
+        state: str | None = Query(default=None),
+        error: str | None = Query(default=None),
+    ) -> RedirectResponse:
+        origin = _request_origin(request)
+        state_data = (
+            verify_payload(state, cfg.effective_oauth_secret) if state else None
+        )
+        app_origin = sanitize_app_origin(
+            (state_data or {}).get("app_origin"), origin, cfg
+        )
+        if error:
+            return RedirectResponse(
+                url=f"{app_origin}/?auth_error={quote_plus(error)}", status_code=302
+            )
+        if not code or not state_data:
+            return RedirectResponse(
+                url=f"{app_origin}/?auth_error=invalid_oauth_state", status_code=302
+            )
+        try:
+            profile = oauth_client.fetch_user_profile(
+                code=code,
+                redirect_uri=str(state_data["redirect_uri"]),
+                client_id=cfg.effective_google_client_id,
+                client_secret=cfg.effective_google_client_secret,
+            )
+            google_sub = str(profile.get("sub") or "").strip()
+            email = str(profile.get("email") or "").strip().lower()
+            email_verified = profile.get("email_verified", True)
+            if not google_sub or not email or email_verified is False:
+                raise ValueError("Verified Google email/sub not present.")
+            user = database.upsert_google_user(
+                google_sub=google_sub,
+                email=email,
+                display_name=str(profile.get("name") or email.split("@")[0]),
+                avatar_url=profile.get("picture"),
+                locale=str(state_data.get("locale") or "ar_eg"),
+                baseline_role=str(state_data.get("baseline_role") or "warm_companion"),
+                link_user_id=state_data.get("link_user_id"),
+            )
+            token = sign_payload(
+                {"user_id": user["id"]}, cfg.effective_oauth_secret, ttl_seconds=300
+            )
+            return RedirectResponse(
+                url=f"{app_origin}/?google_token={quote_plus(token)}", status_code=302
+            )
+        except Exception:
+            return RedirectResponse(
+                url=f"{app_origin}/?auth_error=google_exchange_failed", status_code=302
+            )
+
+    @app.post("/auth/google/exchange")
+    def exchange_google_token(req: GoogleTokenExchangeRequest) -> dict[str, Any]:
+        payload = verify_payload(req.token, cfg.effective_oauth_secret)
+        if not payload or not payload.get("user_id"):
+            raise HTTPException(
+                status_code=401, detail="Invalid or expired Google sign-in token."
+            )
+        user = database.get_user(str(payload["user_id"]))
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"user": user, "persona": database.get_persona(user["id"])}
 
     # --- Users & Onboarding ---
     @app.post("/users")
     def create_user(req: UserCreateRequest) -> dict[str, Any]:
+        if req.email and not is_valid_email(req.email):
+            raise HTTPException(status_code=422, detail="Invalid email format.")
+        if req.notification_email and not is_valid_email(req.notification_email):
+            raise HTTPException(
+                status_code=422, detail="Invalid notification_email format."
+            )
         user = database.create_user(
             display_name=req.display_name,
             locale=req.locale,
@@ -105,6 +290,9 @@ def create_app(
             radar_opt_in=req.radar_opt_in,
             incognito_default=req.incognito_default,
             location_consent=req.location_consent,
+            email=req.email,
+            notification_email=req.notification_email,
+            email_notifications=req.email_notifications,
         )
         persona = database.get_persona(user["id"])
         return {"user": user, "persona": persona}
@@ -131,6 +319,37 @@ def create_app(
         if not updated:
             raise HTTPException(status_code=404, detail="User not found")
         return {"user": updated}
+
+    @app.patch("/users/{user_id}/email-settings")
+    def update_email_settings(
+        user_id: str, req: EmailNotificationSettingsRequest
+    ) -> dict[str, Any]:
+        if req.notification_email is not None and req.notification_email.strip():
+            if not is_valid_email(req.notification_email):
+                raise HTTPException(status_code=422, detail="صيغة البريد الإلكتروني غير صحيحة.")
+        updated = database.update_email_settings(
+            user_id,
+            notification_email=req.notification_email,
+            email_notifications=req.email_notifications,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {
+            "user": updated,
+            "gmail_smtp_configured": cfg.gmail_smtp_configured,
+        }
+
+    @app.post("/users/{user_id}/email-test")
+    def send_test_email(user_id: str, request: Request) -> dict[str, Any]:
+        user = database.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        res = email_svc.send_test_email(user=user, app_url=_request_origin(request))
+        if res["reason"] == "missing_or_invalid_recipient":
+            raise HTTPException(
+                status_code=400, detail="يرجى إدخال بريد Gmail صحيح أولاً."
+            )
+        return res
 
     # --- Adaptive Personality ---
     @app.get("/users/{user_id}/persona")
@@ -160,7 +379,12 @@ def create_app(
     @app.post("/chat", response_model=ChatResponse)
     def chat(req: ChatRequest, background_tasks: BackgroundTasks) -> ChatResponse:
         try:
-            service = ChatService(database, _get_ai_client())
+            service = ChatService(
+                database,
+                _get_ai_client(),
+                email_service=email_svc,
+                app_url=cfg.public_app_url or "https://virtual-mum.vercel.app",
+            )
             is_serverless = bool(os.getenv("VERCEL"))
             response = service.handle_chat(req, defer_evolution=not is_serverless)
             if (
@@ -303,8 +527,9 @@ def create_app(
         return {"reminders": database.list_reminders(user_id, status=status)}
 
     @app.post("/reminders")
-    def create_reminder(req: ReminderCreateRequest) -> dict[str, Any]:
-        if not database.get_user(req.user_id):
+    def create_reminder(req: ReminderCreateRequest, request: Request) -> dict[str, Any]:
+        user = database.get_user(req.user_id)
+        if not user:
             raise HTTPException(status_code=404, detail="User not found")
         rem = database.create_reminder(
             user_id=req.user_id,
@@ -312,7 +537,40 @@ def create_app(
             due_at=req.due_at,
             notes=req.notes,
         )
-        return {"reminder": rem}
+        email_res: dict[str, Any] | None = None
+        if user.get("email_notifications"):
+            email_res = email_svc.send_reminder_email(
+                user=user,
+                reminder=rem,
+                app_url=_request_origin(request),
+                is_manual_nudge=False,
+            )
+            if email_res.get("sent"):
+                rem = database.mark_reminder_email_sent(rem["id"]) or rem
+        return {"reminder": rem, "email_notification": email_res}
+
+    @app.post("/reminders/{reminder_id}/send-email")
+    def send_reminder_email_now(reminder_id: str, request: Request) -> dict[str, Any]:
+        rem = database.get_reminder(reminder_id)
+        if not rem:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        user = database.get_user(rem["user_id"])
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        res = email_svc.send_reminder_email(
+            user=user,
+            reminder=rem,
+            app_url=_request_origin(request),
+            is_manual_nudge=True,
+        )
+        if res["reason"] == "missing_or_invalid_recipient":
+            raise HTTPException(
+                status_code=400,
+                detail="أضف بريد Gmail الخاص بك في إعدادات الإشعارات أولاً.",
+            )
+        if res.get("sent"):
+            rem = database.mark_reminder_email_sent(rem["id"]) or rem
+        return {"reminder": rem, "email_notification": res}
 
     @app.post("/reminders/{reminder_id}/action")
     def reminder_action(reminder_id: str, req: ReminderActionRequest) -> dict[str, Any]:

@@ -6,6 +6,11 @@ class UserProfile {
   final bool radarOptIn;
   final bool incognitoDefault;
   final bool locationConsent;
+  final String? email;
+  final bool googleLinked;
+  final String? avatarUrl;
+  final String? notificationEmail;
+  final bool emailNotifications;
 
   const UserProfile({
     required this.id,
@@ -15,6 +20,11 @@ class UserProfile {
     required this.radarOptIn,
     required this.incognitoDefault,
     required this.locationConsent,
+    this.email,
+    this.googleLinked = false,
+    this.avatarUrl,
+    this.notificationEmail,
+    this.emailNotifications = false,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -26,6 +36,11 @@ class UserProfile {
       radarOptIn: (json['radar_opt_in'] as bool?) ?? false,
       incognitoDefault: (json['incognito_default'] as bool?) ?? false,
       locationConsent: (json['location_consent'] as bool?) ?? false,
+      email: json['email'] as String?,
+      googleLinked: (json['google_linked'] as bool?) ?? false,
+      avatarUrl: json['avatar_url'] as String?,
+      notificationEmail: json['notification_email'] as String?,
+      emailNotifications: (json['email_notifications'] as bool?) ?? false,
     );
   }
 }
@@ -119,6 +134,7 @@ class ReminderModel {
   final String status;
   final int snoozeCount;
   final int passCount;
+  final String? emailSentAt;
 
   const ReminderModel({
     required this.id,
@@ -128,6 +144,7 @@ class ReminderModel {
     required this.status,
     required this.snoozeCount,
     required this.passCount,
+    this.emailSentAt,
   });
 
   factory ReminderModel.fromJson(Map<String, dynamic> json) {
@@ -139,6 +156,7 @@ class ReminderModel {
       status: (json['status'] as String?) ?? 'pending',
       snoozeCount: (json['snooze_count'] as int?) ?? 0,
       passCount: (json['pass_count'] as int?) ?? 0,
+      emailSentAt: json['email_sent_at'] as String?,
     );
   }
 }

@@ -106,6 +106,11 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         radar_opt_in INTEGER NOT NULL DEFAULT 0,
         incognito_default INTEGER NOT NULL DEFAULT 0,
         location_consent INTEGER NOT NULL DEFAULT 0,
+        email TEXT,
+        google_sub TEXT,
+        avatar_url TEXT,
+        notification_email TEXT,
+        email_notifications INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
     )
     """,
@@ -141,6 +146,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         snooze_count INTEGER NOT NULL DEFAULT 0,
         pass_count INTEGER NOT NULL DEFAULT 0,
         followup_sent INTEGER NOT NULL DEFAULT 0,
+        email_sent_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -255,6 +261,41 @@ class Database:
         with self._conn() as conn:
             for ddl in _SCHEMA_STATEMENTS:
                 conn.execute(ddl)
+            self._ensure_column_migrations(conn)
+
+    def _ensure_column_migrations(self, conn: _CompatConn) -> None:
+        """Idempotently add newer columns onto pre-existing SQLite or Postgres tables."""
+        migrations: tuple[tuple[str, str, str], ...] = (
+            ("users", "email", "TEXT"),
+            ("users", "google_sub", "TEXT"),
+            ("users", "avatar_url", "TEXT"),
+            ("users", "notification_email", "TEXT"),
+            ("users", "email_notifications", "INTEGER NOT NULL DEFAULT 0"),
+            ("reminders", "email_sent_at", "TEXT"),
+        )
+        if self._is_postgres:
+            for table, column, ddl_type in migrations:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl_type}"
+                )
+        else:
+            existing_by_table: dict[str, set[str]] = {}
+            for table, column, ddl_type in migrations:
+                cols = existing_by_table.get(table)
+                if cols is None:
+                    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+                    cols = {str(r["name"]) for r in rows}
+                    existing_by_table[table] = cols
+                if column not in cols:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"
+                    )
+                    cols.add(column)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub "
+            "ON users(google_sub) WHERE google_sub IS NOT NULL"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
 
     @staticmethod
     def _default_traits(baseline_role: str, locale: str) -> dict[str, Any]:
@@ -299,6 +340,24 @@ class Database:
         return presets.get(baseline_role, presets["warm_companion"])
 
     # --- Users & Persona ---
+    @staticmethod
+    def _serialize_user(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "display_name": row["display_name"],
+            "locale": row["locale"],
+            "baseline_role": row["baseline_role"],
+            "radar_opt_in": bool(row["radar_opt_in"]),
+            "incognito_default": bool(row["incognito_default"]),
+            "location_consent": bool(row["location_consent"]),
+            "email": row.get("email"),
+            "google_linked": bool(row.get("google_sub")),
+            "avatar_url": row.get("avatar_url"),
+            "notification_email": row.get("notification_email") or row.get("email"),
+            "email_notifications": bool(row.get("email_notifications")),
+            "created_at": row["created_at"],
+        }
+
     def create_user(
         self,
         display_name: str,
@@ -307,15 +366,32 @@ class Database:
         radar_opt_in: bool,
         incognito_default: bool,
         location_consent: bool,
+        *,
+        email: str | None = None,
+        google_sub: str | None = None,
+        avatar_url: str | None = None,
+        notification_email: str | None = None,
+        email_notifications: bool = False,
     ) -> dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = utc_now_iso()
         traits = self._default_traits(baseline_role, locale)
+        norm_email = email.strip().lower() if email and email.strip() else None
+        norm_notif = (
+            notification_email.strip().lower()
+            if notification_email and notification_email.strip()
+            else norm_email
+        )
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO users (id, display_name, locale, baseline_role, radar_opt_in, incognito_default, location_consent, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (
+                    id, display_name, locale, baseline_role,
+                    radar_opt_in, incognito_default, location_consent,
+                    email, google_sub, avatar_url, notification_email, email_notifications,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -325,6 +401,11 @@ class Database:
                     int(radar_opt_in),
                     int(incognito_default),
                     int(location_consent),
+                    norm_email,
+                    google_sub,
+                    avatar_url,
+                    norm_notif,
+                    int(email_notifications),
                     now,
                 ),
             )
@@ -350,16 +431,137 @@ class Database:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             if not row:
                 return None
-            return {
-                "id": row["id"],
-                "display_name": row["display_name"],
-                "locale": row["locale"],
-                "baseline_role": row["baseline_role"],
-                "radar_opt_in": bool(row["radar_opt_in"]),
-                "incognito_default": bool(row["incognito_default"]),
-                "location_consent": bool(row["location_consent"]),
-                "created_at": row["created_at"],
-            }
+            return self._serialize_user(row)
+
+    def get_user_by_google_sub(self, google_sub: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE google_sub = ?", (google_sub,)
+            ).fetchone()
+            return self._serialize_user(row) if row else None
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        norm = email.strip().lower()
+        if not norm:
+            return None
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE LOWER(email) = ?", (norm,)
+            ).fetchone()
+            return self._serialize_user(row) if row else None
+
+    def upsert_google_user(
+        self,
+        *,
+        google_sub: str,
+        email: str,
+        display_name: str,
+        avatar_url: str | None = None,
+        locale: str = "ar_eg",
+        baseline_role: str = "warm_companion",
+        link_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Sign in with an existing Google-linked account, link a guest account, or create a new one."""
+        norm_email = email.strip().lower()
+        existing = self.get_user_by_google_sub(google_sub) or self.get_user_by_email(
+            norm_email
+        )
+        if existing:
+            notif_email = existing["notification_email"] or norm_email
+            with self._conn() as conn:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET google_sub = ?, email = ?, avatar_url = ?, notification_email = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        google_sub,
+                        norm_email,
+                        avatar_url or existing.get("avatar_url"),
+                        notif_email,
+                        existing["id"],
+                    ),
+                )
+            return self.get_user(existing["id"])  # type: ignore[return-value]
+
+        if link_user_id:
+            with self._conn() as conn:
+                raw_row = conn.execute(
+                    "SELECT * FROM users WHERE id = ?", (link_user_id,)
+                ).fetchone()
+                if raw_row and (
+                    not raw_row.get("google_sub")
+                    or raw_row.get("google_sub") == google_sub
+                ):
+                    notif_email = raw_row.get("notification_email") or norm_email
+                    enable_email = (
+                        1 if not raw_row.get("email") else int(bool(raw_row.get("email_notifications")))
+                    )
+                    conn.execute(
+                        """
+                        UPDATE users
+                        SET google_sub = ?, email = ?, avatar_url = ?, notification_email = ?, email_notifications = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            google_sub,
+                            norm_email,
+                            avatar_url,
+                            notif_email,
+                            enable_email,
+                            link_user_id,
+                        ),
+                    )
+                    linked = self.get_user(link_user_id)
+                    if linked:
+                        return linked
+
+        clean_name = display_name.strip() or norm_email.split("@")[0]
+        return self.create_user(
+            display_name=clean_name[:100],
+            locale=locale,
+            baseline_role=baseline_role,
+            radar_opt_in=False,
+            incognito_default=False,
+            location_consent=False,
+            email=norm_email,
+            google_sub=google_sub,
+            avatar_url=avatar_url,
+            notification_email=norm_email,
+            email_notifications=True,
+        )
+
+    def update_email_settings(
+        self,
+        user_id: str,
+        *,
+        notification_email: str | None = None,
+        email_notifications: bool | None = None,
+    ) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        new_email = (
+            user["notification_email"]
+            if notification_email is None
+            else (notification_email.strip().lower() or None)
+        )
+        new_enabled = (
+            user["email_notifications"]
+            if email_notifications is None
+            else email_notifications
+        )
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET notification_email = ?, email_notifications = ?
+                WHERE id = ?
+                """,
+                (new_email, int(new_enabled), user_id),
+            )
+        return self.get_user(user_id)
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -721,6 +923,7 @@ class Database:
                 "snooze_count": r["snooze_count"],
                 "pass_count": r["pass_count"],
                 "followup_sent": bool(r["followup_sent"]),
+                "email_sent_at": r.get("email_sent_at"),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -781,6 +984,15 @@ class Database:
                 "UPDATE reminders SET followup_sent = 1, updated_at = ? WHERE id = ?",
                 (utc_now_iso(), reminder_id),
             )
+
+    def mark_reminder_email_sent(self, reminder_id: str) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE reminders SET email_sent_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, reminder_id),
+            )
+        return self.get_reminder(reminder_id)
 
     # --- Emergency Contacts & SOS ---
     def add_emergency_contact(

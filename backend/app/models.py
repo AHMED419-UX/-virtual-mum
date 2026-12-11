@@ -20,6 +20,18 @@ class UserCreateRequest(BaseModel):
     radar_opt_in: bool = False
     incognito_default: bool = False
     location_consent: bool = False
+    email: Optional[str] = Field(default=None, max_length=254)
+    notification_email: Optional[str] = Field(default=None, max_length=254)
+    email_notifications: bool = False
+
+
+class EmailNotificationSettingsRequest(BaseModel):
+    notification_email: Optional[str] = Field(default=None, max_length=254)
+    email_notifications: Optional[bool] = None
+
+
+class GoogleTokenExchangeRequest(BaseModel):
+    token: str = Field(..., min_length=10)
 
 
 class UserUpdateConsentRequest(BaseModel):
@@ -136,3 +148,4 @@ class ChatResponse(BaseModel):
     saved_memories: list[dict[str, Any]] = Field(default_factory=list)
     persona_traits: dict[str, Any] = Field(default_factory=dict)
     retrieved_memory_count: int = 0
+    email_notifications: list[dict[str, Any]] = Field(default_factory=list)

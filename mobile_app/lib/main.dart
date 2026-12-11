@@ -6,6 +6,7 @@ import 'core/api/api_client.dart';
 import 'core/models/models.dart';
 import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/utils/url_cleaner.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/memory_vault/memory_vault_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
@@ -36,6 +37,7 @@ class VirtualMumApp extends StatefulWidget {
 class _VirtualMumAppState extends State<VirtualMumApp> {
   late final VirtualMumApiClient _apiClient;
   UserProfile? _user;
+  String? _initialAuthError;
   bool _bootstrapping = true;
 
   @override
@@ -79,10 +81,37 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedUrl = prefs.getString('backend_url');
-      final savedUserId = prefs.getString('user_id');
       if (savedUrl != null && savedUrl.isNotEmpty) {
         _apiClient.baseUrl = savedUrl;
       }
+
+      if (kIsWeb) {
+        final googleToken = Uri.base.queryParameters['google_token'];
+        final authError = Uri.base.queryParameters['auth_error'];
+        if (googleToken != null && googleToken.isNotEmpty) {
+          clearAuthQueryParams();
+          try {
+            final googleUser = await _apiClient.exchangeGoogleToken(googleToken);
+            await prefs.setString('user_id', googleUser.id);
+            if (mounted) {
+              setState(() {
+                _user = googleUser;
+                _bootstrapping = false;
+              });
+              return;
+            }
+          } catch (_) {
+            // Token expired or invalid on manual reload; fall back to stored user_id
+          }
+        } else if (authError != null && authError.isNotEmpty) {
+          clearAuthQueryParams();
+          _initialAuthError = authError == 'google_oauth_not_configured'
+              ? 'تسجيل الدخول بحساب Google يحتاج تفعيل GOOGLE_CLIENT_ID في Vercel أولاً.'
+              : 'تعذر إتمام تسجيل الدخول بحساب Google ($authError).';
+        }
+      }
+
+      final savedUserId = prefs.getString('user_id');
       if (savedUserId != null && savedUserId.isNotEmpty) {
         final loaded = await _apiClient.getUser(savedUserId);
         if (mounted) {
@@ -140,6 +169,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
                 ? OnboardingScreen(
                     apiClient: _apiClient,
                     onCompleted: _handleOnboarded,
+                    initialAuthError: _initialAuthError,
                   )
                 : _HomeShell(
                     apiClient: _apiClient,
@@ -177,14 +207,25 @@ class _HomeShellState extends State<_HomeShell> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.favorite_rounded, color: AppTheme.coral, size: 22),
-            SizedBox(width: 8),
-            Text(
+            const Icon(Icons.favorite_rounded, color: AppTheme.coral, size: 22),
+            const SizedBox(width: 8),
+            const Text(
               'Virtual Mum',
               style: TextStyle(fontWeight: FontWeight.w800),
             ),
+            if (widget.user.googleLinked) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: widget.user.email ?? 'مربوط بحساب Google',
+                child: const Icon(
+                  Icons.verified_user_rounded,
+                  color: AppTheme.teal,
+                  size: 18,
+                ),
+              ),
+            ],
           ],
         ),
         actions: [
@@ -206,9 +247,10 @@ class _HomeShellState extends State<_HomeShell> {
                 setState(() => _refreshSeed += 1),
           ),
           RemindersScreen(
-            key: ValueKey('rem-$_refreshSeed'),
+            key: ValueKey('rem-$_refreshSeed-${widget.user.notificationEmail}-${widget.user.emailNotifications}-${widget.user.googleLinked}'),
             apiClient: widget.apiClient,
             user: widget.user,
+            onUserUpdated: widget.onUserUpdated,
           ),
           MemoryVaultScreen(
             key: ValueKey('mem-$_refreshSeed'),

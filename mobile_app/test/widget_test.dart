@@ -50,8 +50,57 @@ void main() {
         if (path.endsWith('/messages')) {
           return http.Response(jsonEncode({'messages': []}), 200);
         }
+        if (path.endsWith('/auth/config')) {
+          return http.Response(
+            jsonEncode({
+              'google_oauth_configured': true,
+              'gmail_smtp_configured': true,
+            }),
+            200,
+          );
+        }
         if (path.endsWith('/reminders')) {
-          return http.Response(jsonEncode({'reminders': []}), 200);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reminders': [
+                  {
+                    'id': 'r1',
+                    'title': 'مراجعة المشروع',
+                    'due_at': '2026-12-12T20:00:00Z',
+                    'status': 'pending',
+                    'snooze_count': 0,
+                    'pass_count': 0,
+                    'email_sent_at': null,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/send-email')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reminder': {
+                  'id': 'r1',
+                  'title': 'مراجعة المشروع',
+                  'due_at': '2026-12-12T20:00:00Z',
+                  'status': 'pending',
+                  'snooze_count': 0,
+                  'pass_count': 0,
+                  'email_sent_at': '2026-12-11T16:00:00Z',
+                },
+                'email_notification': {
+                  'sent': true,
+                  'reason': 'sent',
+                  'recipient': 'ahmed@gmail.com',
+                },
+              }),
+            ),
+            200,
+          );
         }
         if (path.endsWith('/persona')) {
           return http.Response(
@@ -101,6 +150,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Virtual Mum'), findsOneWidget);
+      expect(find.text('تسجيل الدخول بحساب Google'), findsOneWidget);
       expect(find.text('العصبي / Roasting 🔥'), findsOneWidget);
 
       // 2. Signed-in home shell shows Roasting toggle and 3-dot + long-wait tips UX
@@ -112,6 +162,10 @@ void main() {
         radarOptIn: true,
         incognitoDefault: false,
         locationConsent: true,
+        email: 'ahmed@gmail.com',
+        googleLinked: true,
+        notificationEmail: 'ahmed@gmail.com',
+        emailNotifications: true,
       );
 
       await tester.pumpWidget(
@@ -159,6 +213,8 @@ void main() {
       await tester.tap(find.text('التذكيرات'));
       await tester.pumpAndSettle();
       expect(find.text('Smart Reminders'), findsOneWidget);
+      expect(find.text('إشعارات Gmail وحساب Google'), findsOneWidget);
+      expect(find.text('أرسل لـ Gmail'), findsOneWidget);
 
       await tester.tap(find.text('الذاكرة'));
       await tester.pumpAndSettle();
