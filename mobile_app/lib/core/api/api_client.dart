@@ -136,6 +136,7 @@ class VirtualMumApiClient {
     String? email,
     String? notificationEmail,
     bool emailNotifications = false,
+    bool ageVerified18 = false,
   }) async {
     final res = await _client.post(
       _uri('/users'),
@@ -146,6 +147,7 @@ class VirtualMumApiClient {
         'baseline_role': baselineRole,
         'radar_opt_in': radarOptIn,
         'location_consent': locationConsent,
+        'age_verified_18': ageVerified18,
         if (email != null && email.isNotEmpty) 'email': email,
         if (notificationEmail != null && notificationEmail.isNotEmpty)
           'notification_email': notificationEmail,
@@ -189,6 +191,8 @@ class VirtualMumApiClient {
     bool? radarOptIn,
     bool? incognitoDefault,
     bool? locationConsent,
+    bool? ageVerified18,
+    bool? radarNightHide,
   }) async {
     final res = await _client.patch(
       _uri('/users/$userId/consent'),
@@ -197,6 +201,8 @@ class VirtualMumApiClient {
         'radar_opt_in': ?radarOptIn,
         'incognito_default': ?incognitoDefault,
         'location_consent': ?locationConsent,
+        'age_verified_18': ?ageVerified18,
+        'radar_night_hide': ?radarNightHide,
       }),
     );
     final data = _decode(res);
@@ -423,7 +429,7 @@ class VirtualMumApiClient {
     return _decode(res);
   }
 
-  Future<void> updateRadarPresence({
+  Future<Map<String, dynamic>> updateRadarPresence({
     required String userId,
     required double latitude,
     required double longitude,
@@ -441,7 +447,7 @@ class VirtualMumApiClient {
         'is_visible': isVisible,
       }),
     );
-    _decode(res);
+    return _decode(res);
   }
 
   Future<List<NearbyUserModel>> discoverNearby({
@@ -540,5 +546,194 @@ class VirtualMumApiClient {
     return ((data['goals'] as List<dynamic>?) ?? const [])
         .map((e) => SharedGoalModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  // --- Radar Safety (Block & Report) ---
+  Future<void> blockRadarUser({
+    required String userId,
+    required String targetUserId,
+  }) async {
+    final res = await _client.post(
+      _uri('/radar/block'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'user_id': userId, 'target_user_id': targetUserId}),
+    );
+    _decode(res);
+  }
+
+  Future<void> unblockRadarUser({
+    required String userId,
+    required String targetUserId,
+  }) async {
+    final res = await _client.delete(
+      _uri('/radar/block/$targetUserId', {'user_id': userId}),
+    );
+    _decode(res);
+  }
+
+  Future<List<BlockedUserModel>> listBlockedUsers(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/blocks'));
+    final data = _decode(res);
+    return ((data['blocks'] as List<dynamic>?) ?? const [])
+        .map((e) => BlockedUserModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> reportRadarUser({
+    required String reporterId,
+    required String targetUserId,
+    required String reason,
+    String? details,
+    bool alsoBlock = true,
+  }) async {
+    final res = await _client.post(
+      _uri('/radar/report'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'reporter_id': reporterId,
+        'target_user_id': targetUserId,
+        'reason': reason,
+        'details': ?details,
+        'also_block': alsoBlock,
+      }),
+    );
+    _decode(res);
+  }
+
+  // --- Web Push & Due Scheduler ---
+  Future<String> getVapidPublicKey() async {
+    final res = await _client.get(_uri('/push/vapid-public-key'));
+    final data = _decode(res);
+    return (data['public_key'] as String?) ?? '';
+  }
+
+  Future<void> subscribeWebPush({
+    required String userId,
+    required String endpoint,
+    required String p256dh,
+    required String auth,
+    String? userAgent,
+  }) async {
+    final res = await _client.post(
+      _uri('/push/subscribe'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'user_id': userId,
+        'endpoint': endpoint,
+        'p256dh': p256dh,
+        'auth': auth,
+        'user_agent': ?userAgent,
+      }),
+    );
+    _decode(res);
+  }
+
+  Future<Map<String, dynamic>> sendTestPush(String userId) async {
+    final res = await _client.post(_uri('/users/$userId/push-test'));
+    return _decode(res);
+  }
+
+  Future<Map<String, dynamic>> dispatchDueReminders() async {
+    final res = await _client.post(_uri('/cron/dispatch-due'));
+    return _decode(res);
+  }
+
+  // --- Daily Brief, Mood Journal, Weekly Insights & Habits ---
+  Future<DailyBriefModel> getDailyBrief(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/daily-brief'));
+    return DailyBriefModel.fromJson(_decode(res));
+  }
+
+  Future<MoodLogModel> createMoodLog({
+    required String userId,
+    required String mood,
+    int energy = 3,
+    String? note,
+  }) async {
+    final res = await _client.post(
+      _uri('/moods'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'user_id': userId,
+        'mood': mood,
+        'energy': energy,
+        'note': ?note,
+      }),
+    );
+    final data = _decode(res);
+    return MoodLogModel.fromJson(Map<String, dynamic>.from(data['mood'] as Map));
+  }
+
+  Future<List<MoodLogModel>> listMoodLogs(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/moods'));
+    final data = _decode(res);
+    return ((data['moods'] as List<dynamic>?) ?? const [])
+        .map((e) => MoodLogModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<WeeklyInsightsModel> getWeeklyInsights(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/insights/weekly'));
+    final data = _decode(res);
+    return WeeklyInsightsModel.fromJson(
+      Map<String, dynamic>.from(data['insights'] as Map),
+    );
+  }
+
+  Future<HabitModel> createHabit({
+    required String userId,
+    required String title,
+    String frequency = 'daily',
+  }) async {
+    final res = await _client.post(
+      _uri('/habits'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'user_id': userId, 'title': title, 'frequency': frequency}),
+    );
+    final data = _decode(res);
+    return HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map));
+  }
+
+  Future<List<HabitModel>> listHabits(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/habits'));
+    final data = _decode(res);
+    return ((data['habits'] as List<dynamic>?) ?? const [])
+        .map((e) => HabitModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<HabitModel> checkinHabit(String habitId, {String? localDate}) async {
+    final res = await _client.post(
+      _uri('/habits/$habitId/checkin'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'local_date': ?localDate}),
+    );
+    final data = _decode(res);
+    return HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map));
+  }
+
+  Future<void> deleteHabit(String habitId) async {
+    final res = await _client.delete(_uri('/habits/$habitId'));
+    _decode(res);
+  }
+
+  // --- Privacy Export/Delete & Admin Analytics ---
+  Future<String> exportUserDataRaw(String userId) async {
+    final res = await _client.get(_uri('/users/$userId/export'));
+    if (res.statusCode >= 400) {
+      throw ApiException(res.statusCode, 'تعذر تصدير البيانات');
+    }
+    return utf8.decode(res.bodyBytes);
+  }
+
+  Future<void> deleteUserAccount(String userId) async {
+    final res = await _client.delete(_uri('/users/$userId'));
+    _decode(res);
+  }
+
+  Future<Map<String, dynamic>> getAdminAnalytics() async {
+    final res = await _client.get(_uri('/admin/analytics'));
+    final data = _decode(res);
+    return Map<String, dynamic>.from((data['analytics'] as Map?) ?? const {});
   }
 }

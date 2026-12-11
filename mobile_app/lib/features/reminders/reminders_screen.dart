@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -5,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/google_oauth_helper.dart';
+import '../../core/utils/push_helper.dart';
 
 class RemindersScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -27,6 +29,9 @@ class _RemindersScreenState extends State<RemindersScreen> {
   bool _loading = true;
   bool _savingEmail = false;
   bool _testingEmail = false;
+  bool _enablingPush = false;
+  bool _testingPush = false;
+  bool _pushSubscribed = false;
   bool _gmailSmtpConfigured = false;
   String? _sendingReminderId;
   String? _followupBanner;
@@ -224,6 +229,88 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }
   }
 
+  Future<void> _enableWebPush() async {
+    setState(() => _enablingPush = true);
+    try {
+      final vapidKey = await widget.apiClient.getVapidPublicKey();
+      final subRes = await subscribeBrowserWebPush(vapidKey);
+      if (subRes['ok'] == true && subRes['endpoint'] != null) {
+        await widget.apiClient.subscribeWebPush(
+          userId: widget.user.id,
+          endpoint: subRes['endpoint'] as String,
+          p256dh: subRes['p256dh'] as String,
+          auth: subRes['auth'] as String,
+          userAgent: subRes['userAgent'] as String?,
+        );
+        if (mounted) {
+          setState(() => _pushSubscribed = true);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تم تفعيل إشعارات المتصفح الحقيقية بنجاح 🔔')),
+          );
+        }
+      } else {
+        if (mounted) {
+          final reason = subRes['reason']?.toString() ?? 'unknown';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                reason == 'denied'
+                    ? 'تم رفض إذن الإشعارات من المتصفح، اسمح به من إعدادات الموقع.'
+                    : 'Web Push متاح في متصفحات الويب الداعمة ($reason).',
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تفعيل Web Push: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _enablingPush = false);
+    }
+  }
+
+  Future<void> _sendTestPush() async {
+    setState(() => _testingPush = true);
+    try {
+      final res = await widget.apiClient.sendTestPush(widget.user.id);
+      final count = (res['sent_count'] as int?) ?? 0;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              count > 0
+                  ? 'تم إرسال إشعار متصفح حي ($count جهاز) 🔔'
+                  : 'اضغط "تفعيل إشعارات المتصفح" أولاً على هذا الجهاز.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر اختبار الإشعار: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _testingPush = false);
+    }
+  }
+
+  Future<void> _openFocusTimer(ReminderModel rem) async {
+    final completed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _FocusTimerDialog(title: rem.title),
+    );
+    if (completed == true) {
+      await _handleAction(rem, 'done');
+    }
+  }
+
   Future<void> _sendReminderEmailNow(ReminderModel rem) async {
     setState(() => _sendingReminderId = rem.id);
     try {
@@ -382,6 +469,53 @@ class _RemindersScreenState extends State<RemindersScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.notifications_active_outlined, color: AppTheme.coral),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _pushSubscribed
+                              ? 'إشعارات المتصفح الفورية مفعّلة 🔔'
+                              : 'إشعارات المتصفح الفورية (Web Push)',
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'تصلك تنبيهات التذكيرات على الموبايل والكمبيوتر حتى عند إغلاق الصفحة (VAPID Web Push).',
+                    style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: _enablingPush ? null : _enableWebPush,
+                        icon: const Icon(Icons.notifications_rounded, size: 18),
+                        label: Text(_enablingPush ? 'جاري التفعيل...' : 'تفعيل إشعارات المتصفح'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _testingPush ? null : _sendTestPush,
+                        icon: const Icon(Icons.bolt_rounded, size: 18),
+                        label: Text(_testingPush ? 'جاري...' : 'إشعار تجريبي 🔔'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
           if (_followupBanner != null) ...[
             const SizedBox(height: 12),
             Card(
@@ -497,6 +631,16 @@ class _RemindersScreenState extends State<RemindersScreen> {
                                       : 'أرسل لـ Gmail',
                             ),
                           ),
+                          if (rem.status != 'done')
+                            OutlinedButton.icon(
+                              onPressed: () => _openFocusTimer(rem),
+                              icon: const Icon(Icons.timer_outlined, size: 18, color: AppTheme.coral),
+                              label: Text(
+                                (rem.snoozeCount + rem.passCount >= 2)
+                                    ? 'ابدأ 10 دقايق 🔥'
+                                    : 'تركيز 10 دقايق',
+                              ),
+                            ),
                         ],
                       ),
                     ],
@@ -535,6 +679,107 @@ class _StatusBadge extends StatelessWidget {
           fontWeight: FontWeight.w700,
         ),
       ),
+    );
+  }
+}
+
+class _FocusTimerDialog extends StatefulWidget {
+  final String title;
+
+  const _FocusTimerDialog({required this.title});
+
+  @override
+  State<_FocusTimerDialog> createState() => _FocusTimerDialogState();
+}
+
+class _FocusTimerDialogState extends State<_FocusTimerDialog> {
+  static const int _initialSeconds = 600;
+  int _remainingSeconds = _initialSeconds;
+  bool _running = true;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _startTimer();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_running) return;
+      if (_remainingSeconds <= 1) {
+        _timer?.cancel();
+        setState(() {
+          _remainingSeconds = 0;
+          _running = false;
+        });
+      } else {
+        setState(() => _remainingSeconds -= 1);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mins = (_remainingSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (_remainingSeconds % 60).toString().padLeft(2, '0');
+    return AlertDialog(
+      title: Text('وضع التركيز: ${widget.title}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            '10 دقايق تركيز كاملة — خطوة صغيرة تخلص نص المهمة!',
+            style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '$mins:$secs',
+            style: const TextStyle(
+              fontSize: 42,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.teal,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => setState(() => _running = !_running),
+                icon: Icon(_running ? Icons.pause : Icons.play_arrow),
+                label: Text(_running ? 'إيقاف مؤقت' : 'متابعة'),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => setState(() {
+                  _remainingSeconds = _initialSeconds;
+                  _running = true;
+                }),
+                child: const Text('إعادة 10:00'),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('إغلاق'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.pop(context, true),
+          icon: const Icon(Icons.check_circle_outline),
+          label: const Text('أنجزت المهمة ✅'),
+        ),
+      ],
     );
   }
 }

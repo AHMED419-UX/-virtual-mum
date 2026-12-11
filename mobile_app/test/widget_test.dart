@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -8,6 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
+import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
+import 'package:virtual_mum_app/features/reminders/reminders_screen.dart';
+import 'package:virtual_mum_app/features/safety_social/safety_social_screen.dart';
 import 'package:virtual_mum_app/main.dart';
 
 void main() {
@@ -132,6 +135,50 @@ void main() {
         if (path.endsWith('/goals')) {
           return http.Response(jsonEncode({'goals': []}), 200);
         }
+        if (path.endsWith('/blocks')) {
+          return http.Response(jsonEncode({'blocks': []}), 200);
+        }
+        if (path.endsWith('/daily-brief')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'period': 'morning',
+                'headline': 'صباح الخير يا أحمد ☀️',
+                'message': 'يومك قدامك!',
+                'checkin_question': 'إيه أهم حاجة النهارده؟',
+                'pending_reminders_count': 1,
+                'habits_count': 1,
+                'top_streak': 3,
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/insights/weekly')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'insights': {
+                  'completed_reminders_7d': 5,
+                  'pending_reminders_total': 1,
+                  'most_productive_day': 'الثلاثاء',
+                  'mood_checkins_7d': 2,
+                  'mood_breakdown': {'happy': 2},
+                  'average_energy_7d': 4.5,
+                  'best_habit_streak': 3,
+                  'active_habits_count': 1,
+                },
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/moods')) {
+          return http.Response(jsonEncode({'moods': []}), 200);
+        }
+        if (path.endsWith('/habits')) {
+          return http.Response(jsonEncode({'habits': []}), 200);
+        }
         return http.Response(jsonEncode({}), 200);
       });
 
@@ -208,17 +255,57 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('قوم ذاكر يلا بدل الكسل ده!'), findsOneWidget);
       expect(find.text('بيكتبلك...'), findsNothing);
+      expect(find.text('استماع'), findsOneWidget);
+      expect(find.byTooltip('تسجيل صوت'), findsOneWidget);
 
       // Navigate tabs
       await tester.tap(find.text('التذكيرات'));
       await tester.pumpAndSettle();
       expect(find.text('Smart Reminders'), findsOneWidget);
       expect(find.text('إشعارات Gmail وحساب Google'), findsOneWidget);
+      final remScroll = find.descendant(
+        of: find.byType(RemindersScreen),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('أرسل لـ Gmail'),
+        250,
+        scrollable: remScroll,
+      );
       expect(find.text('أرسل لـ Gmail'), findsOneWidget);
+      expect(find.text('تركيز 10 دقايق'), findsOneWidget);
+
+      await tester.tap(find.text('يومي'));
+      await tester.pumpAndSettle();
+      expect(find.text('العادات اليومية وسلسلة الإنجاز 🔥'), findsOneWidget);
+      final dailyScroll = find.descendant(
+        of: find.byType(DailyHubScreen),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('ملخص الأسبوع (Weekly Insights)'),
+        250,
+        scrollable: dailyScroll,
+      );
+      expect(find.text('ملخص الأسبوع (Weekly Insights)'), findsOneWidget);
 
       await tester.tap(find.text('الذاكرة'));
       await tester.pumpAndSettle();
       expect(find.text('Adaptive Personality'), findsOneWidget);
+
+      await tester.tap(find.text('الأمان والرادار'));
+      await tester.pumpAndSettle();
+      final safetyScroll = find.descendant(
+        of: find.byType(SafetySocialScreen),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('تصدير بياناتي JSON'),
+        300,
+        scrollable: safetyScroll,
+      );
+      expect(find.text('تصدير بياناتي JSON'), findsOneWidget);
+      expect(find.text('حذف حسابي نهائياً'), findsOneWidget);
     },
   );
 }

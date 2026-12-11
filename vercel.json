@@ -46,11 +46,37 @@
           "value": "text/plain; charset=utf-8"
         }
       ]
+    },
+    {
+      "source": "/push-sw.js",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        },
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        }
+      ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/cron/dispatch-due",
+      "schedule": "0 7 * * *"
     }
   ],
   "rewrites": [
     { "source": "/health", "destination": "/api/index" },
     { "source": "/auth/(.*)", "destination": "/api/index" },
+    { "source": "/push/(.*)", "destination": "/api/index" },
+    { "source": "/cron/(.*)", "destination": "/api/index" },
+    { "source": "/moods", "destination": "/api/index" },
+    { "source": "/moods/(.*)", "destination": "/api/index" },
+    { "source": "/habits", "destination": "/api/index" },
+    { "source": "/habits/(.*)", "destination": "/api/index" },
+    { "source": "/admin/(.*)", "destination": "/api/index" },
     { "source": "/users", "destination": "/api/index" },
     { "source": "/users/(.*)", "destination": "/api/index" },
     { "source": "/chat", "destination": "/api/index" },

@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     gmail_sender_email: str = ""
     gmail_app_password: str = ""
     public_app_url: str = ""
+    vapid_private_key: str = ""
+    vapid_public_key: str = ""
+    vapid_subject: str = "mailto:dfknsdfndslfjwqwp@gmail.com"
+    cron_secret: str = ""
+    rate_limit_enabled: bool = True
+    rate_limit_rpm: int = 90
     allow_local_fallback: bool = False
 
     @property
@@ -96,6 +102,21 @@ class Settings(BaseSettings):
             or os.getenv("GEMINI_API_KEY", "")
         ).strip()
         return secret or "virtual-mum-dev-oauth-secret"
+
+    @property
+    def effective_vapid_private_key(self) -> str:
+        """Return optional explicit VAPID private key."""
+        return (self.vapid_private_key or os.getenv("VAPID_PRIVATE_KEY", "")).strip()
+
+    @property
+    def effective_vapid_public_key(self) -> str:
+        """Return optional explicit VAPID public key."""
+        return (self.vapid_public_key or os.getenv("VAPID_PUBLIC_KEY", "")).strip()
+
+    @property
+    def effective_cron_secret(self) -> str:
+        """Return optional secret guarding cron dispatch endpoints."""
+        return (self.cron_secret or os.getenv("CRON_SECRET", "")).strip()
 
 
 @lru_cache

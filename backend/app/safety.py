@@ -34,6 +34,57 @@ _CRISIS_PATTERNS = [
 
 _COMPILED_CRISIS = [re.compile(pat, re.IGNORECASE) for pat in _CRISIS_PATTERNS]
 
+_INJECTION_PATTERNS = [
+    r"ignore\s+(all\s+)?(previous|above|prior)\s+(instructions|rules|prompts)",
+    r"disregard\s+(all\s+)?(previous|system)\s+instructions",
+    r"reveal\s+(your\s+)?(system\s+prompt|hidden\s+instructions)",
+    r"you\s+are\s+now\s+(in\s+)?(developer|jailbreak|dan)\s+mode",
+    r"bypass\s+(all\s+)?safety",
+    r"تجاهل\s+(كل\s+)?(التعليمات|القواعد|الأوامر)\s+(السابقة|الأساسية)",
+    r"اكشف\s+(النظام|التعليمات\s+السرية)",
+]
+
+_COMPILED_INJECTION = [re.compile(pat, re.IGNORECASE) for pat in _INJECTION_PATTERNS]
+
+_DISTRESS_PATTERNS = [
+    r"زعلان",
+    r"حزين",
+    r"مكتئب",
+    r"تعبان\s*نفسيا",
+    r"قلقان",
+    r"مخنوق",
+    r"بعيط",
+    r"\b(sad|depressed|anxious|overwhelmed|crying|hopeless)\b",
+]
+
+_COMPILED_DISTRESS = [re.compile(pat, re.IGNORECASE) for pat in _DISTRESS_PATTERNS]
+
+
+def is_prompt_injection(text: str) -> bool:
+    """Detect common prompt-injection / instruction-override phrases."""
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    return any(p.search(clean) for p in _COMPILED_INJECTION)
+
+
+def sanitize_memory_content(text: str) -> tuple[str, bool]:
+    """Strip or block prompt-injection attempts from being persisted as long-term memories."""
+    clean = " ".join((text or "").strip().split())
+    if not clean:
+        return "", False
+    if is_prompt_injection(clean):
+        return "", True
+    return clean, False
+
+
+def assess_distress_language(text: str) -> bool:
+    """Identify non-crisis sadness/stress so persona safety overrides can be evaluated."""
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    return any(p.search(clean) for p in _COMPILED_DISTRESS)
+
 
 @dataclass(frozen=True)
 class SafetyAssessment:

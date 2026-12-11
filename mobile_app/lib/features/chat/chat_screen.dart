@@ -9,6 +9,7 @@ import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/image_helper.dart';
+import '../../core/utils/voice_helper.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
   '💧 نصيحة: قوم اشرب كوباية مية دلوقتي — مخك 75% منه مية مش قهوة!',
@@ -56,6 +57,10 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _pendingImageMimeType;
   String? _pendingImageName;
   Uint8List? _pendingImageBytes;
+  bool _recording = false;
+  int _recordingSeconds = 0;
+  Timer? _recordingTimer;
+  String? _speakingMsgId;
   CrisisSupportCard? _activeCrisisCard;
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
@@ -70,6 +75,9 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _stopWaitingTimers();
+    _recordingTimer?.cancel();
+    cancelVoiceRecording();
+    stopSpeaking();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -191,15 +199,90 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _send([String? quickPrompt]) async {
+  Future<void> _toggleVoiceRecording() async {
+    if (_recording) {
+      await _finishAndSendVoice();
+      return;
+    }
+    final status = await startVoiceRecording();
+    if (!mounted) return;
+    if (status == 'OK') {
+      _recordingTimer?.cancel();
+      setState(() {
+        _recording = true;
+        _recordingSeconds = 0;
+      });
+      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _recording) {
+          setState(() => _recordingSeconds += 1);
+        }
+      });
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر تشغيل الميكروفون: $status')),
+      );
+    }
+  }
+
+  void _cancelRecordingUi() {
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    cancelVoiceRecording();
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _recordingSeconds = 0;
+      });
+    }
+  }
+
+  Future<void> _finishAndSendVoice() async {
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    final recorded = await stopVoiceRecording();
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _recordingSeconds = 0;
+      });
+    }
+    if (recorded == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('لم يتم التقاط صوت، جرّب التسجيل مرة أخرى.')),
+        );
+      }
+      return;
+    }
+    await _send(null, recorded);
+  }
+
+  void _toggleSpeakMessage(ChatMessageModel msg) {
+    if (_speakingMsgId == msg.id) {
+      stopSpeaking();
+      setState(() => _speakingMsgId = null);
+      return;
+    }
+    final lang = widget.user.locale.startsWith('ar') ? 'ar-EG' : 'en-US';
+    final res = speakText(msg.content, preferredLang: lang);
+    if (res == 'OK') {
+      setState(() => _speakingMsgId = msg.id);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر النطق الصوتي: $res')),
+      );
+    }
+  }
+
+  Future<void> _send([String? quickPrompt, RecordedAudio? voiceAudio]) async {
     final text = (quickPrompt ?? _controller.text).trim();
-    if (text.isEmpty && _pendingImageBase64 == null) return;
+    if (text.isEmpty && _pendingImageBase64 == null && voiceAudio == null) return;
     if (_sending) return;
 
     final imageB64 = _pendingImageBase64;
     final imageMime = _pendingImageMimeType ?? 'image/jpeg';
     final imageBytes = _pendingImageBytes;
-    if (quickPrompt == null) _controller.clear();
+    if (quickPrompt == null && voiceAudio == null) _controller.clear();
 
     setState(() {
       _sending = true;
@@ -211,8 +294,12 @@ class _ChatScreenState extends State<ChatScreen> {
         ChatMessageModel(
           id: 'local-${DateTime.now().millisecondsSinceEpoch}',
           role: 'user',
-          content: text.isEmpty ? '[صورة مرفقة]' : text,
-          mediaType: imageB64 != null ? 'image' : null,
+          content: text.isNotEmpty
+              ? text
+              : (voiceAudio != null ? '🎙️ رسالة صوتية' : '[صورة مرفقة]'),
+          mediaType: imageB64 != null
+              ? 'image'
+              : (voiceAudio != null ? 'audio' : null),
           isIncognito: _incognito,
           createdAt: DateTime.now().toIso8601String(),
           localImageBytes: imageBytes,
@@ -229,6 +316,8 @@ class _ChatScreenState extends State<ChatScreen> {
         isIncognito: _incognito,
         imageBase64: imageB64,
         imageMimeType: imageB64 != null ? imageMime : null,
+        audioBase64: voiceAudio?.base64Data,
+        audioMimeType: voiceAudio?.mimeType,
       );
 
       for (final rem in res.createdReminders) {
@@ -509,6 +598,44 @@ class _ChatScreenState extends State<ChatScreen> {
                                   msg.content,
                                   style: const TextStyle(height: 1.4),
                                 ),
+                                if (!isUser) ...[
+                                  const SizedBox(height: 4),
+                                  Align(
+                                    alignment: AlignmentDirectional.centerEnd,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: () => _toggleSpeakMessage(msg),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              _speakingMsgId == msg.id
+                                                  ? Icons.stop_circle_outlined
+                                                  : Icons.volume_up_rounded,
+                                              size: 16,
+                                              color: AppTheme.teal,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              _speakingMsgId == msg.id
+                                                  ? 'إيقاف'
+                                                  : 'استماع',
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: AppTheme.teal,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -569,6 +696,39 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
+        if (_recording)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.danger.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.danger.withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.graphic_eq_rounded, color: AppTheme.danger),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'جاري التسجيل... 00:${_recordingSeconds.toString().padLeft(2, '0')}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _cancelRecordingUi,
+                    child: const Text('إلغاء'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _finishAndSendVoice,
+                    icon: const Icon(Icons.send_rounded, size: 16),
+                    label: const Text('إرسال'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         SafeArea(
           top: false,
           child: Padding(
@@ -579,6 +739,20 @@ class _ChatScreenState extends State<ChatScreen> {
                   onPressed: _sending ? null : _pickImage,
                   tooltip: 'رفع صورة',
                   icon: const Icon(Icons.add_photo_alternate_rounded, color: AppTheme.teal),
+                ),
+                const SizedBox(width: 4),
+                IconButton.filledTonal(
+                  onPressed: _sending ? null : _toggleVoiceRecording,
+                  tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
+                  style: _recording
+                      ? IconButton.styleFrom(
+                          backgroundColor: AppTheme.danger.withValues(alpha: 0.25),
+                        )
+                      : null,
+                  icon: Icon(
+                    _recording ? Icons.stop_rounded : Icons.mic_rounded,
+                    color: _recording ? AppTheme.danger : AppTheme.coral,
+                  ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(

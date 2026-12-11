@@ -1,10 +1,13 @@
 """FastAPI application for Virtual Mum backend."""
 
 import base64
+from collections import deque
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 from urllib.parse import quote_plus, urlencode
 
@@ -24,7 +27,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
@@ -43,10 +46,16 @@ from .models import (
     FriendRequestCreate,
     FriendRequestRespond,
     GoogleTokenExchangeRequest,
+    HabitCheckinRequest,
+    HabitCreateRequest,
     MemoryCreateRequest,
     MemoryUpdateRequest,
+    MoodLogCreateRequest,
     PersonaBaselineUpdateRequest,
+    PushSubscribeRequest,
+    RadarBlockRequest,
     RadarPresenceRequest,
+    RadarReportRequest,
     ReminderActionRequest,
     ReminderCreateRequest,
     SharedGoalCreateRequest,
@@ -54,6 +63,7 @@ from .models import (
     UserCreateRequest,
     UserUpdateConsentRequest,
 )
+from .safety import sanitize_memory_content
 from .services.chat_service import ChatService
 from .services.email_service import EmailService, is_valid_email
 from .services.google_auth_service import (
@@ -65,6 +75,7 @@ from .services.google_auth_service import (
 )
 from .services.radar_service import RadarService
 from .services.sos_service import SosService
+from .services.web_push_service import WebPushService, generate_vapid_keypair
 
 
 def _request_origin(request: Request) -> str:
@@ -95,6 +106,7 @@ def create_app(
     settings: Settings | None = None,
     email_service: EmailService | None = None,
     google_oauth_client: GoogleOAuthClientProtocol | None = None,
+    push_service: WebPushService | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI instance."""
     cfg = settings or get_settings()
@@ -121,15 +133,70 @@ def create_app(
         allow_headers=["*"],
     )
 
+    rate_buckets: dict[str, deque[float]] = {}
+
+    @app.middleware("http")
+    async def _rate_limit_middleware(request: Request, call_next: Any) -> Any:
+        if (
+            cfg.rate_limit_enabled
+            and request.method == "POST"
+            and request.url.path in {"/chat", "/chat/multipart"}
+        ):
+            client_ip = (
+                (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+                or (request.client.host if request.client else "unknown")
+            )
+            now_ts = time.monotonic()
+            bucket = rate_buckets.setdefault(client_ip, deque())
+            while bucket and now_ts - bucket[0] > 60.0:
+                bucket.popleft()
+            if len(bucket) >= cfg.rate_limit_rpm:
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": "تم إرسال رسائل كثيرة بسرعة، انتظر لحظات ثم أعد المحاولة."
+                    },
+                )
+            bucket.append(now_ts)
+        return await call_next(request)
+
     cached_gemini_client: AIClientProtocol | None = None
+    cached_push_svc: WebPushService | None = push_service
+
+    def _log_ai_event(
+        event_type: str, model_name: str, used_fallback: bool, latency_ms: int
+    ) -> None:
+        database.log_api_event(
+            event_type=event_type,
+            model_name=model_name,
+            used_fallback=used_fallback,
+            latency_ms=latency_ms,
+        )
 
     def _get_ai_client() -> AIClientProtocol:
         nonlocal cached_gemini_client
         if ai_client is not None:
             return ai_client
         if cached_gemini_client is None:
-            cached_gemini_client = GeminiAIClient(cfg)
+            cached_gemini_client = GeminiAIClient(cfg, event_logger=_log_ai_event)
         return cached_gemini_client
+
+    def _get_push_service() -> WebPushService:
+        nonlocal cached_push_svc
+        if cached_push_svc is not None:
+            return cached_push_svc
+        priv = cfg.effective_vapid_private_key or database.get_setting("vapid_private_key") or ""
+        pub = cfg.effective_vapid_public_key or database.get_setting("vapid_public_key") or ""
+        if not priv or not pub:
+            priv, pub = generate_vapid_keypair()
+            database.set_setting("vapid_private_key", priv)
+            database.set_setting("vapid_public_key", pub)
+        cached_push_svc = WebPushService(
+            private_key_b64=priv,
+            public_key_b64=pub,
+            subject=cfg.vapid_subject,
+        )
+        return cached_push_svc
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -143,6 +210,7 @@ def create_app(
             "gemini_embedding_model": cfg.gemini_embedding_model,
             "google_oauth_configured": cfg.google_oauth_configured,
             "gmail_smtp_configured": cfg.gmail_smtp_configured,
+            "web_push_enabled": True,
         }
 
     # --- Google OAuth & Account Sync ---
@@ -293,6 +361,9 @@ def create_app(
             email=req.email,
             notification_email=req.notification_email,
             email_notifications=req.email_notifications,
+            age_verified_18=req.age_verified_18,
+            radar_night_hide=req.radar_night_hide,
+            timezone_offset_minutes=req.timezone_offset_minutes,
         )
         persona = database.get_persona(user["id"])
         return {"user": user, "persona": persona}
@@ -308,6 +379,26 @@ def create_app(
             raise HTTPException(status_code=404, detail="User not found")
         return {"user": user, "persona": database.get_persona(user_id)}
 
+    @app.get("/users/{user_id}/export")
+    def export_user_data(user_id: str) -> Response:
+        bundle = database.export_user_data(user_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="User not found")
+        payload = json.dumps(bundle, ensure_ascii=False, indent=2)
+        return Response(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="virtual_mum_export.json"'
+            },
+        )
+
+    @app.delete("/users/{user_id}")
+    def delete_user_account(user_id: str) -> dict[str, Any]:
+        if not database.delete_user_account(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"deleted": True}
+
     @app.patch("/users/{user_id}/consent")
     def update_consents(user_id: str, req: UserUpdateConsentRequest) -> dict[str, Any]:
         updated = database.update_user_consents(
@@ -315,6 +406,9 @@ def create_app(
             radar_opt_in=req.radar_opt_in,
             incognito_default=req.incognito_default,
             location_consent=req.location_consent,
+            age_verified_18=req.age_verified_18,
+            radar_night_hide=req.radar_night_hide,
+            timezone_offset_minutes=req.timezone_offset_minutes,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="User not found")
@@ -469,15 +563,21 @@ def create_app(
     def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
         if not database.get_user(req.user_id):
             raise HTTPException(status_code=404, detail="User not found")
+        clean_content, rejected = sanitize_memory_content(req.content)
+        if rejected or not clean_content:
+            raise HTTPException(
+                status_code=400,
+                detail="تم رفض المحتوى لاحتوائه على أوامر غير مسموح بحفظها في الذاكرة.",
+            )
         emb = None
         try:
-            emb = _get_ai_client().embed_text(req.content)
+            emb = _get_ai_client().embed_text(clean_content)
         except Exception:
             emb = None
         mem = database.add_memory(
             user_id=req.user_id,
             category=req.category,
-            content=req.content,
+            content=clean_content,
             importance=req.importance,
             embedding=emb,
             user_verified=req.user_verified,
@@ -703,7 +803,249 @@ def create_app(
             req.addressee_id
         ):
             raise HTTPException(status_code=404, detail="User not found")
+        if database.is_blocked_pair(req.requester_id, req.addressee_id):
+            raise HTTPException(
+                status_code=403,
+                detail="لا يمكن إرسال طلب صداقة لوجود حظر بين الحسابين.",
+            )
         return {"friendship": database.create_friend_request(req.requester_id, req.addressee_id)}
+
+    @app.post("/radar/block")
+    def block_radar_user(req: RadarBlockRequest) -> dict[str, Any]:
+        if req.user_id == req.target_user_id:
+            raise HTTPException(status_code=400, detail="Cannot block yourself")
+        if not database.get_user(req.user_id) or not database.get_user(req.target_user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"block": database.block_user(req.user_id, req.target_user_id)}
+
+    @app.delete("/radar/block/{target_user_id}")
+    def unblock_radar_user(target_user_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+        return {"unblocked": database.unblock_user(user_id, target_user_id)}
+
+    @app.get("/users/{user_id}/blocks")
+    def list_blocked_users(user_id: str) -> dict[str, Any]:
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"blocks": database.list_blocked_users(user_id)}
+
+    @app.post("/radar/report")
+    def report_radar_user(req: RadarReportRequest) -> dict[str, Any]:
+        if req.reporter_id == req.target_user_id:
+            raise HTTPException(status_code=400, detail="Cannot report yourself")
+        if not database.get_user(req.reporter_id) or not database.get_user(req.target_user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        report = database.report_user(
+            reporter_id=req.reporter_id,
+            reported_id=req.target_user_id,
+            reason=req.reason,
+            details=req.details,
+            also_block=req.also_block,
+        )
+        return {"report": report}
+
+    # --- Web Push & Scheduled Reminder Dispatcher ---
+    @app.get("/push/vapid-public-key")
+    def get_vapid_public_key() -> dict[str, str]:
+        svc = _get_push_service()
+        return {"public_key": svc.public_key_b64}
+
+    @app.post("/push/subscribe")
+    def subscribe_web_push(req: PushSubscribeRequest) -> dict[str, Any]:
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        sub = database.save_push_subscription(
+            user_id=req.user_id,
+            endpoint=req.endpoint,
+            p256dh=req.p256dh,
+            auth=req.auth,
+            user_agent=req.user_agent,
+        )
+        return {"subscription": sub}
+
+    @app.post("/users/{user_id}/push-test")
+    def send_test_push(user_id: str) -> dict[str, Any]:
+        user = database.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        subs = database.list_push_subscriptions(user_id)
+        if not subs:
+            return {"sent_count": 0, "reason": "no_subscriptions"}
+        svc = _get_push_service()
+        sent = 0
+        for s in subs:
+            res = svc.send_notification(
+                subscription=s,
+                title="Virtual Mum ❤️",
+                body=f"أهلاً {user['display_name']}! إشعارات المتصفح شغالة بنجاح 🔔",
+                url="/",
+                tag="virtual-mum-test",
+            )
+            if res["sent"]:
+                sent += 1
+            elif res.get("gone"):
+                database.delete_push_subscription_by_endpoint(s["endpoint"])
+        return {"sent_count": sent, "subscriptions_checked": len(subs)}
+
+    def _run_due_dispatch(request: Request) -> dict[str, Any]:
+        secret = cfg.effective_cron_secret
+        if secret:
+            auth_header = (request.headers.get("authorization") or "").strip()
+            query_secret = (request.query_params.get("secret") or "").strip()
+            if auth_header != f"Bearer {secret}" and query_secret != secret:
+                raise HTTPException(status_code=401, detail="Unauthorized cron trigger.")
+        due_reminders = database.list_due_reminders()
+        svc = _get_push_service()
+        push_sent = 0
+        email_sent = 0
+        for rem in due_reminders:
+            user = database.get_user(rem["user_id"])
+            if not user:
+                continue
+            subs = database.list_push_subscriptions(user["id"])
+            for s in subs:
+                title = (
+                    f"🔥 اصحى يا {user['display_name']}!"
+                    if user.get("baseline_role") == "roasting_mum"
+                    else f"⏰ تذكير من Virtual Mum"
+                )
+                res = svc.send_notification(
+                    subscription=s,
+                    title=title,
+                    body=rem["title"],
+                    url="/",
+                    tag=f"rem-{rem['id']}",
+                )
+                if res["sent"]:
+                    push_sent += 1
+                elif res.get("gone"):
+                    database.delete_push_subscription_by_endpoint(s["endpoint"])
+            if user.get("email_notifications") and not rem.get("email_sent_at"):
+                eres = email_svc.send_reminder_email(
+                    user=user,
+                    reminder=rem,
+                    app_url=_request_origin(request),
+                    is_manual_nudge=True,
+                )
+                if eres.get("sent"):
+                    email_sent += 1
+                    database.mark_reminder_email_sent(rem["id"])
+            database.mark_reminder_push_sent(rem["id"])
+        return {
+            "due_processed": len(due_reminders),
+            "push_sent": push_sent,
+            "email_sent": email_sent,
+        }
+
+    @app.api_route("/cron/dispatch-due", methods=["GET", "POST"])
+    def dispatch_due_reminders(request: Request) -> dict[str, Any]:
+        return _run_due_dispatch(request)
+
+    # --- Daily Brief, Mood Journal, Weekly Insights & Habits ---
+    @app.get("/users/{user_id}/daily-brief")
+    def get_daily_brief(user_id: str) -> dict[str, Any]:
+        user = database.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        now_local = datetime.now(timezone.utc) + timedelta(
+            minutes=int(user.get("timezone_offset_minutes", 120))
+        )
+        is_morning = 5 <= now_local.hour < 15
+        reminders = database.list_reminders(user_id)
+        pending = [r for r in reminders if r["status"] in {"pending", "snoozed"}]
+        habits = database.list_habits(user_id)
+        top_streak = max((int(h["current_streak"]) for h in habits), default=0)
+        name = user["display_name"]
+        role = user.get("baseline_role", "warm_companion")
+
+        if is_morning:
+            if role == "roasting_mum":
+                headline = f"صباح الفل يا {name}! يلا فكّنا من النوم 🔥"
+                message = (
+                    f"عندك {len(pending)} مهام منتظراك وأعلى سلسلة عادات {top_streak} يوم — "
+                    "ابدأ بأصغر خطوة دلوقتي بدل ما تسوّف!"
+                )
+            else:
+                headline = f"صباح الخير يا {name} ☀️"
+                message = (
+                    f"يومك قدامك! لديك {len(pending)} مهام نشطة"
+                    + (f" وسلسلة عادات {top_streak} أيام 🔥." if top_streak > 0 else "، وأنا معاك خطوة بخطوة ❤️.")
+                )
+            checkin_question = "إيه أهم حاجة حابب تنجزها النهارده؟"
+        else:
+            if role == "roasting_mum":
+                headline = f"مساء النشاط يا {name} 🌙"
+                message = (
+                    f"باقي {len(pending)} مهام مفتوحة — خلّصت اللي عليك النهارده ولا قضّيتها فرجة؟ 😂"
+                )
+            else:
+                headline = f"مساء الهدوء يا {name} 🌙"
+                message = (
+                    "يومك كان عامل إزاي النهارده؟ سجل مزاجك السريع وبص على تذكيراتك قبل ما ترتاح."
+                )
+            checkin_question = "كيف كان يومك ومشاعرك النهارده؟"
+
+        return {
+            "period": "morning" if is_morning else "evening",
+            "headline": headline,
+            "message": message,
+            "checkin_question": checkin_question,
+            "pending_reminders_count": len(pending),
+            "pending_reminders": pending[:5],
+            "habits_count": len(habits),
+            "top_streak": top_streak,
+        }
+
+    @app.post("/moods")
+    def create_mood_log(req: MoodLogCreateRequest) -> dict[str, Any]:
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"mood": database.add_mood_log(req.user_id, req.mood, req.energy, req.note)}
+
+    @app.get("/users/{user_id}/moods")
+    def list_mood_logs(user_id: str) -> dict[str, Any]:
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"moods": database.list_mood_logs(user_id)}
+
+    @app.get("/users/{user_id}/insights/weekly")
+    def weekly_insights(user_id: str) -> dict[str, Any]:
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"insights": database.get_weekly_insights(user_id)}
+
+    @app.post("/habits")
+    def create_habit(req: HabitCreateRequest) -> dict[str, Any]:
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"habit": database.create_habit(req.user_id, req.title, req.frequency)}
+
+    @app.get("/users/{user_id}/habits")
+    def list_habits(user_id: str) -> dict[str, Any]:
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"habits": database.list_habits(user_id)}
+
+    @app.post("/habits/{habit_id}/checkin")
+    def checkin_habit(
+        habit_id: str, req: HabitCheckinRequest | None = None
+    ) -> dict[str, Any]:
+        updated = database.checkin_habit(
+            habit_id, req.local_date if req else None
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Habit not found")
+        return {"habit": updated}
+
+    @app.delete("/habits/{habit_id}")
+    def delete_habit(habit_id: str) -> dict[str, Any]:
+        if not database.delete_habit(habit_id):
+            raise HTTPException(status_code=404, detail="Habit not found")
+        return {"deleted": True}
+
+    # --- Admin / Project Defense Analytics ---
+    @app.get("/admin/analytics")
+    def admin_analytics() -> dict[str, Any]:
+        return {"analytics": database.get_analytics_summary()}
 
     @app.get("/users/{user_id}/friends")
     def list_friends(user_id: str) -> dict[str, Any]:

@@ -5,17 +5,20 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/voice_helper.dart';
 
 class SafetySocialScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
   final void Function(UserProfile updated) onUserUpdated;
+  final VoidCallback? onAccountDeleted;
 
   const SafetySocialScreen({
     super.key,
     required this.apiClient,
     required this.user,
     required this.onUserUpdated,
+    this.onAccountDeleted,
   });
 
   @override
@@ -27,12 +30,16 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   List<NearbyUserModel> _nearbyUsers = [];
   List<FriendshipModel> _friendships = [];
   List<SharedGoalModel> _goals = [];
+  List<BlockedUserModel> _blockedUsers = [];
   Map<String, dynamic>? _lastSosResult;
+  Map<String, dynamic>? _analytics;
   bool _loading = true;
   bool _sosSending = false;
   bool _radarLoading = false;
   late bool _locationConsent;
   late bool _radarOptIn;
+  late bool _ageVerified18;
+  late bool _radarNightHide;
   final _goalCtrl = TextEditingController();
 
   // Default fallback coordinates (Cairo) used only if device GPS is unavailable in emulator/desktop
@@ -44,6 +51,8 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     super.initState();
     _locationConsent = widget.user.locationConsent;
     _radarOptIn = widget.user.radarOptIn;
+    _ageVerified18 = widget.user.ageVerified18;
+    _radarNightHide = widget.user.radarNightHide;
     _loadAll();
   }
 
@@ -78,12 +87,14 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
         widget.apiClient.getEmergencyContacts(widget.user.id),
         widget.apiClient.listFriends(widget.user.id),
         widget.apiClient.listGoals(widget.user.id),
+        widget.apiClient.listBlockedUsers(widget.user.id),
       ]);
       if (mounted) {
         setState(() {
           _contacts = results[0] as List<EmergencyContactModel>;
           _friendships = results[1] as List<FriendshipModel>;
           _goals = results[2] as List<SharedGoalModel>;
+          _blockedUsers = results[3] as List<BlockedUserModel>;
           _loading = false;
         });
       }
@@ -102,12 +113,191 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   }
 
   Future<void> _toggleRadarOptIn(bool val) async {
+    if (val && !_ageVerified18) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('يرجى تفعيل تأكيد العمر (18+) أولاً لحماية الأمان في الرادار.'),
+        ),
+      );
+      return;
+    }
     final updated = await widget.apiClient.updateConsents(
       widget.user.id,
       radarOptIn: val,
     );
     setState(() => _radarOptIn = updated.radarOptIn);
     widget.onUserUpdated(updated);
+  }
+
+  Future<void> _toggleAgeVerified(bool val) async {
+    final updated = await widget.apiClient.updateConsents(
+      widget.user.id,
+      ageVerified18: val,
+      radarOptIn: val ? _radarOptIn : false,
+    );
+    setState(() {
+      _ageVerified18 = updated.ageVerified18;
+      _radarOptIn = updated.radarOptIn;
+    });
+    widget.onUserUpdated(updated);
+  }
+
+  Future<void> _toggleNightHide(bool val) async {
+    final updated = await widget.apiClient.updateConsents(
+      widget.user.id,
+      radarNightHide: val,
+    );
+    setState(() => _radarNightHide = updated.radarNightHide);
+    widget.onUserUpdated(updated);
+  }
+
+  Future<void> _blockUser(NearbyUserModel u) async {
+    await widget.apiClient.blockRadarUser(
+      userId: widget.user.id,
+      targetUserId: u.userId,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم حظر ${u.displayName} وإخفاؤه من الرادار.')),
+      );
+    }
+    await _loadAll();
+    await _scanRadar();
+  }
+
+  Future<void> _reportUser(NearbyUserModel u) async {
+    String selectedReason = 'مضايقة أو إزعاج';
+    final detailsCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('إبلاغ عن ${u.displayName}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: selectedReason,
+                decoration: const InputDecoration(labelText: 'السبب'),
+                items: const [
+                  DropdownMenuItem(value: 'مضايقة أو إزعاج', child: Text('مضايقة أو إزعاج')),
+                  DropdownMenuItem(value: 'انتحال أو حساب مزيف', child: Text('انتحال أو حساب مزيف')),
+                  DropdownMenuItem(value: 'انتهاك خصوصية / تتبع', child: Text('انتهاك خصوصية / تتبع')),
+                  DropdownMenuItem(value: 'محتوى غير لائق', child: Text('محتوى غير لائق')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setDialogState(() => selectedReason = v);
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: detailsCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(labelText: 'تفاصيل إضافية (اختياري)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('إرسال البلاغ وحظره'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      await widget.apiClient.reportRadarUser(
+        reporterId: widget.user.id,
+        targetUserId: u.userId,
+        reason: selectedReason,
+        details: detailsCtrl.text.trim().isEmpty ? null : detailsCtrl.text.trim(),
+        alsoBlock: true,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم استلام البلاغ وحظر الحساب لحمايتك ✅')),
+        );
+      }
+      await _loadAll();
+      await _scanRadar();
+    }
+  }
+
+  Future<void> _exportMyData() async {
+    try {
+      final rawJson = await widget.apiClient.exportUserDataRaw(widget.user.id);
+      final downloaded = downloadJsonFile('virtual_mum_data.json', rawJson);
+      if (mounted) {
+        if (downloaded) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تم تحميل ملف بياناتك (JSON) ✅')),
+          );
+        } else {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('نسخة بياناتك (JSON)'),
+              content: SingleChildScrollView(
+                child: SelectableText(rawJson, style: const TextStyle(fontSize: 11)),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إغلاق'),
+                ),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تصدير البيانات: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteAccount() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف الحساب نهائياً؟'),
+        content: const Text(
+          'سيتم مسح حسابك، محادثاتك، ذكرياتك، وتذكيراتك نهائياً من قاعدة البيانات ولا يمكن التراجع.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('نعم، احذف كل بياناتي'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await widget.apiClient.deleteUserAccount(widget.user.id);
+    if (mounted) {
+      widget.onAccountDeleted?.call();
+    }
+  }
+
+  Future<void> _loadAnalytics() async {
+    try {
+      final stats = await widget.apiClient.getAdminAnalytics();
+      if (mounted) setState(() => _analytics = stats);
+    } catch (_) {}
   }
 
   Future<void> _addEmergencyContactDialog() async {
@@ -233,13 +423,20 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     setState(() => _radarLoading = true);
     try {
       await _refreshGps();
-      await widget.apiClient.updateRadarPresence(
+      final presence = await widget.apiClient.updateRadarPresence(
         userId: widget.user.id,
         latitude: _lat,
         longitude: _lon,
         currentGoal: _goalCtrl.text.trim().isEmpty ? null : _goalCtrl.text.trim(),
         isVisible: true,
       );
+      if (mounted && presence['hidden_for_night_privacy'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('الإخفاء الليلي التلقائي مفعّل (11م – 6ص) لحماية خصوصيتك 🌙'),
+          ),
+        );
+      }
       final nearby = await widget.apiClient.discoverNearby(
         userId: widget.user.id,
         latitude: _lat,
@@ -450,12 +647,26 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
+                    title: const Text('أؤكد أن عمري 18 عاماً فأكثر'),
+                    subtitle: const Text('مطلوب لأمان رادار الأصدقاء'),
+                    value: _ageVerified18,
+                    onChanged: _toggleAgeVerified,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
                     title: const Text('تفعيل الظهور في رادار الأصدقاء'),
                     subtitle: const Text(
                       'يُعرض القرب التقريبي فقط (~500m)؛ الموقع الدقيق يتطلب قبول الصداقة وموافقة مزدوجة',
                     ),
                     value: _radarOptIn,
                     onChanged: _toggleRadarOptIn,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('إخفاء الرادار تلقائياً بالليل (11م – 6ص)'),
+                    subtitle: const Text('حماية تلقائية ضد التتبع الليلي'),
+                    value: _radarNightHide,
+                    onChanged: _toggleNightHide,
                   ),
                   Row(
                     children: [
@@ -500,8 +711,12 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         subtitle: Text(
                           u.currentGoal ?? 'متصل عبر Virtual Mum',
                         ),
-                        trailing: u.friendshipStatus == 'none'
-                            ? OutlinedButton(
+                        trailing: Wrap(
+                          spacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (u.friendshipStatus == 'none')
+                              OutlinedButton(
                                 onPressed: () async {
                                   await widget.apiClient.sendFriendRequest(
                                     requesterId: widget.user.id,
@@ -511,7 +726,44 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                 },
                                 child: const Text('طلب صداقة'),
                               )
-                            : Chip(label: Text(u.friendshipStatus)),
+                            else
+                              Chip(label: Text(u.friendshipStatus)),
+                            IconButton(
+                              tooltip: 'حظر',
+                              icon: const Icon(Icons.block, size: 18, color: AppTheme.danger),
+                              onPressed: () => _blockUser(u),
+                            ),
+                            IconButton(
+                              tooltip: 'إبلاغ',
+                              icon: const Icon(Icons.flag_outlined, size: 18, color: Colors.amber),
+                              onPressed: () => _reportUser(u),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (_blockedUsers.isNotEmpty) ...[
+                    const Divider(height: 20),
+                    const Text(
+                      'المستخدمون المحظورون:',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    ..._blockedUsers.map(
+                      (b) => ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(b.displayName),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            await widget.apiClient.unblockRadarUser(
+                              userId: widget.user.id,
+                              targetUserId: b.blockedId,
+                            );
+                            await _loadAll();
+                          },
+                          child: const Text('إلغاء الحظر'),
+                        ),
                       ),
                     ),
                   ],
@@ -596,6 +848,68 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         title: Text(g.title),
                         subtitle: Text(g.category),
                       ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // --- Privacy Rights & System Analytics Card ---
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.verified_user_outlined, color: AppTheme.teal),
+                      SizedBox(width: 8),
+                      Text(
+                        'الخصوصية، بياناتك، وإحصائيات النظام',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _exportMyData,
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: const Text('تصدير بياناتي JSON'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _loadAnalytics,
+                        icon: const Icon(Icons.analytics_outlined, size: 18),
+                        label: const Text('إحصائيات النظام (Analytics)'),
+                      ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+                        onPressed: _deleteAccount,
+                        icon: const Icon(Icons.delete_forever_rounded, size: 18),
+                        label: const Text('حذف حسابي نهائياً'),
+                      ),
+                    ],
+                  ),
+                  if (_analytics != null) ...[
+                    const Divider(height: 20),
+                    Text(
+                      'المستخدمون: ${_analytics!['total_users']} • الرسائل: ${_analytics!['total_messages']} • التذكيرات: ${_analytics!['total_reminders']} • اشتراكات Push: ${_analytics!['push_subscriptions']}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'استدعاءات AI: ${_analytics!['ai_calls_recorded']} • نسبة Fallback: ${_analytics!['fallback_rate_percent']}% • متوسط السرعة: ${_analytics!['average_ai_latency_ms']} ms',
+                      style: const TextStyle(fontSize: 12, color: AppTheme.teal),
+                    ),
+                    Text(
+                      'استخدام الموديلات: ${_analytics!['models_usage']}',
+                      style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
                     ),
                   ],
                 ],

@@ -34,6 +34,20 @@ def approximate_distance_bucket(meters: float) -> str:
     return f"~{km} km"
 
 
+def is_night_privacy_active(
+    *,
+    radar_night_hide: bool,
+    timezone_offset_minutes: int = 120,
+    now_utc: datetime | None = None,
+) -> bool:
+    """Auto-hide users from Friend Radar between 23:00 and 06:00 local time."""
+    if not radar_night_hide:
+        return False
+    now = now_utc or datetime.now(timezone.utc)
+    local_dt = now + timedelta(minutes=int(timezone_offset_minutes))
+    return local_dt.hour >= 23 or local_dt.hour < 6
+
+
 class RadarService:
     """Manages opt-in nearby discovery, friend requests, and mutual time-boxed location sharing."""
 
@@ -47,6 +61,8 @@ class RadarService:
         longitude: float,
         current_goal: str | None,
         is_visible: bool,
+        *,
+        now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         user = self.db.get_user(user_id)
         if not user:
@@ -55,13 +71,25 @@ class RadarService:
             raise PermissionError(
                 "User must enable radar_opt_in consent before appearing on Friend Radar."
             )
-        return self.db.upsert_radar_location(
+        if is_visible and not user.get("age_verified_18"):
+            raise PermissionError(
+                "Age confirmation (18+) is required before appearing on Friend Radar."
+            )
+        night_hidden = is_visible and is_night_privacy_active(
+            radar_night_hide=bool(user.get("radar_night_hide", True)),
+            timezone_offset_minutes=int(user.get("timezone_offset_minutes", 120)),
+            now_utc=now_utc,
+        )
+        effective_visible = bool(is_visible and not night_hidden)
+        res = self.db.upsert_radar_location(
             user_id=user_id,
             latitude=latitude,
             longitude=longitude,
             current_goal=current_goal,
-            is_visible=is_visible,
+            is_visible=effective_visible,
         )
+        res["hidden_for_night_privacy"] = night_hidden
+        return res
 
     def discover_nearby(
         self,
@@ -69,16 +97,20 @@ class RadarService:
         latitude: float,
         longitude: float,
         radius_km: float = 5.0,
+        *,
+        now_utc: datetime | None = None,
     ) -> list[dict[str, Any]]:
         user = self.db.get_user(user_id)
         if not user:
             raise KeyError("User not found.")
         if not user["radar_opt_in"]:
             raise PermissionError("Enable radar_opt_in to discover nearby users.")
+        if not user.get("age_verified_18"):
+            raise PermissionError("Age confirmation (18+) is required for Friend Radar.")
 
         friendships = self.db.list_friendships(user_id)
         friend_map: dict[str, dict[str, Any]] = {}
-        now = datetime.now(timezone.utc)
+        now = now_utc or datetime.now(timezone.utc)
         for f in friendships:
             other_id = (
                 f["addressee_id"]
@@ -89,6 +121,12 @@ class RadarService:
 
         nearby: list[dict[str, Any]] = []
         for candidate in self.db.list_visible_radar_users(exclude_user_id=user_id):
+            if is_night_privacy_active(
+                radar_night_hide=bool(candidate.get("radar_night_hide", 1)),
+                timezone_offset_minutes=int(candidate.get("timezone_offset_minutes", 120)),
+                now_utc=now,
+            ):
+                continue
             dist_m = haversine_meters(
                 latitude, longitude, candidate["latitude"], candidate["longitude"]
             )

@@ -23,6 +23,9 @@ class UserCreateRequest(BaseModel):
     email: Optional[str] = Field(default=None, max_length=254)
     notification_email: Optional[str] = Field(default=None, max_length=254)
     email_notifications: bool = False
+    age_verified_18: bool = False
+    radar_night_hide: bool = True
+    timezone_offset_minutes: int = Field(default=120, ge=-720, le=840)
 
 
 class EmailNotificationSettingsRequest(BaseModel):
@@ -38,6 +41,47 @@ class UserUpdateConsentRequest(BaseModel):
     radar_opt_in: Optional[bool] = None
     incognito_default: Optional[bool] = None
     location_consent: Optional[bool] = None
+    age_verified_18: Optional[bool] = None
+    radar_night_hide: Optional[bool] = None
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+
+
+class PushSubscribeRequest(BaseModel):
+    user_id: str
+    endpoint: str = Field(..., min_length=10, max_length=2000)
+    p256dh: str = Field(..., min_length=10, max_length=512)
+    auth: str = Field(..., min_length=6, max_length=256)
+    user_agent: Optional[str] = Field(default=None, max_length=300)
+
+
+class RadarBlockRequest(BaseModel):
+    user_id: str
+    target_user_id: str
+
+
+class RadarReportRequest(BaseModel):
+    reporter_id: str
+    target_user_id: str
+    reason: str = Field(..., min_length=2, max_length=120)
+    details: Optional[str] = Field(default=None, max_length=1000)
+    also_block: bool = True
+
+
+class MoodLogCreateRequest(BaseModel):
+    user_id: str
+    mood: Literal["happy", "calm", "stressed", "tired", "sad"]
+    energy: int = Field(default=3, ge=1, le=5)
+    note: Optional[str] = Field(default=None, max_length=400)
+
+
+class HabitCreateRequest(BaseModel):
+    user_id: str
+    title: str = Field(..., min_length=1, max_length=160)
+    frequency: Literal["daily", "weekly"] = "daily"
+
+
+class HabitCheckinRequest(BaseModel):
+    local_date: Optional[str] = Field(default=None, max_length=20)
 
 
 class PersonaBaselineUpdateRequest(BaseModel):

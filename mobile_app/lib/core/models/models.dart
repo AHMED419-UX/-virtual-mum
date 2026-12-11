@@ -13,6 +13,9 @@ class UserProfile {
   final String? avatarUrl;
   final String? notificationEmail;
   final bool emailNotifications;
+  final bool ageVerified18;
+  final bool radarNightHide;
+  final int timezoneOffsetMinutes;
 
   const UserProfile({
     required this.id,
@@ -27,6 +30,9 @@ class UserProfile {
     this.avatarUrl,
     this.notificationEmail,
     this.emailNotifications = false,
+    this.ageVerified18 = false,
+    this.radarNightHide = true,
+    this.timezoneOffsetMinutes = 120,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -43,6 +49,9 @@ class UserProfile {
       avatarUrl: json['avatar_url'] as String?,
       notificationEmail: json['notification_email'] as String?,
       emailNotifications: (json['email_notifications'] as bool?) ?? false,
+      ageVerified18: (json['age_verified_18'] as bool?) ?? false,
+      radarNightHide: (json['radar_night_hide'] as bool?) ?? true,
+      timezoneOffsetMinutes: (json['timezone_offset_minutes'] as int?) ?? 120,
     );
   }
 }
@@ -308,6 +317,150 @@ class SharedGoalModel {
       title: json['title'] as String,
       category: (json['category'] as String?) ?? 'study',
       completed: (json['completed'] as bool?) ?? false,
+    );
+  }
+}
+
+class BlockedUserModel {
+  final String blockedId;
+  final String displayName;
+  final String createdAt;
+
+  const BlockedUserModel({
+    required this.blockedId,
+    required this.displayName,
+    required this.createdAt,
+  });
+
+  factory BlockedUserModel.fromJson(Map<String, dynamic> json) {
+    return BlockedUserModel(
+      blockedId: (json['blocked_id'] as String?) ?? '',
+      displayName: (json['display_name'] as String?) ?? 'مستخدم',
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+}
+
+class MoodLogModel {
+  final String id;
+  final String mood;
+  final int energy;
+  final String? note;
+  final String createdAt;
+
+  const MoodLogModel({
+    required this.id,
+    required this.mood,
+    required this.energy,
+    this.note,
+    required this.createdAt,
+  });
+
+  factory MoodLogModel.fromJson(Map<String, dynamic> json) {
+    return MoodLogModel(
+      id: (json['id'] as String?) ?? '',
+      mood: (json['mood'] as String?) ?? 'calm',
+      energy: (json['energy'] as int?) ?? 3,
+      note: json['note'] as String?,
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+}
+
+class HabitModel {
+  final String id;
+  final String title;
+  final String frequency;
+  final int currentStreak;
+  final int bestStreak;
+  final String? lastCheckinDate;
+
+  const HabitModel({
+    required this.id,
+    required this.title,
+    required this.frequency,
+    required this.currentStreak,
+    required this.bestStreak,
+    this.lastCheckinDate,
+  });
+
+  factory HabitModel.fromJson(Map<String, dynamic> json) {
+    return HabitModel(
+      id: (json['id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      frequency: (json['frequency'] as String?) ?? 'daily',
+      currentStreak: (json['current_streak'] as int?) ?? 0,
+      bestStreak: (json['best_streak'] as int?) ?? 0,
+      lastCheckinDate: json['last_checkin_date'] as String?,
+    );
+  }
+}
+
+class DailyBriefModel {
+  final String period;
+  final String headline;
+  final String message;
+  final String checkinQuestion;
+  final int pendingRemindersCount;
+  final int habitsCount;
+  final int topStreak;
+
+  const DailyBriefModel({
+    required this.period,
+    required this.headline,
+    required this.message,
+    required this.checkinQuestion,
+    required this.pendingRemindersCount,
+    required this.habitsCount,
+    required this.topStreak,
+  });
+
+  factory DailyBriefModel.fromJson(Map<String, dynamic> json) {
+    return DailyBriefModel(
+      period: (json['period'] as String?) ?? 'morning',
+      headline: (json['headline'] as String?) ?? '',
+      message: (json['message'] as String?) ?? '',
+      checkinQuestion: (json['checkin_question'] as String?) ?? '',
+      pendingRemindersCount: (json['pending_reminders_count'] as int?) ?? 0,
+      habitsCount: (json['habits_count'] as int?) ?? 0,
+      topStreak: (json['top_streak'] as int?) ?? 0,
+    );
+  }
+}
+
+class WeeklyInsightsModel {
+  final int completedReminders7d;
+  final int pendingRemindersTotal;
+  final String? mostProductiveDay;
+  final int moodCheckins7d;
+  final Map<String, dynamic> moodBreakdown;
+  final double? averageEnergy7d;
+  final int bestHabitStreak;
+  final int activeHabitsCount;
+
+  const WeeklyInsightsModel({
+    required this.completedReminders7d,
+    required this.pendingRemindersTotal,
+    this.mostProductiveDay,
+    required this.moodCheckins7d,
+    required this.moodBreakdown,
+    this.averageEnergy7d,
+    required this.bestHabitStreak,
+    required this.activeHabitsCount,
+  });
+
+  factory WeeklyInsightsModel.fromJson(Map<String, dynamic> json) {
+    return WeeklyInsightsModel(
+      completedReminders7d: (json['completed_reminders_7d'] as int?) ?? 0,
+      pendingRemindersTotal: (json['pending_reminders_total'] as int?) ?? 0,
+      mostProductiveDay: json['most_productive_day'] as String?,
+      moodCheckins7d: (json['mood_checkins_7d'] as int?) ?? 0,
+      moodBreakdown: Map<String, dynamic>.from(
+        (json['mood_breakdown'] as Map<dynamic, dynamic>?) ?? const {},
+      ),
+      averageEnergy7d: (json['average_energy_7d'] as num?)?.toDouble(),
+      bestHabitStreak: (json['best_habit_streak'] as int?) ?? 0,
+      activeHabitsCount: (json['active_habits_count'] as int?) ?? 0,
     );
   }
 }

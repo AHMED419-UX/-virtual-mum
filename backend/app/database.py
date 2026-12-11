@@ -1,7 +1,7 @@
 """Real persistence layer supporting both SQLite (local) and PostgreSQL (cloud) with semantic vector search."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import sqlite3
@@ -111,6 +111,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         avatar_url TEXT,
         notification_email TEXT,
         email_notifications INTEGER NOT NULL DEFAULT 0,
+        age_verified_18 INTEGER NOT NULL DEFAULT 0,
+        radar_night_hide INTEGER NOT NULL DEFAULT 1,
+        timezone_offset_minutes INTEGER NOT NULL DEFAULT 120,
         created_at TEXT NOT NULL
     )
     """,
@@ -147,6 +150,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         pass_count INTEGER NOT NULL DEFAULT 0,
         followup_sent INTEGER NOT NULL DEFAULT 0,
         email_sent_at TEXT,
+        push_sent_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -216,6 +220,76 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(user_id, endpoint)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_blocks (
+        id TEXT PRIMARY KEY,
+        blocker_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        blocked_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        UNIQUE(blocker_id, blocked_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_reports (
+        id TEXT PRIMARY KEY,
+        reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reported_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL,
+        details TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS mood_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        mood TEXT NOT NULL,
+        energy INTEGER NOT NULL DEFAULT 3,
+        note TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS habits (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        frequency TEXT NOT NULL DEFAULT 'daily',
+        current_streak INTEGER NOT NULL DEFAULT 0,
+        best_streak INTEGER NOT NULL DEFAULT 0,
+        last_checkin_date TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS api_events (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        model_name TEXT,
+        used_fallback INTEGER NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -271,7 +345,11 @@ class Database:
             ("users", "avatar_url", "TEXT"),
             ("users", "notification_email", "TEXT"),
             ("users", "email_notifications", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "age_verified_18", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "radar_night_hide", "INTEGER NOT NULL DEFAULT 1"),
+            ("users", "timezone_offset_minutes", "INTEGER NOT NULL DEFAULT 120"),
             ("reminders", "email_sent_at", "TEXT"),
+            ("reminders", "push_sent_at", "TEXT"),
         )
         if self._is_postgres:
             for table, column, ddl_type in migrations:
@@ -355,6 +433,15 @@ class Database:
             "avatar_url": row.get("avatar_url"),
             "notification_email": row.get("notification_email") or row.get("email"),
             "email_notifications": bool(row.get("email_notifications")),
+            "age_verified_18": bool(row.get("age_verified_18")),
+            "radar_night_hide": bool(
+                1 if row.get("radar_night_hide") is None else row.get("radar_night_hide")
+            ),
+            "timezone_offset_minutes": int(
+                120
+                if row.get("timezone_offset_minutes") is None
+                else row.get("timezone_offset_minutes")
+            ),
             "created_at": row["created_at"],
         }
 
@@ -372,6 +459,9 @@ class Database:
         avatar_url: str | None = None,
         notification_email: str | None = None,
         email_notifications: bool = False,
+        age_verified_18: bool = False,
+        radar_night_hide: bool = True,
+        timezone_offset_minutes: int = 120,
     ) -> dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = utc_now_iso()
@@ -389,9 +479,10 @@ class Database:
                     id, display_name, locale, baseline_role,
                     radar_opt_in, incognito_default, location_consent,
                     email, google_sub, avatar_url, notification_email, email_notifications,
+                    age_verified_18, radar_night_hide, timezone_offset_minutes,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -406,6 +497,9 @@ class Database:
                     avatar_url,
                     norm_notif,
                     int(email_notifications),
+                    int(age_verified_18),
+                    int(radar_night_hide),
+                    int(timezone_offset_minutes),
                     now,
                 ),
             )
@@ -574,6 +668,9 @@ class Database:
         radar_opt_in: bool | None = None,
         incognito_default: bool | None = None,
         location_consent: bool | None = None,
+        age_verified_18: bool | None = None,
+        radar_night_hide: bool | None = None,
+        timezone_offset_minutes: int | None = None,
     ) -> dict[str, Any] | None:
         user = self.get_user(user_id)
         if not user:
@@ -581,14 +678,30 @@ class Database:
         new_radar = user["radar_opt_in"] if radar_opt_in is None else radar_opt_in
         new_incog = user["incognito_default"] if incognito_default is None else incognito_default
         new_loc = user["location_consent"] if location_consent is None else location_consent
+        new_age = user["age_verified_18"] if age_verified_18 is None else age_verified_18
+        new_night = user["radar_night_hide"] if radar_night_hide is None else radar_night_hide
+        new_tz = (
+            user["timezone_offset_minutes"]
+            if timezone_offset_minutes is None
+            else timezone_offset_minutes
+        )
         with self._conn() as conn:
             conn.execute(
                 """
                 UPDATE users
-                SET radar_opt_in = ?, incognito_default = ?, location_consent = ?
+                SET radar_opt_in = ?, incognito_default = ?, location_consent = ?,
+                    age_verified_18 = ?, radar_night_hide = ?, timezone_offset_minutes = ?
                 WHERE id = ?
                 """,
-                (int(new_radar), int(new_incog), int(new_loc), user_id),
+                (
+                    int(new_radar),
+                    int(new_incog),
+                    int(new_loc),
+                    int(new_age),
+                    int(new_night),
+                    int(new_tz),
+                    user_id,
+                ),
             )
             if not new_radar:
                 conn.execute(
@@ -924,6 +1037,7 @@ class Database:
                 "pass_count": r["pass_count"],
                 "followup_sent": bool(r["followup_sent"]),
                 "email_sent_at": r.get("email_sent_at"),
+                "push_sent_at": r.get("push_sent_at"),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -993,6 +1107,39 @@ class Database:
                 (now, now, reminder_id),
             )
         return self.get_reminder(reminder_id)
+
+    def mark_reminder_push_sent(self, reminder_id: str) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE reminders SET push_sent_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, reminder_id),
+            )
+        return self.get_reminder(reminder_id)
+
+    def list_due_reminders(self, now_utc: datetime | None = None) -> list[dict[str, Any]]:
+        """Return active reminders whose due_at timestamp is <= now and have not been pushed yet."""
+        now = now_utc or datetime.now(timezone.utc)
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM reminders
+                WHERE status IN ('pending', 'snoozed') AND push_sent_at IS NULL
+                ORDER BY due_at ASC
+                """
+            ).fetchall()
+        due: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                parsed = datetime.fromisoformat(str(r["due_at"]).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                if parsed <= now:
+                    if (rem := self.get_reminder(r["id"])) is not None:
+                        due.append(rem)
+            except Exception:
+                continue
+        return due
 
     # --- Emergency Contacts & SOS ---
     def add_emergency_contact(
@@ -1107,14 +1254,111 @@ class Database:
         with self._conn() as conn:
             rows = conn.execute(
                 """
-                SELECT r.user_id, r.latitude, r.longitude, r.current_goal, r.updated_at, u.display_name, u.radar_opt_in
+                SELECT r.user_id, r.latitude, r.longitude, r.current_goal, r.updated_at,
+                       u.display_name, u.radar_opt_in, u.age_verified_18,
+                       u.radar_night_hide, u.timezone_offset_minutes
                 FROM radar_locations r
                 JOIN users u ON u.id = r.user_id
-                WHERE r.is_visible = 1 AND u.radar_opt_in = 1 AND r.user_id != ?
+                WHERE r.is_visible = 1
+                  AND u.radar_opt_in = 1
+                  AND u.age_verified_18 = 1
+                  AND r.user_id != ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM user_blocks b
+                      WHERE (b.blocker_id = ? AND b.blocked_id = r.user_id)
+                         OR (b.blocker_id = r.user_id AND b.blocked_id = ?)
+                  )
                 """,
-                (exclude_user_id,),
+                (exclude_user_id, exclude_user_id, exclude_user_id),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- Radar Safety (Block & Report) ---
+    def is_blocked_pair(self, user_a: str, user_b: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM user_blocks
+                WHERE (blocker_id = ? AND blocked_id = ?)
+                   OR (blocker_id = ? AND blocked_id = ?)
+                """,
+                (user_a, user_b, user_b, user_a),
+            ).fetchone()
+        return row is not None
+
+    def block_user(self, blocker_id: str, blocked_id: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        bid = str(uuid.uuid4())
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_blocks (id, blocker_id, blocked_id, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(blocker_id, blocked_id) DO NOTHING
+                """,
+                (bid, blocker_id, blocked_id, now),
+            )
+            conn.execute(
+                """
+                DELETE FROM friendships
+                WHERE (requester_id = ? AND addressee_id = ?)
+                   OR (requester_id = ? AND addressee_id = ?)
+                """,
+                (blocker_id, blocked_id, blocked_id, blocker_id),
+            )
+        return {"blocker_id": blocker_id, "blocked_id": blocked_id, "created_at": now}
+
+    def unblock_user(self, blocker_id: str, blocked_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?",
+                (blocker_id, blocked_id),
+            )
+            return cur.rowcount > 0
+
+    def list_blocked_users(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT b.id, b.blocked_id, b.created_at, u.display_name
+                FROM user_blocks b
+                JOIN users u ON u.id = b.blocked_id
+                WHERE b.blocker_id = ?
+                ORDER BY b.created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def report_user(
+        self,
+        *,
+        reporter_id: str,
+        reported_id: str,
+        reason: str,
+        details: str | None = None,
+        also_block: bool = True,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_reports (id, reporter_id, reported_id, reason, details, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (rid, reporter_id, reported_id, reason.strip(), details, now),
+            )
+        if also_block:
+            self.block_user(reporter_id, reported_id)
+        return {
+            "id": rid,
+            "reporter_id": reporter_id,
+            "reported_id": reported_id,
+            "reason": reason.strip(),
+            "blocked": also_block,
+            "created_at": now,
+        }
 
     def get_radar_location(self, user_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -1266,3 +1510,327 @@ class Database:
             }
             for r in rows
         ]
+
+    # --- App Settings & Web Push Subscriptions ---
+    def get_setting(self, key: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (key, value, now),
+            )
+
+    def save_push_subscription(
+        self,
+        *,
+        user_id: str,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, endpoint) DO UPDATE SET
+                    p256dh = excluded.p256dh,
+                    auth = excluded.auth,
+                    user_agent = excluded.user_agent
+                """,
+                (sid, user_id, endpoint.strip(), p256dh.strip(), auth.strip(), user_agent, now),
+            )
+        return {"user_id": user_id, "endpoint": endpoint.strip(), "created_at": now}
+
+    def list_push_subscriptions(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_push_subscription_by_endpoint(self, endpoint: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,)
+            )
+            return cur.rowcount
+
+    # --- Mood Journal, Weekly Insights & Habits ---
+    def add_mood_log(
+        self, user_id: str, mood: str, energy: int = 3, note: str | None = None
+    ) -> dict[str, Any]:
+        mid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO mood_logs (id, user_id, mood, energy, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (mid, user_id, mood, max(1, min(5, int(energy))), note, now),
+            )
+        return {
+            "id": mid,
+            "user_id": user_id,
+            "mood": mood,
+            "energy": max(1, min(5, int(energy))),
+            "note": note,
+            "created_at": now,
+        }
+
+    def list_mood_logs(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mood_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_habit(self, user_id: str, title: str, frequency: str = "daily") -> dict[str, Any]:
+        hid = str(uuid.uuid4())
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO habits (id, user_id, title, frequency, current_streak, best_streak, last_checkin_date, created_at)
+                VALUES (?, ?, ?, ?, 0, 0, NULL, ?)
+                """,
+                (hid, user_id, title.strip(), frequency, now),
+            )
+        return self.get_habit(hid)  # type: ignore[return-value]
+
+    def get_habit(self, habit_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_habits(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM habits WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def checkin_habit(self, habit_id: str, local_date_str: str | None = None) -> dict[str, Any] | None:
+        habit = self.get_habit(habit_id)
+        if not habit:
+            return None
+        today_str = (
+            local_date_str.strip()
+            if local_date_str and local_date_str.strip()
+            else datetime.now(timezone.utc).date().isoformat()
+        )
+        last = habit.get("last_checkin_date")
+        streak = int(habit.get("current_streak") or 0)
+        best = int(habit.get("best_streak") or 0)
+
+        if last == today_str:
+            return habit
+
+        try:
+            today_d = datetime.fromisoformat(today_str).date()
+            yesterday_str = (today_d - timedelta(days=1)).isoformat()
+            streak = (streak + 1) if last == yesterday_str else 1
+        except ValueError:
+            streak = streak + 1 if last else 1
+
+        best = max(best, streak)
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE habits
+                SET current_streak = ?, best_streak = ?, last_checkin_date = ?
+                WHERE id = ?
+                """,
+                (streak, best, today_str, habit_id),
+            )
+        return self.get_habit(habit_id)
+
+    def delete_habit(self, habit_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM habits WHERE id = ?", (habit_id,))
+            return cur.rowcount > 0
+
+    def get_weekly_insights(self, user_id: str) -> dict[str, Any]:
+        """Compute non-diagnostic productivity, streak, and mood summary over the last 7 days."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        reminders = self.list_reminders(user_id)
+        moods = self.list_mood_logs(user_id, limit=60)
+        habits = self.list_habits(user_id)
+
+        done_last_7d = 0
+        day_counts: dict[str, int] = {}
+        day_names_ar = {
+            "Monday": "الإثنين",
+            "Tuesday": "الثلاثاء",
+            "Wednesday": "الأربعاء",
+            "Thursday": "الخميس",
+            "Friday": "الجمعة",
+            "Saturday": "السبت",
+            "Sunday": "الأحد",
+        }
+        for r in reminders:
+            if r["status"] == "done":
+                try:
+                    dt = datetime.fromisoformat(str(r["updated_at"]).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt >= cutoff:
+                        done_last_7d += 1
+                        day_key = day_names_ar.get(dt.strftime("%A"), dt.strftime("%A"))
+                        day_counts[day_key] = day_counts.get(day_key, 0) + 1
+                except Exception:
+                    continue
+
+        top_day = max(day_counts.items(), key=lambda kv: kv[1])[0] if day_counts else None
+        mood_counts: dict[str, int] = {}
+        energy_sum = 0
+        mood_7d = 0
+        for m in moods:
+            try:
+                dt = datetime.fromisoformat(str(m["created_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff:
+                    mood_7d += 1
+                    mood_counts[m["mood"]] = mood_counts.get(m["mood"], 0) + 1
+                    energy_sum += int(m["energy"])
+            except Exception:
+                continue
+
+        return {
+            "completed_reminders_7d": done_last_7d,
+            "pending_reminders_total": sum(
+                1 for r in reminders if r["status"] in {"pending", "snoozed"}
+            ),
+            "most_productive_day": top_day,
+            "mood_checkins_7d": mood_7d,
+            "mood_breakdown": mood_counts,
+            "average_energy_7d": round(energy_sum / mood_7d, 1) if mood_7d else None,
+            "best_habit_streak": max(
+                (int(h["best_streak"]) for h in habits), default=0
+            ),
+            "active_habits_count": len(habits),
+        }
+
+    # --- Analytics, GDPR Export & Account Deletion ---
+    def log_api_event(
+        self,
+        *,
+        event_type: str,
+        model_name: str | None = None,
+        used_fallback: bool = False,
+        latency_ms: int = 0,
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_events (id, event_type, model_name, used_fallback, latency_ms, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    event_type,
+                    model_name,
+                    int(used_fallback),
+                    int(latency_ms),
+                    utc_now_iso(),
+                ),
+            )
+
+    def get_analytics_summary(self) -> dict[str, Any]:
+        with self._conn() as conn:
+            users_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+            msgs_count = conn.execute("SELECT COUNT(*) AS c FROM messages").fetchone()["c"]
+            rems_count = conn.execute("SELECT COUNT(*) AS c FROM reminders").fetchone()["c"]
+            mems_count = conn.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]
+            subs_count = conn.execute("SELECT COUNT(*) AS c FROM push_subscriptions").fetchone()["c"]
+            events = conn.execute(
+                "SELECT model_name, used_fallback, latency_ms FROM api_events"
+            ).fetchall()
+
+        model_counts: dict[str, int] = {}
+        fallback_count = 0
+        latencies: list[int] = []
+        for ev in events:
+            m = ev.get("model_name") or "unknown"
+            model_counts[m] = model_counts.get(m, 0) + 1
+            if ev.get("used_fallback"):
+                fallback_count += 1
+            if ev.get("latency_ms"):
+                latencies.append(int(ev["latency_ms"]))
+        total_ai = len(events)
+        return {
+            "total_users": int(users_count),
+            "total_messages": int(msgs_count),
+            "total_reminders": int(rems_count),
+            "total_memories": int(mems_count),
+            "push_subscriptions": int(subs_count),
+            "ai_calls_recorded": total_ai,
+            "fallback_rate_percent": round((fallback_count / total_ai) * 100, 1)
+            if total_ai
+            else 0.0,
+            "average_ai_latency_ms": round(sum(latencies) / len(latencies))
+            if latencies
+            else 0,
+            "models_usage": model_counts,
+        }
+
+    def export_user_data(self, user_id: str) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        return {
+            "exported_at": utc_now_iso(),
+            "user": user,
+            "persona": self.get_persona(user_id),
+            "memories": self.list_memories(user_id),
+            "reminders": self.list_reminders(user_id),
+            "messages": self.list_recent_messages(
+                user_id, limit=200, include_incognito=True
+            ),
+            "mood_logs": self.list_mood_logs(user_id, limit=200),
+            "habits": self.list_habits(user_id),
+            "emergency_contacts": self.list_emergency_contacts(user_id),
+            "friendships": self.list_friendships(user_id),
+            "blocked_users": self.list_blocked_users(user_id),
+            "shared_goals": self.list_shared_goals(user_id),
+        }
+
+    def delete_user_account(self, user_id: str) -> bool:
+        if not self.get_user(user_id):
+            return False
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_id = ?",
+                (user_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM user_reports WHERE reporter_id = ? OR reported_id = ?",
+                (user_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM friendships WHERE requester_id = ? OR addressee_id = ?",
+                (user_id, user_id),
+            )
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            return cur.rowcount > 0

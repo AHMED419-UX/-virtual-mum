@@ -244,8 +244,13 @@ BEHAVIOR INSTRUCTIONS:
 class GeminiAIClient:
     """Real Google Gemini client built on the current google-genai Interactions API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        event_logger: Callable[[str, str, bool, int], None] | None = None,
+    ) -> None:
         self.settings = settings
+        self.event_logger = event_logger
         api_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
         if not api_key:
             raise GeminiNotConfiguredError(
@@ -358,6 +363,7 @@ class GeminiAIClient:
                 if model_name.startswith("gemini-4")
                 else None
             )
+            t0 = time.monotonic()
             try:
                 interaction = self.client.interactions.create(
                     model=model_name,
@@ -406,6 +412,13 @@ class GeminiAIClient:
                         generation_config=gen_cfg,
                     )
 
+                logger = getattr(self, "event_logger", None)
+                if logger is not None:
+                    elapsed = int((time.monotonic() - t0) * 1000)
+                    try:
+                        logger("chat", model_name, idx > 0, elapsed)
+                    except Exception:
+                        pass
                 return (getattr(interaction, "output_text", None) or "").strip()
             except Exception as exc:
                 last_exc = exc

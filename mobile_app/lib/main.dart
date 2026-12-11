@@ -8,6 +8,7 @@ import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/url_cleaner.dart';
 import 'features/chat/chat_screen.dart';
+import 'features/daily/daily_hub_screen.dart';
 import 'features/memory_vault/memory_vault_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/reminders/reminders_screen.dart';
@@ -252,6 +253,11 @@ class _HomeShellState extends State<_HomeShell> {
             user: widget.user,
             onUserUpdated: widget.onUserUpdated,
           ),
+          DailyHubScreen(
+            key: ValueKey('daily-$_refreshSeed'),
+            apiClient: widget.apiClient,
+            user: widget.user,
+          ),
           MemoryVaultScreen(
             key: ValueKey('mem-$_refreshSeed'),
             apiClient: widget.apiClient,
@@ -261,6 +267,7 @@ class _HomeShellState extends State<_HomeShell> {
             apiClient: widget.apiClient,
             user: widget.user,
             onUserUpdated: widget.onUserUpdated,
+            onAccountDeleted: widget.onLogout,
           ),
         ],
       ),
@@ -268,7 +275,7 @@ class _HomeShellState extends State<_HomeShell> {
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) => setState(() {
           _tabIndex = idx;
-          if (idx == 1 || idx == 2) {
+          if (idx == 1 || idx == 2 || idx == 3) {
             _refreshSeed += 1;
           }
         }),
@@ -282,6 +289,11 @@ class _HomeShellState extends State<_HomeShell> {
             icon: Icon(Icons.alarm_outlined),
             selectedIcon: Icon(Icons.alarm),
             label: 'التذكيرات',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.wb_sunny_outlined),
+            selectedIcon: Icon(Icons.wb_sunny),
+            label: 'يومي',
           ),
           NavigationDestination(
             icon: Icon(Icons.psychology_outlined),

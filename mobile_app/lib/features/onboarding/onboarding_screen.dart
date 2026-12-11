@@ -30,6 +30,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   String _baselineRole = 'warm_companion';
   bool _locationConsent = false;
   bool _radarOptIn = false;
+  bool _ageVerified18 = false;
   bool _submitting = false;
   bool _googleLoading = false;
   String? _error;
@@ -108,6 +109,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         baselineRole: _baselineRole,
         radarOptIn: _radarOptIn,
         locationConsent: _locationConsent,
+        ageVerified18: _ageVerified18,
         notificationEmail: notifEmail.isEmpty ? null : notifEmail,
         emailNotifications: notifEmail.isNotEmpty,
       );
@@ -322,8 +324,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           'يظهر المسافة التقريبية فقط بدون إحداثيات دقيقة',
                         ),
                         value: _radarOptIn,
-                        onChanged: (v) => setState(() => _radarOptIn = v),
+                        onChanged: (v) => setState(() {
+                          _radarOptIn = v;
+                          if (!v) _ageVerified18 = false;
+                        }),
                       ),
+                      if (_radarOptIn)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('أؤكد أن عمري 18 عاماً فأكثر'),
+                          subtitle: const Text('مطلوب لتفعيل رادار الأصدقاء بأمان'),
+                          value: _ageVerified18,
+                          onChanged: (v) => setState(() => _ageVerified18 = v),
+                        ),
                       const SizedBox(height: 8),
                       TextField(
                         controller: _urlController,

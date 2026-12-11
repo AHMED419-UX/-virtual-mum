@@ -8,7 +8,12 @@ plugins {
 android {
     namespace = "com.virtualmum.virtual_mum_app"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // ndkVersion = flutter.ndkVersion
+    externalNativeBuild {
+        cmake {
+            path = null
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
