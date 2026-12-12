@@ -493,17 +493,18 @@ class Database:
         voice_gender: str = "female",
         guardian_consent: bool = False,
         terms_accepted_at: str | None = None,
+        terms_accepted: bool = True,
     ) -> dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = utc_now_iso()
         traits = self._default_traits(baseline_role, locale)
         is_minor = age is not None and age < 18
-        effective_age_18 = (age >= 18) if age is not None else age_verified_18
-        effective_radar = False if is_minor else radar_opt_in
-        effective_location = False if is_minor else location_consent
+        effective_age_18 = bool(age_verified_18) if not is_minor else False
+        effective_radar = False if is_minor else bool(radar_opt_in)
+        effective_location = False if is_minor else bool(location_consent)
         norm_gender = user_gender if user_gender in {"male", "female", "unspecified"} else "unspecified"
         norm_voice = voice_gender if voice_gender in {"male", "female"} else "female"
-        accepted_ts = terms_accepted_at or now
+        accepted_ts = terms_accepted_at or (now if terms_accepted else None)
         norm_email = email.strip().lower() if email and email.strip() else None
         norm_notif = (
             notification_email.strip().lower()
@@ -608,6 +609,7 @@ class Database:
         user_gender: str = "unspecified",
         age: int | None = None,
         voice_gender: str = "female",
+        terms_accepted: bool = False,
     ) -> dict[str, Any]:
         """Sign in with an existing Google-linked account, link a guest account, or create a new one."""
         norm_email = email.strip().lower()
@@ -616,27 +618,33 @@ class Database:
         )
         if existing:
             notif_email = existing["notification_email"] or norm_email
+            # Preserve an existing account's profile preferences when signing in from another device
+            existing_gender = existing.get("user_gender") or "unspecified"
             next_gender = (
-                user_gender
-                if user_gender in {"male", "female"}
-                else (existing.get("user_gender") or "unspecified")
+                existing_gender
+                if existing_gender in {"male", "female"}
+                else (user_gender if user_gender in {"male", "female"} else "unspecified")
             )
-            next_age = age if age is not None else existing.get("age")
+            next_age = existing.get("age") if existing.get("age") is not None else age
             next_age_18 = (
-                (next_age >= 18) if next_age is not None else bool(existing.get("age_verified_18"))
+                False
+                if (next_age is not None and next_age < 18)
+                else bool(existing.get("age_verified_18"))
             )
-            next_radar = bool(existing.get("radar_opt_in")) and (next_age is None or next_age >= 18)
-            next_voice = (
-                voice_gender
-                if voice_gender in {"male", "female"} and user_gender != "unspecified"
-                else (existing.get("voice_gender") or voice_gender or "female")
+            next_radar = bool(existing.get("radar_opt_in")) and next_age_18
+            next_voice = existing.get("voice_gender") or (
+                voice_gender if voice_gender in {"male", "female"} else "female"
+            )
+            next_terms_at = existing.get("terms_accepted_at") or (
+                utc_now_iso() if terms_accepted else None
             )
             with self._conn() as conn:
                 conn.execute(
                     """
                     UPDATE users
                     SET google_sub = ?, email = ?, avatar_url = ?, notification_email = ?,
-                        user_gender = ?, age = ?, age_verified_18 = ?, radar_opt_in = ?, voice_gender = ?
+                        user_gender = ?, age = ?, age_verified_18 = ?, radar_opt_in = ?, voice_gender = ?,
+                        terms_accepted_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -649,6 +657,7 @@ class Database:
                         int(next_age_18),
                         int(next_radar),
                         next_voice,
+                        next_terms_at,
                         existing["id"],
                     ),
                 )
@@ -699,9 +708,11 @@ class Database:
             avatar_url=avatar_url,
             notification_email=norm_email,
             email_notifications=True,
+            age_verified_18=False,
             user_gender=user_gender,
             age=age,
             voice_gender=voice_gender,
+            terms_accepted=terms_accepted,
         )
 
     def update_email_settings(
@@ -753,24 +764,23 @@ class Database:
         age: int | None = None,
         voice_gender: str | None = None,
         guardian_consent: bool | None = None,
+        terms_accepted: bool | None = None,
     ) -> dict[str, Any] | None:
         user = self.get_user(user_id)
         if not user:
             return None
         new_age_val = user.get("age") if age is None else age
-        new_age = (
-            (new_age_val >= 18)
-            if age is not None
-            else (user["age_verified_18"] if age_verified_18 is None else age_verified_18)
-        )
-        new_radar = user["radar_opt_in"] if radar_opt_in is None else radar_opt_in
-        new_incog = user["incognito_default"] if incognito_default is None else incognito_default
-        new_loc = user["location_consent"] if location_consent is None else location_consent
+        new_age = user["age_verified_18"] if age_verified_18 is None else bool(age_verified_18)
+        new_radar = user["radar_opt_in"] if radar_opt_in is None else bool(radar_opt_in)
+        new_incog = user["incognito_default"] if incognito_default is None else bool(incognito_default)
+        new_loc = user["location_consent"] if location_consent is None else bool(location_consent)
         if new_age_val is not None and new_age_val < 18:
             new_age = False
             new_radar = False
             new_loc = False
-        new_night = user["radar_night_hide"] if radar_night_hide is None else radar_night_hide
+        if age_verified_18 is False:
+            new_radar = False
+        new_night = user["radar_night_hide"] if radar_night_hide is None else bool(radar_night_hide)
         new_tz = (
             user["timezone_offset_minutes"]
             if timezone_offset_minutes is None
@@ -789,7 +799,12 @@ class Database:
         new_guardian = (
             user.get("guardian_consent", False)
             if guardian_consent is None
-            else guardian_consent
+            else bool(guardian_consent)
+        )
+        new_terms_at = (
+            user.get("terms_accepted_at") or utc_now_iso()
+            if terms_accepted is True
+            else user.get("terms_accepted_at")
         )
         with self._conn() as conn:
             conn.execute(
@@ -797,7 +812,8 @@ class Database:
                 UPDATE users
                 SET radar_opt_in = ?, incognito_default = ?, location_consent = ?,
                     age_verified_18 = ?, radar_night_hide = ?, timezone_offset_minutes = ?,
-                    user_gender = ?, age = ?, voice_gender = ?, guardian_consent = ?
+                    user_gender = ?, age = ?, voice_gender = ?, guardian_consent = ?,
+                    terms_accepted_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -811,6 +827,7 @@ class Database:
                     new_age_val,
                     new_voice,
                     int(new_guardian),
+                    new_terms_at,
                     user_id,
                 ),
             )
@@ -1193,14 +1210,24 @@ class Database:
                 due_at = new_due_at
 
         with self._conn() as conn:
-            conn.execute(
-                """
-                UPDATE reminders
-                SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (status, snooze_count, pass_count, due_at, now, reminder_id),
-            )
+            if action == "snooze":
+                conn.execute(
+                    """
+                    UPDATE reminders
+                    SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, push_sent_at = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, snooze_count, pass_count, due_at, now, reminder_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE reminders
+                    SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, snooze_count, pass_count, due_at, now, reminder_id),
+                )
         return self.get_reminder(reminder_id)
 
     def mark_reminder_followup_sent(self, reminder_id: str) -> None:
@@ -1228,23 +1255,40 @@ class Database:
             )
         return self.get_reminder(reminder_id)
 
-    def list_due_reminders(self, now_utc: datetime | None = None) -> list[dict[str, Any]]:
+    def list_due_reminders(
+        self, now_utc: datetime | None = None, user_id: str | None = None
+    ) -> list[dict[str, Any]]:
         """Return active reminders whose due_at timestamp is <= now and have not been pushed yet."""
         now = now_utc or datetime.now(timezone.utc)
         with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM reminders
-                WHERE status IN ('pending', 'snoozed') AND push_sent_at IS NULL
-                ORDER BY due_at ASC
-                """
-            ).fetchall()
+            if user_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM reminders
+                    WHERE user_id = ? AND status IN ('pending', 'snoozed') AND push_sent_at IS NULL
+                    ORDER BY due_at ASC
+                    """,
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM reminders
+                    WHERE status IN ('pending', 'snoozed') AND push_sent_at IS NULL
+                    ORDER BY due_at ASC
+                    """
+                ).fetchall()
         due: list[dict[str, Any]] = []
+        tz_cache: dict[str, int] = {}
         for r in rows:
             try:
                 parsed = datetime.fromisoformat(str(r["due_at"]).replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
+                    uid = str(r["user_id"])
+                    if uid not in tz_cache:
+                        u = self.get_user(uid)
+                        tz_cache[uid] = int(u.get("timezone_offset_minutes", 120)) if u else 120
+                    parsed = parsed.replace(tzinfo=timezone(timedelta(minutes=tz_cache[uid])))
                 if parsed <= now:
                     if (rem := self.get_reminder(r["id"])) is not None:
                         due.append(rem)
@@ -1985,6 +2029,10 @@ class Database:
             conn.execute(
                 "DELETE FROM friendships WHERE requester_id = ? OR addressee_id = ?",
                 (user_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM contact_messages WHERE user_id = ?",
+                (user_id,),
             )
             cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             return cur.rowcount > 0

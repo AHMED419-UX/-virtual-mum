@@ -3,3 +3,6 @@ import 'push_helper_stub.dart'
 
 Future<Map<String, dynamic>> subscribeBrowserWebPush(String vapidPublicKey) =>
     platform.subscribeBrowserWebPushPlatform(vapidPublicKey);
+
+Future<Map<String, dynamic>> getBrowserPushStatus() =>
+    platform.getBrowserPushStatusPlatform();

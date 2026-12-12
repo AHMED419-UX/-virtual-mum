@@ -19,6 +19,8 @@ class UserProfile {
   final String userGender;
   final int? age;
   final String voiceGender;
+  final bool guardianConsent;
+  final String? termsAcceptedAt;
 
   const UserProfile({
     required this.id,
@@ -39,6 +41,8 @@ class UserProfile {
     this.userGender = 'unspecified',
     this.age,
     this.voiceGender = 'female',
+    this.guardianConsent = false,
+    this.termsAcceptedAt,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -61,6 +65,8 @@ class UserProfile {
       userGender: (json['user_gender'] as String?) ?? 'unspecified',
       age: (json['age'] as num?)?.toInt(),
       voiceGender: (json['voice_gender'] as String?) ?? 'female',
+      guardianConsent: (json['guardian_consent'] as bool?) ?? false,
+      termsAcceptedAt: json['terms_accepted_at'] as String?,
     );
   }
 
@@ -74,6 +80,8 @@ class UserProfile {
     String? userGender,
     int? age,
     String? voiceGender,
+    bool? guardianConsent,
+    String? termsAcceptedAt,
   }) {
     return UserProfile(
       id: id,
@@ -94,6 +102,8 @@ class UserProfile {
       userGender: userGender ?? this.userGender,
       age: age ?? this.age,
       voiceGender: voiceGender ?? this.voiceGender,
+      guardianConsent: guardianConsent ?? this.guardianConsent,
+      termsAcceptedAt: termsAcceptedAt ?? this.termsAcceptedAt,
     );
   }
 }
@@ -157,6 +167,7 @@ class ChatMessageModel {
   final String createdAt;
   final CrisisSupportCard? crisisSupport;
   final Uint8List? localImageBytes;
+  final List<ReminderModel> createdReminders;
 
   const ChatMessageModel({
     required this.id,
@@ -167,6 +178,7 @@ class ChatMessageModel {
     required this.createdAt,
     this.crisisSupport,
     this.localImageBytes,
+    this.createdReminders = const [],
   });
 
   factory ChatMessageModel.fromJson(Map<String, dynamic> json) {
@@ -438,6 +450,16 @@ class HabitModel {
   }
 }
 
+class HabitCheckinResult {
+  final HabitModel habit;
+  final String? milestoneMessage;
+
+  const HabitCheckinResult({
+    required this.habit,
+    this.milestoneMessage,
+  });
+}
+
 class DailyBriefModel {
   final String period;
   final String headline;
@@ -446,6 +468,7 @@ class DailyBriefModel {
   final int pendingRemindersCount;
   final int habitsCount;
   final int topStreak;
+  final String? streakMilestone;
 
   const DailyBriefModel({
     required this.period,
@@ -455,6 +478,7 @@ class DailyBriefModel {
     required this.pendingRemindersCount,
     required this.habitsCount,
     required this.topStreak,
+    this.streakMilestone,
   });
 
   factory DailyBriefModel.fromJson(Map<String, dynamic> json) {
@@ -466,6 +490,7 @@ class DailyBriefModel {
       pendingRemindersCount: (json['pending_reminders_count'] as int?) ?? 0,
       habitsCount: (json['habits_count'] as int?) ?? 0,
       topStreak: (json['top_streak'] as int?) ?? 0,
+      streakMilestone: json['streak_milestone'] as String?,
     );
   }
 }

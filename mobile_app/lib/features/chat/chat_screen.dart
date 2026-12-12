@@ -8,6 +8,7 @@ import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/arabic_date.dart';
 import '../../core/utils/image_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
@@ -534,6 +535,7 @@ class _ChatScreenState extends State<ChatScreen> {
             isIncognito: finalRes.isIncognito,
             createdAt: DateTime.now().toIso8601String(),
             crisisSupport: finalRes.crisisSupport,
+            createdReminders: finalRes.createdReminders,
           );
           if (streamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == streamMsgId);
@@ -585,9 +587,18 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  bool _claimsReminderSaved(String text) {
+    return RegExp(
+      r"(?:تم\s+(?:حفظ|تسجيل|إضافة|ضبط|تثبيت)\s+(?:ال)?تذكير|حفظت\s*(?:لك|لكِ)?\s*(?:ال)?تذكير|سجلت\s*(?:لك|لكِ)?\s*(?:ال)?تذكير|I(?:'ve| have)\s+(?:set|saved|created|scheduled)\s+(?:a|the|your)\s+reminder)",
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bubbleMaxWidth = MediaQuery.sizeOf(context).width * 0.78;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final bubbleMaxWidth =
+        screenW >= 860 ? (screenW * 0.56).clamp(360.0, 620.0) : screenW * 0.78;
 
     return Column(
       children: [
@@ -648,7 +659,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 visualDensity: VisualDensity.compact,
                 selected: _incognito,
                 label: Text(
-                  _incognito ? 'Incognito' : 'Memory',
+                  _incognito ? 'الوضع المتخفي' : 'الذاكرة مفعّلة',
                   style: const TextStyle(fontSize: 12),
                 ),
                 avatar: Icon(
@@ -810,6 +821,99 @@ class _ChatScreenState extends State<ChatScreen> {
                                     msg.content,
                                     style: const TextStyle(height: 1.4),
                                   ),
+                                  if (!isUser && msg.createdReminders.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    ...msg.createdReminders.map(
+                                      (rem) => Container(
+                                        margin: const EdgeInsets.only(top: 6),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 8,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.teal.withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: AppTheme.teal.withValues(alpha: 0.45),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(
+                                              Icons.alarm_on_rounded,
+                                              color: AppTheme.teal,
+                                              size: 18,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    '✅ تم حفظ التذكير في قائمتك: ${rem.title}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: AppTheme.cream,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    formatArabicDueDate(rem.dueAt),
+                                                    style: const TextStyle(
+                                                      fontSize: 11,
+                                                      color: AppTheme.teal,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            IconButton(
+                                              tooltip: 'أضف لتقويم Google',
+                                              icon: const Icon(
+                                                Icons.event_available_rounded,
+                                                size: 18,
+                                                color: AppTheme.teal,
+                                              ),
+                                              onPressed: () => launchUrl(
+                                                buildGoogleCalendarEventUri(
+                                                  title: rem.title,
+                                                  dueAtIso: rem.dueAt,
+                                                  notes: rem.notes,
+                                                ),
+                                                mode: LaunchMode.externalApplication,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ] else if (!isUser &&
+                                      !msg.isIncognito &&
+                                      _claimsReminderSaved(msg.content) &&
+                                      !msg.content.contains('لم يتم حفظ أي تذكير')) ...[
+                                    const SizedBox(height: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.amberGlow.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: AppTheme.amberGlow.withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      child: const Text(
+                                        '⚠️ لم يتم حفظ التذكير في قاعدة البيانات أثناء هذا الرد — أضفه من تبويب التذكيرات أو أعد الطلب بصيغة واضحة.',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: AppTheme.amberGlow,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   if (!isUser) ...[
                                     const SizedBox(height: 6),
                                     Align(
@@ -1140,7 +1244,7 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
             if (widget.takingLong) ...[
               const SizedBox(height: 8),
               const Text(
-                'It will take a long time ⏳ — خد المعلومة دي على ما أخلص:',
+                'قد يستغرق الرد وقتاً أطول قليلاً ⏳ — خد المعلومة دي على ما أخلص:',
                 style: TextStyle(
                   color: AppTheme.coral,
                   fontSize: 12,

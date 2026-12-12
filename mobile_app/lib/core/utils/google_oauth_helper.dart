@@ -14,6 +14,7 @@ Future<void> launchGoogleSignIn({
   String userGender = 'unspecified',
   int? age,
   String voiceGender = 'female',
+  bool termsAccepted = false,
 }) async {
   try {
     final cfg = await apiClient.getAuthConfig();
@@ -48,6 +49,7 @@ Future<void> launchGoogleSignIn({
       userGender: userGender,
       age: age,
       voiceGender: voiceGender,
+      termsAccepted: termsAccepted,
       redirectOrigin: kIsWeb ? Uri.base.origin : null,
     );
     await launchUrl(

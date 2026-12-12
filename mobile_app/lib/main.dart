@@ -7,8 +7,11 @@ import 'core/api/api_client.dart';
 import 'core/models/models.dart';
 import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/utils/google_oauth_helper.dart';
+import 'core/utils/push_helper.dart';
 import 'core/utils/url_cleaner.dart';
 import 'core/widgets/cosmic_backdrop.dart';
+import 'core/widgets/legal_support_sheets.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/daily/daily_hub_screen.dart';
 import 'features/memory_vault/memory_vault_screen.dart';
@@ -60,6 +63,11 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
                   ? 'http://10.0.2.2:8000'
                   : 'http://127.0.0.1:8000');
     _apiClient = widget.apiClientOverride ?? VirtualMumApiClient(baseUrl: defaultUrl);
+    _apiClient.onUnauthorized = () {
+      if (mounted && _user != null) {
+        _logout(expired: true);
+      }
+    };
 
     if (widget.initialUserOverride != null) {
       _user = widget.initialUserOverride;
@@ -88,10 +96,8 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedUrl = prefs.getString('backend_url');
-      if (savedUrl != null && savedUrl.isNotEmpty) {
-        _apiClient.baseUrl = savedUrl;
-      }
+      // Remove any legacy persisted backend_url override cleanly
+      await prefs.remove('backend_url');
 
       if (kIsWeb) {
         final googleToken = Uri.base.queryParameters['google_token'];
@@ -144,6 +150,9 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
           await prefs.remove('user_id');
           await prefs.remove('session_token');
         }
+      } else {
+        await prefs.remove('user_id');
+        await prefs.remove('session_token');
       }
     } catch (_) {
       // Fall back to onboarding if backend or user not found
@@ -158,7 +167,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('user_id', user.id);
-      await prefs.setString('backend_url', baseUrl);
+      await prefs.remove('backend_url');
       if (_apiClient.sessionToken != null) {
         await prefs.setString('session_token', _apiClient.sessionToken!);
       }
@@ -168,7 +177,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     }
   }
 
-  Future<void> _logout() async {
+  Future<void> _logout({bool expired = false}) async {
     _apiClient.sessionToken = null;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -176,7 +185,12 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
       await prefs.remove('session_token');
     } catch (_) {}
     if (mounted) {
-      setState(() => _user = null);
+      setState(() {
+        _user = null;
+        if (expired) {
+          _initialAuthError = 'انتهت صلاحية الجلسة — سجل دخولك مرة أخرى للمتابعة.';
+        }
+      });
     }
   }
 
@@ -209,8 +223,9 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
                     : _HomeShell(
                         apiClient: _apiClient,
                         user: _user!,
+                        enableBackgroundSync: widget.enableNotifications,
                         onUserUpdated: (u) => setState(() => _user = u),
-                        onLogout: _logout,
+                        onLogout: () => _logout(),
                       ),
           ),
         ),
@@ -222,12 +237,14 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
 class _HomeShell extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
+  final bool enableBackgroundSync;
   final void Function(UserProfile) onUserUpdated;
   final VoidCallback onLogout;
 
   const _HomeShell({
     required this.apiClient,
     required this.user,
+    this.enableBackgroundSync = true,
     required this.onUserUpdated,
     required this.onLogout,
   });
@@ -242,13 +259,261 @@ class _HomeShellState extends State<_HomeShell> {
   final ValueNotifier<int> _remindersRefresh = ValueNotifier<int>(0);
   final ValueNotifier<int> _dailyRefresh = ValueNotifier<int>(0);
   final ValueNotifier<int> _memoriesRefresh = ValueNotifier<int>(0);
+  bool _termsPrompted = false;
+  bool _showPushNudge = false;
+  bool _enablingPush = false;
+  Timer? _dueCheckTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.user.termsAcceptedAt == null && !_termsPrompted) {
+        _termsPrompted = true;
+        _enforceTermsDialog();
+      }
+      if (widget.enableBackgroundSync) {
+        _syncPushAndCheckDue();
+        _dueCheckTimer = Timer.periodic(
+          const Duration(seconds: 45),
+          (_) => _checkDueOnly(),
+        );
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _dueCheckTimer?.cancel();
     _remindersRefresh.dispose();
     _dailyRefresh.dispose();
     _memoriesRefresh.dispose();
     super.dispose();
+  }
+
+  Future<void> _enforceTermsDialog() async {
+    bool agreed = false;
+    bool guardian = widget.user.guardianConsent;
+    final needsGuardian = (widget.user.age ?? 18) < 18;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('تأكيد الشروط والخصوصية'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'لإتمام حماية حسابك والالتزام بالخصوصية (الحد الأدنى 13 عاماً)، يرجى مراجعة الشروط والموافقة للمتابعة.',
+                style: TextStyle(fontSize: 13, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => showPrivacyPolicySheet(
+                      ctx,
+                      baseUrl: widget.apiClient.baseUrl,
+                    ),
+                    child: const Text('سياسة الخصوصية'),
+                  ),
+                  TextButton(
+                    onPressed: () => showTermsOfServiceSheet(
+                      ctx,
+                      baseUrl: widget.apiClient.baseUrl,
+                    ),
+                    child: const Text('شروط الاستخدام'),
+                  ),
+                ],
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: agreed,
+                onChanged: (v) => setDialogState(() => agreed = v ?? false),
+                title: const Text(
+                  'أوافق على شروط الاستخدام وسياسة الخصوصية',
+                  style: TextStyle(fontSize: 13),
+                ),
+              ),
+              if (needsGuardian)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: guardian,
+                  onChanged: (v) => setDialogState(() => guardian = v ?? false),
+                  title: const Text(
+                    'أقر بموافقة ولي الأمر (13 – 17 عاماً)',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                widget.onLogout();
+              },
+              child: const Text('تسجيل خروج'),
+            ),
+            FilledButton(
+              onPressed: (!agreed || (needsGuardian && !guardian))
+                  ? null
+                  : () async {
+                      try {
+                        final updated = await widget.apiClient.updateConsents(
+                          widget.user.id,
+                          termsAccepted: true,
+                          guardianConsent: needsGuardian ? guardian : null,
+                        );
+                        widget.onUserUpdated(updated);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      } catch (_) {}
+                    },
+              child: const Text('موافق وأتابع'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _syncPushAndCheckDue() async {
+    await _checkDueOnly();
+    if (!kIsWeb) return;
+    try {
+      final status = await getBrowserPushStatus();
+      final supported = status['supported'] == true;
+      final perm = status['permission']?.toString() ?? 'default';
+      final subscribed = status['subscribed'] == true;
+      if (supported && perm == 'granted') {
+        final vapidKey = await widget.apiClient.getVapidPublicKey();
+        if (vapidKey.isNotEmpty) {
+          final subRes = await subscribeBrowserWebPush(vapidKey);
+          if (subRes['ok'] == true && subRes['endpoint'] != null) {
+            await widget.apiClient.subscribeWebPush(
+              userId: widget.user.id,
+              endpoint: subRes['endpoint'] as String,
+              p256dh: subRes['p256dh'] as String,
+              auth: subRes['auth'] as String,
+              userAgent: subRes['userAgent'] as String?,
+            );
+            return;
+          }
+        }
+      }
+      if (mounted && supported && !subscribed && perm != 'denied') {
+        setState(() => _showPushNudge = true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _enablePushFromNudge() async {
+    setState(() => _enablingPush = true);
+    try {
+      final vapidKey = await widget.apiClient.getVapidPublicKey();
+      final subRes = await subscribeBrowserWebPush(vapidKey);
+      if (subRes['ok'] == true && subRes['endpoint'] != null) {
+        await widget.apiClient.subscribeWebPush(
+          userId: widget.user.id,
+          endpoint: subRes['endpoint'] as String,
+          p256dh: subRes['p256dh'] as String,
+          auth: subRes['auth'] as String,
+          userAgent: subRes['userAgent'] as String?,
+        );
+        if (mounted) {
+          setState(() => _showPushNudge = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تم تفعيل إشعارات الجهاز بنجاح 🔔✅')),
+          );
+        }
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('يرجى السماح بالإشعارات من إعدادات المتصفح ليصلك التذكير.'),
+          ),
+        );
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _enablingPush = false);
+    }
+  }
+
+  Future<void> _checkDueOnly() async {
+    try {
+      final res = await widget.apiClient.checkDueReminders(widget.user.id);
+      final dueList = (res['due_reminders'] as List<dynamic>?) ?? const [];
+      if (dueList.isNotEmpty && mounted) {
+        final first = Map<String, dynamic>.from(dueList.first as Map);
+        _remindersRefresh.value++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 6),
+            content: Text('⏰ حان الآن موعد التذكير: ${first['title']}'),
+            action: SnackBarAction(
+              label: 'عرض',
+              onPressed: () => _selectTab(1),
+            ),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _confirmSwitchAccount() async {
+    final isGuest = !widget.user.googleLinked;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          isGuest ? 'تحذير قبل الخروج من حساب الزائر ⚠️' : 'تبديل الحساب؟',
+        ),
+        content: Text(
+          isGuest
+              ? 'أنت تستخدم حساب زائر غير مربوط بـ Google. الخروج الآن قد يضيع وصولك إلى محادثاتك وذكرياتك وتذكيراتك على هذا الحساب!\n\nيمكنك ربط حسابك بـ Google الآن لحفظ كل بياناتك واسترجاعها من أي جهاز.'
+              : 'سيتم تسجيل خروجك من ${widget.user.email ?? widget.user.displayName}، ويمكنك الرجوع واسترجاع بياناتك في أي وقت.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              widget.onLogout();
+            },
+            child: Text(
+              isGuest ? 'خروج على أي حال' : 'تبديل الحساب',
+              style: TextStyle(color: isGuest ? AppTheme.danger : AppTheme.teal),
+            ),
+          ),
+          if (isGuest)
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(ctx);
+                launchGoogleSignIn(
+                  context: context,
+                  apiClient: widget.apiClient,
+                  linkUserId: widget.user.id,
+                  locale: widget.user.locale,
+                  baselineRole: widget.user.baselineRole,
+                  userGender: widget.user.userGender,
+                  age: widget.user.age,
+                  voiceGender: widget.user.voiceGender,
+                  termsAccepted: widget.user.termsAcceptedAt != null,
+                );
+              },
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: const Text('ربط بحساب Google الآن'),
+            ),
+        ],
+      ),
+    );
   }
 
   void _selectTab(int idx) {
@@ -298,55 +563,187 @@ class _HomeShellState extends State<_HomeShell> {
           ],
         ),
         actions: [
+          if (_showPushNudge && kIsWeb)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 6),
+              child: TextButton.icon(
+                onPressed: _enablingPush ? null : _enablePushFromNudge,
+                icon: const Icon(
+                  Icons.notifications_active_rounded,
+                  size: 18,
+                  color: AppTheme.coral,
+                ),
+                label: Text(
+                  _enablingPush ? 'جاري...' : 'تفعيل الإشعارات',
+                  style: const TextStyle(fontSize: 12, color: AppTheme.coral),
+                ),
+              ),
+            ),
           IconButton(
             tooltip: 'تبديل الحساب',
             icon: const Icon(Icons.logout_rounded),
-            onPressed: widget.onLogout,
+            onPressed: _confirmSwitchAccount,
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _tabIndex,
-        children: [
-          ChatScreen(
-            apiClient: widget.apiClient,
-            user: widget.user,
-            onUserUpdated: widget.onUserUpdated,
-            onRemindersOrMemoriesUpdated: _notifyChatUpdatedOthers,
-          ),
-          _loadedTabs.contains(1)
-              ? RemindersScreen(
-                  apiClient: widget.apiClient,
-                  user: widget.user,
-                  onUserUpdated: widget.onUserUpdated,
-                  refreshTrigger: _remindersRefresh,
-                )
-              : const SizedBox.shrink(),
-          _loadedTabs.contains(2)
-              ? DailyHubScreen(
-                  apiClient: widget.apiClient,
-                  user: widget.user,
-                  refreshTrigger: _dailyRefresh,
-                )
-              : const SizedBox.shrink(),
-          _loadedTabs.contains(3)
-              ? MemoryVaultScreen(
-                  apiClient: widget.apiClient,
-                  user: widget.user,
-                  refreshTrigger: _memoriesRefresh,
-                )
-              : const SizedBox.shrink(),
-          _loadedTabs.contains(4)
-              ? SafetySocialScreen(
-                  apiClient: widget.apiClient,
-                  user: widget.user,
-                  onUserUpdated: widget.onUserUpdated,
-                  onAccountDeleted: widget.onLogout,
-                )
-              : const SizedBox.shrink(),
-        ],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isDesktop = constraints.maxWidth >= 860;
+          final isExtendedRail = constraints.maxWidth >= 1120;
+
+          final stack = IndexedStack(
+            index: _tabIndex,
+            children: [
+              ChatScreen(
+                apiClient: widget.apiClient,
+                user: widget.user,
+                onUserUpdated: widget.onUserUpdated,
+                onRemindersOrMemoriesUpdated: _notifyChatUpdatedOthers,
+              ),
+              _loadedTabs.contains(1)
+                  ? RemindersScreen(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      onUserUpdated: widget.onUserUpdated,
+                      refreshTrigger: _remindersRefresh,
+                    )
+                  : const SizedBox.shrink(),
+              _loadedTabs.contains(2)
+                  ? DailyHubScreen(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      refreshTrigger: _dailyRefresh,
+                    )
+                  : const SizedBox.shrink(),
+              _loadedTabs.contains(3)
+                  ? MemoryVaultScreen(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      refreshTrigger: _memoriesRefresh,
+                    )
+                  : const SizedBox.shrink(),
+              _loadedTabs.contains(4)
+                  ? SafetySocialScreen(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      onUserUpdated: widget.onUserUpdated,
+                      onAccountDeleted: widget.onLogout,
+                    )
+                  : const SizedBox.shrink(),
+            ],
+          );
+
+          final bodyContent = Column(
+            children: [
+              if (_showPushNudge && kIsWeb && _tabIndex != 1)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppTheme.coral.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppTheme.coral.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.notifications_active_rounded,
+                        color: AppTheme.coral,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'فعّل إشعارات المتصفح ليصلك التذكير الفعلي في ميعاده حتى عند إغلاق التطبيق.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _enablingPush ? null : _enablePushFromNudge,
+                        child: Text(_enablingPush ? 'جاري...' : 'تفعيل الآن'),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: () => setState(() => _showPushNudge = false),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: isDesktop
+                    ? Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1120),
+                          child: stack,
+                        ),
+                      )
+                    : stack,
+              ),
+            ],
+          );
+
+          if (!isDesktop) return bodyContent;
+
+          return Row(
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.midnight.withValues(alpha: 0.72),
+                  border: Border(
+                    right: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                    left: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                ),
+                child: NavigationRail(
+                  backgroundColor: Colors.transparent,
+                  extended: isExtendedRail,
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: _selectTab,
+                  destinations: const [
+                    NavigationRailDestination(
+                      icon: Icon(Icons.chat_bubble_outline),
+                      selectedIcon: Icon(Icons.chat_bubble),
+                      label: Text('المحادثة'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.alarm_outlined),
+                      selectedIcon: Icon(Icons.alarm),
+                      label: Text('التذكيرات'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.wb_sunny_outlined),
+                      selectedIcon: Icon(Icons.wb_sunny),
+                      label: Text('يومي'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.psychology_outlined),
+                      selectedIcon: Icon(Icons.psychology),
+                      label: Text('الذاكرة'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.shield_outlined),
+                      selectedIcon: Icon(Icons.shield),
+                      label: Text('الأمان والرادار'),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(child: bodyContent),
+            ],
+          );
+        },
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: MediaQuery.sizeOf(context).width >= 860
+          ? null
+          : NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: _selectTab,
         destinations: const [

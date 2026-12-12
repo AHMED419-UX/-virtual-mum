@@ -519,7 +519,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       Icon(Icons.emergency_share, color: AppTheme.danger),
                       SizedBox(width: 8),
                       Text(
-                        'Emergency SOS System',
+                        'نظام الطوارئ والنجدة',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -548,7 +548,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ),
                     icon: const Icon(Icons.sos_rounded, size: 26),
                     label: Text(
-                      _sosSending ? 'جارٍ إرسال الاستغاثة...' : 'تفعيل نداء الطوارئ SOS',
+                      _sosSending ? 'جارٍ إرسال الاستغاثة...' : 'تفعيل نداء الطوارئ',
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -604,7 +604,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                               launchUrl(Uri.parse('sms:$phone?body=$body'));
                             },
                             icon: const Icon(Icons.sms_outlined),
-                            label: const Text('إرسال SMS احتياطي'),
+                            label: const Text('إرسال رسالة نصية احتياطية'),
                           ),
                       ],
                     ),
@@ -669,7 +669,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       Icon(Icons.radar_rounded, color: AppTheme.teal),
                       SizedBox(width: 8),
                       Text(
-                        'Friend Radar & Goals',
+                        'رادار الأصدقاء والأهداف المشتركة',
                         style: TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w800,
@@ -771,7 +771,15 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                 child: const Text('طلب صداقة'),
                               )
                             else
-                              Chip(label: Text(u.friendshipStatus)),
+                              Chip(
+                                label: Text(
+                                  u.friendshipStatus == 'pending'
+                                      ? 'طلب مرسل'
+                                      : u.friendshipStatus == 'accepted'
+                                          ? 'صديق'
+                                          : u.friendshipStatus,
+                                ),
+                              ),
                             IconButton(
                               tooltip: 'حظر',
                               icon: const Icon(Icons.block, size: 18, color: AppTheme.danger),
@@ -826,7 +834,9 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(friendName.isEmpty ? f.id : friendName),
-                        subtitle: Text('الحالة: ${f.status}'),
+                        subtitle: Text(
+                          'الحالة: ${f.status == 'accepted' ? 'صديق ✅' : f.status == 'pending' ? 'قيد الانتظار' : 'مرفوض'}',
+                        ),
                         trailing: isPendingIncoming
                             ? Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -987,6 +997,29 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _exportMyData,
+                          icon: const Icon(Icons.download_rounded, size: 18),
+                          label: const Text('تصدير بياناتي (JSON)'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.danger,
+                          ),
+                          onPressed: _deleteAccount,
+                          icon: const Icon(Icons.delete_forever_rounded, size: 18),
+                          label: const Text('حذف كل البيانات'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -1017,17 +1050,6 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         ),
                         icon: const Icon(Icons.support_agent_rounded, size: 18),
                         label: const Text('تواصل معنا'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _exportMyData,
-                        icon: const Icon(Icons.download_rounded, size: 18),
-                        label: const Text('تصدير بياناتي JSON'),
-                      ),
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
-                        onPressed: _deleteAccount,
-                        icon: const Icon(Icons.delete_forever_rounded, size: 18),
-                        label: const Text('حذف حسابي نهائياً'),
                       ),
                     ],
                   ),

@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/arabic_date.dart';
 import '../../core/utils/google_oauth_helper.dart';
 import '../../core/utils/push_helper.dart';
+import '../../core/utils/voice_helper.dart';
 
 class RemindersScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -83,12 +86,40 @@ class _RemindersScreenState extends State<RemindersScreen> {
   Future<void> _loadAuthStatus() async {
     try {
       final cfg = await widget.apiClient.getAuthConfig();
+      final pushSt = kIsWeb ? await getBrowserPushStatus() : const {};
       if (mounted) {
         setState(() {
           _gmailSmtpConfigured = (cfg['gmail_smtp_configured'] as bool?) ?? false;
+          if (kIsWeb && pushSt['subscribed'] == true) {
+            _pushSubscribed = true;
+          }
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _exportAllCalendarIcs() async {
+    try {
+      final ics = await widget.apiClient.exportRemindersIcsRaw(widget.user.id);
+      final downloaded = downloadJsonFile('virtual_mum_reminders.ics', ics);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              downloaded
+                  ? 'تم تحميل ملف تقويم Google/Apple (.ics) بنجاح 🗓️'
+                  : 'تم تجهيز ملف التقويم (.ics) بنجاح 🗓️',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تصدير ملف التقويم: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _loadReminders() async {
@@ -163,7 +194,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       final res = await widget.apiClient.createReminderWithStatus(
         userId: widget.user.id,
         title: titleCtrl.text.trim(),
-        dueAtIso: dueAt.toIso8601String(),
+        dueAtIso: formatLocalIsoWithOffset(dueAt),
         notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
       );
       final rem = ReminderModel.fromJson(
@@ -379,50 +410,245 @@ class _RemindersScreenState extends State<RemindersScreen> {
     await _loadReminders();
   }
 
+  Widget _buildReminderCard(ReminderModel rem) {
+    return RepaintBoundary(
+      child: Card(
+        margin: const EdgeInsets.only(bottom: 10),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      rem.title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        decoration: rem.status == 'done'
+                            ? TextDecoration.lineThrough
+                            : null,
+                      ),
+                    ),
+                  ),
+                  _StatusBadge(status: rem.status),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'الموعد: ${formatArabicDueDate(rem.dueAt)}',
+                style: const TextStyle(
+                  color: AppTheme.mutedText,
+                  fontSize: 12.5,
+                ),
+              ),
+              if (rem.notes != null && rem.notes!.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(rem.notes!),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => _handleAction(rem, 'done'),
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: const Text('تمت ✅'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _handleAction(rem, 'pass'),
+                    icon: const Icon(Icons.skip_next_rounded, size: 18),
+                    label: Text('تخطي (${rem.passCount})'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _handleAction(rem, 'snooze'),
+                    icon: const Icon(Icons.snooze_rounded, size: 18),
+                    label: Text('تأجيل (${rem.snoozeCount})'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => launchUrl(
+                      buildGoogleCalendarEventUri(
+                        title: rem.title,
+                        dueAtIso: rem.dueAt,
+                        notes: rem.notes,
+                      ),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                    icon: const Icon(
+                      Icons.event_available_rounded,
+                      size: 18,
+                      color: AppTheme.teal,
+                    ),
+                    label: const Text('أضف لتقويم Google'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _sendingReminderId == rem.id
+                        ? null
+                        : () => _sendReminderEmailNow(rem),
+                    icon: Icon(
+                      rem.emailSentAt != null
+                          ? Icons.mark_email_read_outlined
+                          : Icons.mail_outline_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      _sendingReminderId == rem.id
+                          ? 'جاري...'
+                          : rem.emailSentAt != null
+                              ? 'إعادة إرسال للبريد'
+                              : 'إرسال للبريد',
+                    ),
+                  ),
+                  if (rem.status != 'done')
+                    OutlinedButton.icon(
+                      onPressed: () => _openFocusTimer(rem),
+                      icon: const Icon(
+                        Icons.timer_outlined,
+                        size: 18,
+                        color: AppTheme.coral,
+                      ),
+                      label: Text(
+                        (rem.snoozeCount + rem.passCount >= 2)
+                            ? 'ابدأ 10 دقايق 🔥'
+                            : 'تركيز 10 دقايق',
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isWide = MediaQuery.sizeOf(context).width >= 880;
+
     return RefreshIndicator(
       onRefresh: _loadReminders,
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
             children: [
-              const Expanded(
+              const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'التذكيرات الذكية',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    'تابع مهامك بين الإنجاز والتخطي والتأجيل ومزامنة التقويم',
+                    style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _exportAllCalendarIcs,
+                    icon: const Icon(Icons.calendar_month_rounded, size: 18),
+                    label: const Text('مزامنة التقويم'),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: _addReminderDialog,
+                    icon: const Icon(Icons.add_alarm_rounded),
+                    label: const Text('جديد'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (kIsWeb) ...[
+            Card(
+              color: _pushSubscribed
+                  ? AppTheme.teal.withValues(alpha: 0.10)
+                  : AppTheme.coral.withValues(alpha: 0.12),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Smart Reminders',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                    Row(
+                      children: [
+                        Icon(
+                          _pushSubscribed
+                              ? Icons.notifications_active_rounded
+                              : Icons.notifications_off_outlined,
+                          color: _pushSubscribed ? AppTheme.teal : AppTheme.coral,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _pushSubscribed
+                                ? 'إشعارات المتصفح الحقيقية مفعّلة 🔔✅'
+                                : 'إشعارات الجهاز غير مفعّلة بعد ⚠️',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'اختر Done أو Pass أو Snooze عند كل تذكير',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'فعّل إشعارات المتصفح الفورية ليصلك تنبيه التذكير على هاتفك أو الكمبيوتر حتى عند إغلاق الصفحة.',
+                      style: TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _enablingPush ? null : _enableWebPush,
+                          icon: const Icon(Icons.notifications_rounded, size: 18),
+                          label: Text(
+                            _enablingPush
+                                ? 'جاري التفعيل...'
+                                : _pushSubscribed
+                                    ? 'تحديث اشتراك الإشعارات'
+                                    : 'تفعيل الإشعارات الآن 🔔',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _testingPush ? null : _sendTestPush,
+                          icon: const Icon(Icons.bolt_rounded, size: 18),
+                          label: Text(_testingPush ? 'جاري...' : 'إشعار تجريبي'),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
-              ElevatedButton.icon(
-                onPressed: _addReminderDialog,
-                icon: const Icon(Icons.add_alarm_rounded),
-                label: const Text('جديد'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
+            ),
+            const SizedBox(height: 10),
+          ],
           Card(
             child: ExpansionTile(
               shape: const Border(),
               leading: const Icon(Icons.mail_outline_rounded, color: AppTheme.teal),
               title: const Text(
-                'إشعارات Gmail وحساب Google',
+                'إشعارات البريد الإلكتروني وحساب Google',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
               ),
               subtitle: Text(
                 widget.user.googleLinked
                     ? (widget.user.email ?? 'مربوط بحساب Google')
-                    : 'اضغط لضبط إشعارات Gmail',
+                    : 'اضغط لضبط إشعارات البريد الإلكتروني',
                 style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
               ),
               childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
@@ -437,9 +663,10 @@ class _RemindersScreenState extends State<RemindersScreen> {
                         linkUserId: widget.user.id,
                         locale: widget.user.locale,
                         baselineRole: widget.user.baselineRole,
+                        termsAccepted: widget.user.termsAcceptedAt != null,
                       ),
                       icon: const Icon(Icons.login_rounded, size: 18),
-                      label: const Text('ربط بـ Google'),
+                      label: const Text('ربط بحساب Google'),
                     ),
                   ),
                 Row(
@@ -465,11 +692,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  title: const Text('إرسال إيميل Gmail تلقائياً عند إضافة تذكير'),
+                  title: const Text('إرسال إيميل تلقائياً عند إضافة تذكير'),
                   subtitle: Text(
                     _gmailSmtpConfigured
-                        ? 'خادم إرسال Gmail جاهز ومفعّل ✅'
-                        : 'أدخل بريدك واضغط زر الإرسال اليدوي أو فعّل Gmail SMTP في Vercel',
+                        ? 'خادم الإرسال البريدي جاهز ومفعّل ✅'
+                        : 'أدخل بريدك واضغط زر الإرسال اليدوي أو فعّل SMTP في الخادم',
                     style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
                   ),
                   value: _emailEnabled,
@@ -527,140 +754,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 ),
               ),
             )
+          else if (isWide)
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final itemW = (box.maxWidth - 12) / 2;
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 2,
+                  children: _reminders
+                      .map((r) => SizedBox(width: itemW, child: _buildReminderCard(r)))
+                      .toList(),
+                );
+              },
+            )
           else
-            ..._reminders.map(
-              (rem) => RepaintBoundary(
-                child: Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                rem.title,
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  decoration: rem.status == 'done'
-                                      ? TextDecoration.lineThrough
-                                      : null,
-                                ),
-                              ),
-                            ),
-                            _StatusBadge(status: rem.status),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'الموعد: ${rem.dueAt}',
-                          style: const TextStyle(
-                            color: AppTheme.mutedText,
-                            fontSize: 12,
-                          ),
-                        ),
-                        if (rem.notes != null && rem.notes!.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(rem.notes!),
-                        ],
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            FilledButton.tonalIcon(
-                              onPressed: () => _handleAction(rem, 'done'),
-                              icon: const Icon(Icons.check_circle_outline, size: 18),
-                              label: const Text('Done'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => _handleAction(rem, 'pass'),
-                              icon: const Icon(Icons.skip_next_rounded, size: 18),
-                              label: Text('Pass (${rem.passCount})'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => _handleAction(rem, 'snooze'),
-                              icon: const Icon(Icons.snooze_rounded, size: 18),
-                              label: Text('Snooze (${rem.snoozeCount})'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _sendingReminderId == rem.id
-                                  ? null
-                                  : () => _sendReminderEmailNow(rem),
-                              icon: Icon(
-                                rem.emailSentAt != null
-                                    ? Icons.mark_email_read_outlined
-                                    : Icons.mail_outline_rounded,
-                                size: 18,
-                              ),
-                              label: Text(
-                                _sendingReminderId == rem.id
-                                    ? 'جاري...'
-                                    : rem.emailSentAt != null
-                                        ? 'إعادة إرسال لـ Gmail'
-                                        : 'أرسل لـ Gmail',
-                              ),
-                            ),
-                            if (rem.status != 'done')
-                              OutlinedButton.icon(
-                                onPressed: () => _openFocusTimer(rem),
-                                icon: const Icon(Icons.timer_outlined, size: 18, color: AppTheme.coral),
-                                label: Text(
-                                  (rem.snoozeCount + rem.passCount >= 2)
-                                      ? 'ابدأ 10 دقايق 🔥'
-                                      : 'تركيز 10 دقايق',
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (kIsWeb) ...[
-            const SizedBox(height: 8),
-            Card(
-              child: ExpansionTile(
-                shape: const Border(),
-                leading: const Icon(Icons.notifications_active_outlined, color: AppTheme.coral),
-                title: Text(
-                  _pushSubscribed
-                      ? 'إشعارات المتصفح الفورية مفعّلة 🔔'
-                      : 'إشعارات المتصفح الفورية (Web Push)',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                ),
-                childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                children: [
-                  const Text(
-                    'تصلك تنبيهات التذكيرات على الموبايل والكمبيوتر حتى عند إغلاق الصفحة (VAPID Web Push).',
-                    style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: _enablingPush ? null : _enableWebPush,
-                        icon: const Icon(Icons.notifications_rounded, size: 18),
-                        label: Text(_enablingPush ? 'جاري التفعيل...' : 'تفعيل إشعارات المتصفح'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _testingPush ? null : _sendTestPush,
-                        icon: const Icon(Icons.bolt_rounded, size: 18),
-                        label: Text(_testingPush ? 'جاري...' : 'إشعار تجريبي 🔔'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
+            ..._reminders.map(_buildReminderCard),
         ],
       ),
     );
@@ -671,6 +779,19 @@ class _StatusBadge extends StatelessWidget {
   final String status;
 
   const _StatusBadge({required this.status});
+
+  String _arStatus(String st) {
+    switch (st) {
+      case 'done':
+        return 'منجز ✅';
+      case 'snoozed':
+        return 'مؤجل ⏰';
+      case 'passed':
+        return 'متخطى';
+      default:
+        return 'قيد الانتظار';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -685,7 +806,7 @@ class _StatusBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
-        status.toUpperCase(),
+        _arStatus(status),
         style: TextStyle(
           color: color,
           fontSize: 11,

@@ -150,12 +150,67 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     }
   }
 
+  String _arResponseLength(String? val) {
+    switch (val) {
+      case 'concise':
+        return 'مختصر';
+      case 'detailed':
+        return 'مفصل';
+      default:
+        return 'متوازن';
+    }
+  }
+
+  String _arEncouragementStyle(String? val) {
+    switch (val) {
+      case 'playful_upbeat':
+        return 'مرح ومشجع';
+      case 'calm_direct':
+        return 'هادئ ومباشر';
+      case 'tough_love_roast':
+        return 'وضع العصبي 🔥';
+      default:
+        return 'دافئ وعملي';
+    }
+  }
+
+  String _arLanguageLabel(String? val) {
+    switch (val) {
+      case 'en':
+        return 'الإنجليزية';
+      case 'ar':
+        return 'العربية الفصحى';
+      default:
+        return 'المصرية الودودة';
+    }
+  }
+
+  String _arCategoryLabel(String cat) {
+    switch (cat) {
+      case 'identity':
+        return 'هوية';
+      case 'goal':
+        return 'هدف';
+      case 'habit':
+        return 'عادة';
+      case 'preference':
+        return 'تفضيل';
+      case 'schedule':
+        return 'مواعيد';
+      case 'wellbeing':
+        return 'صحة وراحة';
+      default:
+        return 'عام';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading && _persona == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final traits = _persona?.traits ?? const {};
+    final isWide = MediaQuery.sizeOf(context).width >= 880;
 
     return RefreshIndicator(
       onRefresh: _loadData,
@@ -174,7 +229,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
-                          'Adaptive Personality',
+                          'الشخصية المتكيفة',
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
@@ -195,7 +250,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         ('warm_companion', 'دافئة ❤️'),
                         ('encouraging_friend', 'صديق مرح 😄'),
                         ('calm_organizer', 'عملي 📋'),
-                        ('roasting_mum', 'العصبي / Roasting 🔥'),
+                        ('roasting_mum', 'وضع العصبي 🔥'),
                       ])
                         ChoiceChip(
                           visualDensity: VisualDensity.compact,
@@ -223,12 +278,12 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                     ),
                     children: [
                       _TraitBar(
-                        label: 'المزاح والود (Humor)',
+                        label: 'روح الدعابة والود',
                         value: (traits['humor_level'] as int?) ?? 2,
                       ),
                       const SizedBox(height: 8),
                       _TraitBar(
-                        label: 'الرسمية (Formality)',
+                        label: 'درجة الرسمية',
                         value: (traits['formality_level'] as int?) ?? 2,
                       ),
                       const SizedBox(height: 10),
@@ -238,17 +293,17 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         children: [
                           Chip(
                             label: Text(
-                              'الطول: ${traits['response_length'] ?? 'balanced'}',
+                              'الطول: ${_arResponseLength(traits['response_length']?.toString())}',
                             ),
                           ),
                           Chip(
                             label: Text(
-                              'التشجيع: ${traits['encouragement_style'] ?? 'gentle_practical'}',
+                              'التشجيع: ${_arEncouragementStyle(traits['encouragement_style']?.toString())}',
                             ),
                           ),
                           Chip(
                             label: Text(
-                              'اللهجة: ${traits['preferred_language'] ?? widget.user.locale}',
+                              'اللهجة: ${_arLanguageLabel((traits['preferred_language'] ?? widget.user.locale).toString())}',
                             ),
                           ),
                         ],
@@ -267,7 +322,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Memory Vault (الذاكرة الشخصية)',
+                      'خزينة الذاكرة الشخصية',
                       style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                     ),
                     Text(
@@ -296,6 +351,59 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                 ),
               ),
             )
+          else if (isWide)
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 10,
+                mainAxisExtent: 98,
+              ),
+              itemCount: _memories.length,
+              itemBuilder: (ctx, i) {
+                final mem = _memories[i];
+                return Card(
+                  margin: EdgeInsets.zero,
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: AppTheme.teal.withValues(alpha: 0.16),
+                      child: Text(
+                        mem.importance.toString(),
+                        style: const TextStyle(color: AppTheme.teal),
+                      ),
+                    ),
+                    title: Text(
+                      mem.content,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      'التصنيف: ${_arCategoryLabel(mem.category)} ${mem.userVerified ? "• موثق منك" : ""}',
+                      style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined, size: 20),
+                          onPressed: () => _addOrEditMemory(existing: mem),
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 20,
+                            color: AppTheme.danger,
+                          ),
+                          onPressed: () => _deleteMemory(mem.id),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            )
           else
             ..._memories.map(
               (mem) => Card(
@@ -310,7 +418,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                   ),
                   title: Text(mem.content),
                   subtitle: Text(
-                    'التصنيف: ${mem.category} ${mem.userVerified ? "• موثق منك" : ""}',
+                    'التصنيف: ${_arCategoryLabel(mem.category)} ${mem.userVerified ? "• موثق منك" : ""}',
                     style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
                   ),
                   trailing: Row(

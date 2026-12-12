@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
+import 'package:virtual_mum_app/core/utils/arabic_date.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/reminders/reminders_screen.dart';
@@ -152,7 +153,8 @@ void main() {
                 'checkin_question': 'إيه أهم حاجة النهارده؟',
                 'pending_reminders_count': 1,
                 'habits_count': 1,
-                'top_streak': 3,
+                'top_streak': 7,
+                'streak_milestone': '🎉 7 أيام التزام متواصلة! أمي فخورة بيك أوي 💪❤️',
               }),
             ),
             200,
@@ -237,22 +239,65 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CosmicAuroraBackdrop), findsOneWidget);
       expect(find.text('Virtual Mum'), findsOneWidget);
-      expect(find.text('تسجيل الدخول بحساب Google'), findsOneWidget);
+      expect(find.text('الدخول بحساب Google (أو استرجاع بياناتك)'), findsOneWidget);
+      expect(find.text('Backend API URL (FastAPI)'), findsNothing);
       expect(find.text('ولد 👨'), findsOneWidget);
       expect(find.text('بنت 👩'), findsOneWidget);
       expect(find.text('صوت بنت 👩'), findsOneWidget);
       expect(find.text('صوت ولد 👨'), findsOneWidget);
       expect(find.text('جرّب الصوت 🔊'), findsOneWidget);
-      expect(find.text('العصبي / Roasting 🔥'), findsOneWidget);
+      expect(find.text('وضع العصبي 🔥'), findsOneWidget);
       expect(find.text('10-12 طفولة'), findsNothing);
       expect(find.text('سياسة الخصوصية'), findsOneWidget);
       expect(find.text('شروط الاستخدام'), findsOneWidget);
       expect(find.text('تواصل معنا'), findsOneWidget);
 
+      // Expanding optional settings verifies 18+ Radar switch starts OFF even for age=20
+      final onboardingScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('إعدادات إضافية والخصوصية (اختياري)'),
+        250,
+        scrollable: onboardingScroll,
+      );
+      await tester.tap(find.text('إعدادات إضافية والخصوصية (اختياري)'));
+      await tester.pumpAndSettle();
+      final age18Switch = find.widgetWithText(
+        SwitchListTile,
+        'أؤكد أن عمري 18 عاماً فأكثر',
+      );
+      expect(age18Switch, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(age18Switch).value, isFalse);
+
+      // Typing age < 13 displays inline Arabic error immediately
+      await tester.scrollUntilVisible(
+        find.text('السن (علشان الأسلوب يناسبك):'),
+        -250,
+        scrollable: onboardingScroll,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, '20'),
+        '11',
+      );
+      await tester.pump();
+      expect(
+        find.text('الحد الأدنى للعمر المسموح به هو 13 عاماً (أدخل 13 فأكثر).'),
+        findsOneWidget,
+      );
+
       // Selecting <18 updates minor safety banner & guardian consent card automatically
+      await tester.scrollUntilVisible(
+        find.text('13-17 مراهقة'),
+        150,
+        scrollable: onboardingScroll,
+      );
       await tester.tap(find.text('13-17 مراهقة'));
       await tester.pump();
       expect(find.textContaining('مراهقة (16 سنة)'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('إقرار موافقة ولي الأمر (13 – 17 عاماً)'),
+        250,
+        scrollable: onboardingScroll,
+      );
       expect(find.text('إقرار موافقة ولي الأمر (13 – 17 عاماً)'), findsOneWidget);
 
       // 2. Signed-in home shell shows Roasting toggle, male/female voice switcher, and 3-dot + long-wait tips UX
@@ -272,6 +317,7 @@ void main() {
         userGender: 'male',
         age: 21,
         voiceGender: 'female',
+        termsAcceptedAt: '2026-12-12T10:00:00Z',
       );
 
       await tester.pumpWidget(
@@ -287,24 +333,36 @@ void main() {
 
       expect(find.text('العصبي 🔥'), findsOneWidget);
       expect(find.text('صوت بنت'), findsOneWidget);
+      expect(find.text('الذاكرة مفعّلة'), findsOneWidget);
+      expect(find.text('Memory'), findsNothing);
 
       // Send a quick prompt and observe 3-dot typing indicator
       await tester.tap(find.text('فكرني بكرة الساعة 8 أذاكر'));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('بيكتبلك...'), findsOneWidget);
 
-      // After > 4 seconds, long-wait message and tips appear
+      // After > 4 seconds, long-wait message and tips appear in pure Arabic
       await tester.pump(const Duration(seconds: 5));
-      expect(find.textContaining('It will take a long time'), findsOneWidget);
+      expect(find.textContaining('قد يستغرق الرد وقتاً أطول قليلاً'), findsOneWidget);
+      expect(find.textContaining('It will take a long time'), findsNothing);
 
-      // Complete the chat request
+      // Complete the chat request with an API-backed created reminder
       chatCompleter.complete(
         http.Response.bytes(
           utf8.encode(
             jsonEncode({
               'reply': 'قوم ذاكر يلا بدل الكسل ده!',
               'is_incognito': false,
-              'created_reminders': [],
+              'created_reminders': [
+                {
+                  'id': 'r99',
+                  'title': 'مذاكرة الفيزياء',
+                  'due_at': '2026-12-12T20:00:00+02:00',
+                  'status': 'pending',
+                  'snooze_count': 0,
+                  'pass_count': 0,
+                },
+              ],
               'saved_memories': [],
               'persona_traits': {},
               'retrieved_memory_count': 0,
@@ -315,6 +373,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('قوم ذاكر يلا بدل الكسل ده!'), findsOneWidget);
+      expect(find.text('✅ تم حفظ التذكير في قائمتك: مذاكرة الفيزياء'), findsOneWidget);
       expect(find.text('بيكتبلك...'), findsNothing);
       expect(find.text('استماع 👩'), findsOneWidget);
       expect(find.byTooltip('تسجيل صوت'), findsOneWidget);
@@ -325,58 +384,109 @@ void main() {
       expect(find.text('صوت ولد'), findsOneWidget);
       expect(find.text('استماع 👨'), findsOneWidget);
 
-      // Navigate tabs
+      // Navigate tabs (Mobile view)
       await tester.tap(find.text('التذكيرات'));
       await tester.pumpAndSettle();
-      expect(find.text('Smart Reminders'), findsOneWidget);
-      expect(find.text('إشعارات Gmail وحساب Google'), findsOneWidget);
+      expect(find.text('التذكيرات الذكية'), findsOneWidget);
+      expect(find.text('Smart Reminders'), findsNothing);
+      expect(find.text('مزامنة التقويم'), findsOneWidget);
+      // Verify ISO timestamp was formatted cleanly into readable Arabic
+      expect(find.textContaining('2026-12-12T20:00:00Z'), findsNothing);
       final remScroll = find.descendant(
         of: find.byType(RemindersScreen),
         matching: find.byType(Scrollable),
       ).first;
       await tester.scrollUntilVisible(
-        find.text('أرسل لـ Gmail'),
+        find.text('أضف لتقويم Google'),
         250,
         scrollable: remScroll,
       );
-      expect(find.text('أرسل لـ Gmail'), findsOneWidget);
+      expect(find.text('أضف لتقويم Google'), findsOneWidget);
       expect(find.text('تركيز 10 دقايق'), findsOneWidget);
 
       await tester.tap(find.text('يومي'));
       await tester.pumpAndSettle();
+      expect(find.text('اسمع رسالة الصباح 🎧'), findsOneWidget);
+      expect(find.textContaining('أمي فخورة بيك'), findsOneWidget);
       expect(find.text('العادات اليومية وسلسلة الإنجاز 🔥'), findsOneWidget);
       final dailyScroll = find.descendant(
         of: find.byType(DailyHubScreen),
         matching: find.byType(Scrollable),
       ).first;
       await tester.scrollUntilVisible(
-        find.text('ملخص الأسبوع (Weekly Insights)'),
+        find.text('ملخص الأسبوع الذكي'),
         250,
         scrollable: dailyScroll,
       );
-      expect(find.text('ملخص الأسبوع (Weekly Insights)'), findsOneWidget);
+      expect(find.text('ملخص الأسبوع الذكي'), findsOneWidget);
 
       await tester.tap(find.text('الذاكرة'));
       await tester.pumpAndSettle();
-      expect(find.text('Adaptive Personality'), findsOneWidget);
+      expect(find.text('الشخصية المتكيفة'), findsOneWidget);
+      expect(find.text('Adaptive Personality'), findsNothing);
 
       await tester.tap(find.text('الأمان والرادار'));
       await tester.pumpAndSettle();
+      expect(find.text('نظام الطوارئ والنجدة'), findsOneWidget);
       final safetyScroll = find.descendant(
         of: find.byType(SafetySocialScreen),
         matching: find.byType(Scrollable),
       ).first;
       await tester.scrollUntilVisible(
-        find.text('تصدير بياناتي JSON'),
+        find.text('تصدير بياناتي (JSON)'),
         300,
         scrollable: safetyScroll,
       );
-      expect(find.text('تصدير بياناتي JSON'), findsOneWidget);
-      expect(find.text('حذف حسابي نهائياً'), findsOneWidget);
+      expect(find.text('تصدير بياناتي (JSON)'), findsOneWidget);
+      expect(find.text('حذف كل البيانات'), findsOneWidget);
       expect(find.text('سياسة الخصوصية'), findsOneWidget);
       expect(find.text('شروط الاستخدام'), findsOneWidget);
       expect(find.text('تواصل معنا'), findsOneWidget);
       expect(find.text('إحصائيات النظام (Analytics)'), findsNothing);
+
+      // 3. Desktop responsive layout uses NavigationRail & Guest warning before switching account
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      const guestUser = UserProfile(
+        id: 'u-guest',
+        displayName: 'زائر',
+        locale: 'ar_eg',
+        baselineRole: 'warm_companion',
+        radarOptIn: false,
+        incognitoDefault: false,
+        locationConsent: false,
+        googleLinked: false,
+        termsAcceptedAt: '2026-12-12T10:00:00Z',
+      );
+      await tester.pumpWidget(
+        VirtualMumApp(
+          key: const ValueKey('desktop-guest'),
+          apiClientOverride: apiClient,
+          initialUserOverride: guestUser,
+          enableNotifications: false,
+          enableAmbientMotion: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+
+      // Tapping logout as guest warns about data loss & offers Google linking
+      await tester.tap(find.byTooltip('تبديل الحساب'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('تحذير قبل الخروج من حساب الزائر'), findsOneWidget);
+      expect(find.text('ربط بحساب Google الآن'), findsOneWidget);
+      await tester.tap(find.text('إلغاء'));
+      await tester.pumpAndSettle();
+
+      // Verify Arabic date formatter avoids raw ISO strings
+      final formatted = formatArabicDueDate(
+        '2026-12-12T20:00:00+02:00',
+        nowOverride: DateTime(2026, 12, 12, 14, 0),
+      );
+      expect(formatted, contains('اليوم'));
     },
   );
 }

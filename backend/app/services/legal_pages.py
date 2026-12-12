@@ -100,7 +100,7 @@ def render_privacy_policy_html() -> str:
   <li>حق <strong>حذف الحساب نهائياً</strong> وإزالة كل الرسائل والذكريات والتذكيرات وسجلات الرادار فوراً.</li>
 </ul>
 <h2>4. التواصل للخصوصية</h2>
-<p>لأي استفسار عن الخصوصية: <a href="/contact" style="color:#2DD4BF">نموذج التواصل</a> أو البريد: <a href="mailto:dfknsdfndslfjwqwp@gmail.com" style="color:#2DD4BF">dfknsdfndslfjwqwp@gmail.com</a></p>
+<p>لأي استفسار عن الخصوصية: <a href="/contact" style="color:#2DD4BF">نموذج التواصل</a> أو البريد: <a href="mailto:support@virtualmum.app" style="color:#2DD4BF">support@virtualmum.app</a></p>
 """,
     )
 
@@ -134,7 +134,7 @@ def render_contact_html() -> str:
         title="تواصل معنا والدعم (Contact & Safety)",
         subtitle="للدعم الفني، الإبلاغ عن إساءة، أو طلبات الخصوصية وحذف البيانات",
         body_html="""
-<p>البريد المباشر للدعم والأمان: <a href="mailto:dfknsdfndslfjwqwp@gmail.com" style="color:#2DD4BF">dfknsdfndslfjwqwp@gmail.com</a></p>
+<p>البريد المباشر للدعم والأمان: <a href="mailto:support@virtualmum.app" style="color:#2DD4BF">support@virtualmum.app</a></p>
 <form id="contactForm">
   <label>الاسم</label>
   <input id="cName" required maxlength="100" placeholder="اسمك" />

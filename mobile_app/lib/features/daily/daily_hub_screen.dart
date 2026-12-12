@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/voice_helper.dart';
+import '../../core/widgets/cosmic_backdrop.dart';
 
 class DailyHubScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -33,6 +35,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   final _habitTitleCtrl = TextEditingController();
   bool _savingMood = false;
   bool _addingHabit = false;
+  bool _speakingBrief = false;
+  bool _loadingBriefVoice = false;
+  String? _milestoneBanner;
 
   static const _moodOptions = [
     ('happy', '😊 سعيد'),
@@ -61,9 +66,69 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   @override
   void dispose() {
     widget.refreshTrigger?.removeListener(_onExternalRefresh);
+    stopSpeaking();
     _moodNoteCtrl.dispose();
     _habitTitleCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleSpeakBrief() async {
+    if (_brief == null) return;
+    if (_speakingBrief || _loadingBriefVoice) {
+      stopSpeaking();
+      setState(() {
+        _speakingBrief = false;
+        _loadingBriefVoice = false;
+      });
+      return;
+    }
+    stopSpeaking();
+    setState(() => _loadingBriefVoice = true);
+    final briefText =
+        '${_brief!.headline}. ${_brief!.message} ${_brief!.checkinQuestion}';
+    try {
+      final res = await widget.apiClient.synthesizeSpeech(
+        userId: widget.user.id,
+        text: briefText,
+        voiceGender: widget.user.voiceGender,
+        baselineRole: widget.user.baselineRole,
+        locale: widget.user.locale,
+      );
+      final b64 = (res['audio_base64'] as String?) ?? '';
+      final mime = (res['mime_type'] as String?) ?? 'audio/wav';
+      if (b64.isNotEmpty && mounted) {
+        setState(() {
+          _loadingBriefVoice = false;
+          _speakingBrief = true;
+        });
+        final playRes = playAudioBase64(
+          b64,
+          mime,
+          onEnded: () {
+            if (mounted) setState(() => _speakingBrief = false);
+          },
+        );
+        if (playRes == 'OK') return;
+      }
+    } catch (_) {
+      // Fallback to browser voice synthesis
+    }
+    if (!mounted) return;
+    setState(() {
+      _loadingBriefVoice = false;
+      _speakingBrief = true;
+    });
+    final fb = speakText(
+      briefText,
+      preferredLang: widget.user.locale.startsWith('ar') ? 'ar-EG' : 'en-US',
+      voiceGender: widget.user.voiceGender,
+      onEnded: () {
+        if (mounted) setState(() => _speakingBrief = false);
+      },
+    );
+    if (fb != 'OK' && mounted) {
+      setState(() => _speakingBrief = false);
+    }
   }
 
   void _onExternalRefresh() {
@@ -159,59 +224,279 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     }
 
     final todayStr = _todayIsoDate();
+    final isWide = MediaQuery.sizeOf(context).width >= 880;
+    final activeMilestone = _milestoneBanner ?? _brief?.streakMilestone;
 
-    return RefreshIndicator(
-      onRefresh: _loadAll,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (_brief != null)
-            Card(
-              color: AppTheme.cardElevated,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          _brief!.period == 'morning'
-                              ? Icons.wb_sunny_rounded
-                              : Icons.nights_stay_rounded,
-                          color: AppTheme.coral,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _brief!.headline,
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                            ),
+    final briefWidget = _brief == null
+        ? const SizedBox.shrink()
+        : Card(
+            color: AppTheme.cardElevated,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        _brief!.period == 'morning'
+                            ? Icons.wb_sunny_rounded
+                            : Icons.nights_stay_rounded,
+                        color: AppTheme.coral,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _brief!.headline,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(_brief!.message, style: const TextStyle(height: 1.4)),
-                    const SizedBox(height: 8),
-                    Text(
-                      _brief!.checkinQuestion,
-                      style: const TextStyle(
-                        color: AppTheme.teal,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
                       ),
+                      FilledButton.tonalIcon(
+                        onPressed: _toggleSpeakBrief,
+                        icon: _loadingBriefVoice
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : _speakingBrief
+                                ? const VoiceWaveformBadge(
+                                    active: true,
+                                    color: AppTheme.coral,
+                                  )
+                                : const Icon(Icons.headphones_rounded, size: 18),
+                        label: Text(
+                          _loadingBriefVoice
+                              ? 'جاري...'
+                              : _speakingBrief
+                                  ? 'إيقاف'
+                                  : (_brief!.period == 'morning'
+                                      ? 'اسمع رسالة الصباح 🎧'
+                                      : 'اسمع رسالة المساء 🎧'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(_brief!.message, style: const TextStyle(height: 1.4)),
+                  const SizedBox(height: 8),
+                  Text(
+                    _brief!.checkinQuestion,
+                    style: const TextStyle(
+                      color: AppTheme.teal,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
-          const SizedBox(height: 14),
+          );
 
-          // --- Habit Tracker & Streaks ---
-          Card(
+    final milestoneWidget = activeMilestone == null
+        ? const SizedBox.shrink()
+        : Container(
+            margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  AppTheme.coral.withValues(alpha: 0.24),
+                  AppTheme.teal.withValues(alpha: 0.18),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.coral.withValues(alpha: 0.5)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 28),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    activeMilestone,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+
+    final habitsWidget = Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.local_fire_department_rounded, color: AppTheme.coral),
+                SizedBox(width: 8),
+                Text(
+                  'العادات اليومية وسلسلة الإنجاز 🔥',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _habitTitleCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'عادة جديدة (مثال: مذاكرة 30 دقيقة)',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _addingHabit ? null : _addHabit,
+                  child: Text(_addingHabit ? '...' : 'إضافة'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_habits.isEmpty)
+              const Text(
+                'أضف عادتك الأولى لبدء عداد الأيام المتتالية (مفاجأة عند 7 أيام 🔥)',
+                style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+              )
+            else
+              ..._habits.map((h) {
+                final doneToday = h.lastCheckinDate == todayStr;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(h.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    'السلسلة الحالية: 🔥 ${h.currentStreak} يوم • الأعلى: ${h.bestStreak}',
+                    style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FilledButton.tonal(
+                        onPressed: doneToday
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final res = await widget.apiClient.checkinHabit(
+                                  h.id,
+                                  localDate: todayStr,
+                                );
+                                if (!mounted) return;
+                                if (res.milestoneMessage != null) {
+                                  setState(() => _milestoneBanner = res.milestoneMessage);
+                                  messenger.showSnackBar(
+                                    SnackBar(content: Text(res.milestoneMessage!)),
+                                  );
+                                }
+                                await _loadAll();
+                              },
+                        child: Text(doneToday ? 'تم اليوم ✅' : 'أنجزتها 🔥'),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        onPressed: () async {
+                          await widget.apiClient.deleteHabit(h.id);
+                          await _loadAll();
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
+        ),
+      ),
+    );
+
+    final moodWidget = Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'سجل يومك ومزاجك',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            const Text(
+              'تأمل ذاتي غير تشخيصي يساعد في متابعة طاقتك وإنتاجيتك',
+              style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: _moodOptions.map((opt) {
+                return ChoiceChip(
+                  label: Text(opt.$2),
+                  selected: _selectedMood == opt.$1,
+                  onSelected: (_) => setState(() => _selectedMood = opt.$1),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Text('مستوى الطاقة:', style: TextStyle(fontSize: 13)),
+                const SizedBox(width: 8),
+                for (var e = 1; e <= 5; e++)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 4),
+                    child: ChoiceChip(
+                      label: Text('$e'),
+                      selected: _selectedEnergy == e,
+                      onSelected: (_) => setState(() => _selectedEnergy = e),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _moodNoteCtrl,
+              decoration: const InputDecoration(
+                labelText: 'ملاحظة قصيرة عن يومك (اختياري)',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _savingMood ? null : _saveMood,
+              icon: const Icon(Icons.edit_note_rounded),
+              label: Text(_savingMood ? 'جاري التسجيل...' : 'حفظ حالة اليوم'),
+            ),
+            if (_moods.isNotEmpty) ...[
+              const Divider(height: 20),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: _moods
+                    .take(5)
+                    .map(
+                      (m) => Chip(
+                        label: Text('${_moodLabel(m.mood)} • طاقة ${m.energy}/5'),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    final insightsWidget = _insights == null
+        ? const SizedBox.shrink()
+        : Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -219,206 +504,76 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.local_fire_department_rounded, color: AppTheme.coral),
+                      Icon(Icons.insights_rounded, color: AppTheme.teal),
                       SizedBox(width: 8),
                       Text(
-                        'العادات اليومية وسلسلة الإنجاز 🔥',
+                        'ملخص الأسبوع الذكي',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _habitTitleCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'عادة جديدة (مثال: مذاكرة 30 دقيقة)',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: _addingHabit ? null : _addHabit,
-                        child: Text(_addingHabit ? '...' : 'إضافة'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (_habits.isEmpty)
-                    const Text(
-                      'أضف عادتك الأولى لبدء عداد الأيام المتتالية 🔥',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
-                    )
-                  else
-                    ..._habits.map((h) {
-                      final doneToday = h.lastCheckinDate == todayStr;
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(h.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        subtitle: Text(
-                          'السلسلة الحالية: 🔥 ${h.currentStreak} يوم • الأعلى: ${h.bestStreak}',
-                          style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            FilledButton.tonal(
-                              onPressed: doneToday
-                                  ? null
-                                  : () async {
-                                      await widget.apiClient.checkinHabit(
-                                        h.id,
-                                        localDate: todayStr,
-                                      );
-                                      await _loadAll();
-                                    },
-                              child: Text(doneToday ? 'تم اليوم ✅' : 'أنجزتها 🔥'),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 18),
-                              onPressed: () async {
-                                await widget.apiClient.deleteHabit(h.id);
-                                await _loadAll();
-                              },
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // --- Mood Journal (Non-diagnostic self-reflection) ---
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'سجل يومك والمزاج (Mood Journal)',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                  ),
-                  const Text(
-                    'تأمل ذاتي غير تشخيصي يساعد في متابعة طاقتك وإنتاجيتك',
-                    style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
-                  ),
-                  const SizedBox(height: 10),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: _moodOptions.map((opt) {
-                      return ChoiceChip(
-                        label: Text(opt.$2),
-                        selected: _selectedMood == opt.$1,
-                        onSelected: (_) => setState(() => _selectedMood = opt.$1),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
+                    spacing: 10,
+                    runSpacing: 10,
                     children: [
-                      const Text('مستوى الطاقة:', style: TextStyle(fontSize: 13)),
-                      const SizedBox(width: 8),
-                      for (var e = 1; e <= 5; e++)
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(start: 4),
-                          child: ChoiceChip(
-                            label: Text('$e'),
-                            selected: _selectedEnergy == e,
-                            onSelected: (_) => setState(() => _selectedEnergy = e),
-                          ),
-                        ),
+                      _StatTile(
+                        label: 'مهام منجزة (7 أيام)',
+                        value: '${_insights!.completedReminders7d}',
+                      ),
+                      _StatTile(
+                        label: 'أكثر يوم إنتاجية',
+                        value: _insights!.mostProductiveDay ?? '—',
+                      ),
+                      _StatTile(
+                        label: 'أعلى سلسلة عادات',
+                        value: '${_insights!.bestHabitStreak} 🔥',
+                      ),
+                      _StatTile(
+                        label: 'متوسط الطاقة',
+                        value: _insights!.averageEnergy7d != null
+                            ? '${_insights!.averageEnergy7d}/5'
+                            : '—',
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _moodNoteCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'ملاحظة قصيرة عن يومك (اختياري)',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  ElevatedButton.icon(
-                    onPressed: _savingMood ? null : _saveMood,
-                    icon: const Icon(Icons.edit_note_rounded),
-                    label: Text(_savingMood ? 'جاري التسجيل...' : 'حفظ حالة اليوم'),
-                  ),
-                  if (_moods.isNotEmpty) ...[
-                    const Divider(height: 20),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: _moods
-                          .take(5)
-                          .map(
-                            (m) => Chip(
-                              label: Text('${_moodLabel(m.mood)} • طاقة ${m.energy}/5'),
-                            ),
-                          )
-                          .toList(),
-                    ),
-                  ],
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 14),
+          );
 
-          // --- Weekly Insights ---
-          if (_insights != null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.insights_rounded, color: AppTheme.teal),
-                        SizedBox(width: 8),
-                        Text(
-                          'ملخص الأسبوع (Weekly Insights)',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        _StatTile(
-                          label: 'مهام منجزة (7 أيام)',
-                          value: '${_insights!.completedReminders7d}',
-                        ),
-                        _StatTile(
-                          label: 'أكثر يوم إنتاجية',
-                          value: _insights!.mostProductiveDay ?? '—',
-                        ),
-                        _StatTile(
-                          label: 'أعلى سلسلة عادات',
-                          value: '${_insights!.bestHabitStreak} 🔥',
-                        ),
-                        _StatTile(
-                          label: 'متوسط الطاقة',
-                          value: _insights!.averageEnergy7d != null
-                              ? '${_insights!.averageEnergy7d}/5'
-                              : '—',
-                        ),
-                      ],
-                    ),
-                  ],
+    return RefreshIndicator(
+      onRefresh: _loadAll,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          briefWidget,
+          milestoneWidget,
+          const SizedBox(height: 14),
+          if (isWide)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: habitsWidget),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    children: [
+                      moodWidget,
+                      const SizedBox(height: 14),
+                      insightsWidget,
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              ],
+            )
+          else ...[
+            habitsWidget,
+            const SizedBox(height: 14),
+            moodWidget,
+            const SizedBox(height: 14),
+            insightsWidget,
+          ],
         ],
       ),
     );

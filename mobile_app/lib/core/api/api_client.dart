@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
+import '../utils/arabic_date.dart';
 
 class ApiException implements Exception {
   final int statusCode;
@@ -88,11 +89,13 @@ class VirtualMumApiClient {
 
   String baseUrl;
   String? sessionToken;
+  void Function()? onUnauthorized;
   final http.Client _client;
 
   VirtualMumApiClient({
     required this.baseUrl,
     this.sessionToken,
+    this.onUnauthorized,
     http.Client? client,
   }) : _client = client ?? http.Client();
 
@@ -145,14 +148,45 @@ class VirtualMumApiClient {
         .timeout(_defaultTimeout);
   }
 
+  String _extractErrorMessage(dynamic rawDetail, int statusCode) {
+    if (statusCode == 401) {
+      return 'انتهت صلاحية الجلسة أو يلزم إعادة تسجيل الدخول.';
+    }
+    if (rawDetail is List && rawDetail.isNotEmpty) {
+      final first = rawDetail.first;
+      if (first is Map) {
+        final loc = (first['loc'] as List?)?.join('.') ?? '';
+        final msg = (first['msg'] ?? '').toString();
+        if (loc.contains('age') && msg.contains('13')) {
+          return 'الحد الأدنى للعمر المسموح به هو 13 عاماً.';
+        }
+        if (msg.isNotEmpty) return msg;
+      }
+    }
+    if (rawDetail is String && rawDetail.trim().isNotEmpty) {
+      if (rawDetail.contains('greater than or equal to 13')) {
+        return 'الحد الأدنى للعمر المسموح به هو 13 عاماً.';
+      }
+      return rawDetail;
+    }
+    if (rawDetail != null) return rawDetail.toString();
+    return 'تعذر إتمام الطلب ($statusCode)';
+  }
+
   Map<String, dynamic> _decode(http.Response res) {
     final bodyText = utf8.decode(res.bodyBytes);
-    final decoded = bodyText.isEmpty ? <String, dynamic>{} : jsonDecode(bodyText);
+    final dynamic decoded =
+        bodyText.isEmpty ? <String, dynamic>{} : jsonDecode(bodyText);
     if (res.statusCode >= 400) {
-      final detail = decoded is Map && decoded['detail'] != null
-          ? decoded['detail'].toString()
-          : 'Request failed (${res.statusCode})';
-      throw ApiException(res.statusCode, detail);
+      if (res.statusCode == 401 &&
+          !(res.request?.url.path.endsWith('/exchange') ?? false)) {
+        onUnauthorized?.call();
+      }
+      final rawDetail = decoded is Map ? decoded['detail'] : null;
+      throw ApiException(
+        res.statusCode,
+        _extractErrorMessage(rawDetail, res.statusCode),
+      );
     }
     return Map<String, dynamic>.from(decoded as Map);
   }
@@ -174,6 +208,7 @@ class VirtualMumApiClient {
     String userGender = 'unspecified',
     int? age,
     String voiceGender = 'female',
+    bool termsAccepted = false,
     String? redirectOrigin,
   }) {
     final params = <String, String>{
@@ -181,6 +216,7 @@ class VirtualMumApiClient {
       'baseline_role': baselineRole,
       'user_gender': userGender,
       'voice_gender': voiceGender,
+      'terms_accepted': termsAccepted.toString(),
     };
     if (age != null) {
       params['age'] = age.toString();
@@ -283,6 +319,8 @@ class VirtualMumApiClient {
     String? userGender,
     int? age,
     String? voiceGender,
+    bool? guardianConsent,
+    bool? termsAccepted,
   }) async {
     final res = await _patch(
       '/users/$userId/consent',
@@ -295,6 +333,8 @@ class VirtualMumApiClient {
         'user_gender': ?userGender,
         'age': ?age,
         'voice_gender': ?voiceGender,
+        'guardian_consent': ?guardianConsent,
+        'terms_accepted': ?termsAccepted,
       },
     );
     final data = _decode(res);
@@ -350,7 +390,7 @@ class VirtualMumApiClient {
         'image_mime_type': ?imageMimeType,
         'audio_base64': ?audioBase64,
         'audio_mime_type': ?audioMimeType,
-        'client_timezone_iso': DateTime.now().toIso8601String(),
+        'client_timezone_iso': formatLocalIsoWithOffset(DateTime.now()),
       },
     );
     return ChatTurnResult.fromJson(_decode(res));
@@ -375,10 +415,13 @@ class VirtualMumApiClient {
       'image_mime_type': ?imageMimeType,
       'audio_base64': ?audioBase64,
       'audio_mime_type': ?audioMimeType,
-      'client_timezone_iso': DateTime.now().toIso8601String(),
+      'client_timezone_iso': formatLocalIsoWithOffset(DateTime.now()),
     });
     final streamed = await _client.send(req).timeout(_chatTimeout);
     if (streamed.statusCode >= 400) {
+      if (streamed.statusCode == 401) {
+        onUnauthorized?.call();
+      }
       throw ApiException(streamed.statusCode, 'تعذر بدء البث المباشر');
     }
     final lines = streamed.stream
@@ -782,6 +825,20 @@ class VirtualMumApiClient {
     return _decode(res);
   }
 
+  Future<Map<String, dynamic>> checkDueReminders(String userId) async {
+    final res = await _post('/users/$userId/check-due-reminders');
+    return _decode(res);
+  }
+
+  Future<String> exportRemindersIcsRaw(String userId) async {
+    final res = await _get('/users/$userId/reminders/calendar.ics');
+    if (res.statusCode >= 400) {
+      if (res.statusCode == 401) onUnauthorized?.call();
+      throw ApiException(res.statusCode, 'تعذر تصدير التقويم');
+    }
+    return utf8.decode(res.bodyBytes);
+  }
+
   // --- Daily Brief, Mood Journal, Weekly Insights & Habits ---
   Future<DailyBriefModel> getDailyBrief(String userId) async {
     final res = await _get('/users/$userId/daily-brief');
@@ -844,13 +901,16 @@ class VirtualMumApiClient {
         .toList();
   }
 
-  Future<HabitModel> checkinHabit(String habitId, {String? localDate}) async {
+  Future<HabitCheckinResult> checkinHabit(String habitId, {String? localDate}) async {
     final res = await _post(
       '/habits/$habitId/checkin',
       body: {'local_date': ?localDate},
     );
     final data = _decode(res);
-    return HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map));
+    return HabitCheckinResult(
+      habit: HabitModel.fromJson(Map<String, dynamic>.from(data['habit'] as Map)),
+      milestoneMessage: data['milestone_message'] as String?,
+    );
   }
 
   Future<void> deleteHabit(String habitId) async {

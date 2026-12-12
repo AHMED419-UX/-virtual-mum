@@ -998,15 +998,22 @@ def test_gender_age_adaptation_and_male_female_neural_tts(tmp_path: Path) -> Non
     assert "User Gender: Male" in sys_prompt
     assert "Companion Voice: Male" in sys_prompt
 
-    # Updating age to 22 unlocks 18+ safety status cleanly; switching voice to female persists
+    # Updating age to 22 unlocks adult eligibility, while 18+ radar switch remains OFF until explicitly enabled
     updated = client.patch(
         f"/users/{minor['id']}/consent",
         json={"age": 22, "voice_gender": "female", "user_gender": "female"},
     ).json()["user"]
     assert updated["age"] == 22
-    assert updated["age_verified_18"] is True
+    assert updated["age_verified_18"] is False
     assert updated["voice_gender"] == "female"
     assert updated["user_gender"] == "female"
+
+    # Explicitly toggling 18+ consent enables radar eligibility cleanly
+    adult_opt_in = client.patch(
+        f"/users/{minor['id']}/consent",
+        json={"age_verified_18": True},
+    ).json()["user"]
+    assert adult_opt_in["age_verified_18"] is True
 
     brief = client.get(f"/users/{minor['id']}/daily-brief").json()
     assert brief["headline"]
@@ -1171,6 +1178,145 @@ def test_production_hardening_auth_idor_legal_age_and_streaming(tmp_path: Path) 
     assert '"type": "delta"' in stream_res.text
     assert '"type": "done"' in stream_res.text
     assert embed_calls == 0
+
+
+def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_path: Path) -> None:
+    """Verify false-reminder truth guard, 7-day proud-mum milestone, ICS export, per-user push due check, and Google profile preservation."""
+    from urllib.parse import parse_qs, urlparse
+
+    class _LyingReminderAI:
+        def embed_text(self, text: str) -> list[float] | None:
+            return None
+
+        def run_chat_turn(
+            self,
+            *,
+            system_instruction: str,
+            user_text: str,
+            recent_messages: list[dict[str, Any]],
+            image_base64: str | None,
+            image_mime_type: str | None,
+            audio_base64: str | None,
+            audio_mime_type: str | None,
+            tool_executor: Any,
+        ) -> str:
+            return "حاضر! تم حفظ التذكير بنجاح وهفكرك بكرة الساعة 8."
+
+        def evolve_persona_and_memories(
+            self,
+            *,
+            current_traits: dict[str, Any],
+            user_text: str,
+            assistant_reply: str,
+            reminder_stats: dict[str, int],
+        ) -> dict[str, Any]:
+            return {}
+
+    db = Database(str(tmp_path / "audit_fixes.db"))
+    app = create_app(
+        db=db,
+        ai_client=_LyingReminderAI(),
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "audit_fixes.db"),
+            google_client_id="gid-123",
+            google_client_secret="gsec-456",
+            rate_limit_enabled=False,
+        ),
+        google_oauth_client=FakeGoogleOAuthClient(),
+    )
+    client = _AuthedClient(app)
+
+    # 1. User creation keeps age_verified_18=False even for adult age unless explicitly checked
+    u = client.post(
+        "/users",
+        json={
+            "display_name": "نور",
+            "age": 24,
+            "user_gender": "male",
+            "terms_accepted": True,
+        },
+    ).json()["user"]
+    uid = u["id"]
+    assert u["age_verified_18"] is False
+    assert u["terms_accepted_at"] is not None
+
+    # 2. False-reminder truth guard warns user transparently when created_reminders is empty
+    chat_res = client.post("/chat", json={"user_id": uid, "message": "فكرني بكرة أذاكر"}).json()
+    assert chat_res["created_reminders"] == []
+    assert "لم يتم حفظ أي تذكير فعلياً" in chat_res["reply"]
+
+    # 3. 7-day habit streak produces "أمي فخورة بيك" milestone & reflects in Daily Brief
+    hab = client.post("/habits", json={"user_id": uid, "title": "قراءة 20 صفحة"}).json()["habit"]
+    hid = hab["id"]
+    dates = [
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-05",
+        "2026-12-06",
+        "2026-12-07",
+    ]
+    last_checkin: dict[str, Any] = {}
+    for d in dates:
+        last_checkin = client.post(f"/habits/{hid}/checkin", json={"local_date": d}).json()
+    assert last_checkin["habit"]["current_streak"] == 7
+    assert "أمي فخورة بيك" in (last_checkin.get("milestone_message") or "")
+    brief = client.get(f"/users/{uid}/daily-brief").json()
+    assert "أمي فخورة بيك" in (brief.get("streak_milestone") or "")
+
+    # 4. Calendar .ics export & per-user due check
+    client.post(
+        "/reminders",
+        json={"user_id": uid, "title": "تسليم المشروع", "due_at": "2020-01-01T10:00:00+02:00"},
+    )
+    ics = client.get(f"/users/{uid}/reminders/calendar.ics")
+    assert ics.status_code == 200
+    assert "BEGIN:VCALENDAR" in ics.text
+    assert "SUMMARY:تسليم المشروع" in ics.text
+    due_res = client.post(f"/users/{uid}/check-due-reminders").json()
+    assert len(due_res["due_reminders"]) == 1
+    assert client.post(f"/users/{uid}/check-due-reminders").json()["due_reminders"] == []
+
+    # 5. Returning Google user on a second device keeps saved profile preferences
+    login_1 = client.get(
+        "/auth/google/login?user_gender=female&age=27&voice_gender=male&terms_accepted=true",
+        follow_redirects=False,
+    )
+    state_1 = parse_qs(urlparse(login_1.headers["location"]).query)["state"][0]
+    cb_1 = client.get(
+        f"/auth/google/callback?code=auth-code-123&state={state_1}",
+        follow_redirects=False,
+    )
+    tok_1 = parse_qs(urlparse(cb_1.headers["location"]).query)["google_token"][0]
+    g1 = client.post("/auth/google/exchange", json={"token": tok_1}).json()["user"]
+    assert g1["user_gender"] == "female"
+    assert g1["age"] == 27
+    assert g1["voice_gender"] == "male"
+
+    # Second device opens Onboarding with different defaults and signs into Google:
+    login_2 = client.get(
+        "/auth/google/login?user_gender=male&age=20&voice_gender=female",
+        follow_redirects=False,
+    )
+    state_2 = parse_qs(urlparse(login_2.headers["location"]).query)["state"][0]
+    cb_2 = client.get(
+        f"/auth/google/callback?code=auth-code-123&state={state_2}",
+        follow_redirects=False,
+    )
+    tok_2 = parse_qs(urlparse(cb_2.headers["location"]).query)["google_token"][0]
+    g2 = client.post("/auth/google/exchange", json={"token": tok_2}).json()["user"]
+    assert g2["id"] == g1["id"]
+    assert g2["user_gender"] == "female"
+    assert g2["age"] == 27
+    assert g2["voice_gender"] == "male"
+
+    # 6. Support email defaults to product domain instead of personal Gmail
+    assert "support@virtualmum.app" in client.get("/privacy").text
+    assert "support@virtualmum.app" in client.get("/contact").text
+    assert "dfknsdfndslfjwqwp" not in client.get("/privacy").text
+
 
 
 

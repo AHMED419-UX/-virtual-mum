@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     public_app_url: str = ""
     vapid_private_key: str = ""
     vapid_public_key: str = ""
-    vapid_subject: str = "mailto:dfknsdfndslfjwqwp@gmail.com"
+    support_email: str = "support@virtualmum.app"
+    vapid_subject: str = "mailto:support@virtualmum.app"
     cron_secret: str = ""
     admin_api_key: str = ""
     require_user_auth: bool = True

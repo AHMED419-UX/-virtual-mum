@@ -55,6 +55,7 @@ class UserUpdateConsentRequest(BaseModel):
     age: Optional[int] = Field(default=None, ge=13, le=120)
     voice_gender: Optional[VoiceGender] = None
     guardian_consent: Optional[bool] = None
+    terms_accepted: Optional[bool] = None
 
 
 class ContactMessageRequest(BaseModel):

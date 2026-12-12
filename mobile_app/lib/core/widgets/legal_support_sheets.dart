@@ -18,7 +18,7 @@ Future<void> showPrivacyPolicySheet(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _LegalSheetContent(
-      title: 'سياسة الخصوصية (Privacy Policy)',
+      title: 'سياسة الخصوصية',
       icon: Icons.privacy_tip_outlined,
       accent: AppTheme.teal,
       webPath: '/privacy',
@@ -30,9 +30,9 @@ Future<void> showPrivacyPolicySheet(
               'نجمع فقط الاسم المفضل، العمر (13 عاماً فأكثر)، والنوع (اختياري) لتخصيص أسلوب المحادثة، بالإضافة إلى بريدك الإلكتروني عند تسجيل الدخول بـ Google أو تفعيل التنبيهات.',
         ),
         _LegalSection(
-          heading: '2. الذاكرة الشخصية والوضع المتخفي (Incognito)',
+          heading: '2. الذاكرة الشخصية والوضع المتخفي',
           body:
-              'تُستخدم الذاكرة فقط لتحسين استمرارية المساعدة. يمكنك تفعيل وضع Incognito من أعلى المحادثة في أي لحظة لمنع حفظ المحادثة أو إضافة ذكريات، كما يمكنك حذف أي ذكرى أو كل الذاكرة بضغطة واحدة.',
+              'تُستخدم الذاكرة فقط لتحسين استمرارية المساعدة. يمكنك تفعيل الوضع المتخفي من أعلى المحادثة في أي لحظة لمنع حفظ المحادثة أو إضافة ذكريات، كما يمكنك حذف أي ذكرى أو كل الذاكرة بضغطة واحدة.',
         ),
         _LegalSection(
           heading: '3. الموقع ورادار الأصدقاء (اختياريان 100%)',
@@ -67,7 +67,7 @@ Future<void> showTermsOfServiceSheet(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _LegalSheetContent(
-      title: 'شروط الاستخدام (Terms of Service)',
+      title: 'شروط الاستخدام',
       icon: Icons.gavel_rounded,
       accent: AppTheme.coral,
       webPath: '/terms',

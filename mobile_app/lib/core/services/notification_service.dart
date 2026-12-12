@@ -85,14 +85,14 @@ class NotificationService {
 
     final androidDetails = AndroidNotificationDetails(
       'virtual_mum_reminders',
-      'Smart Reminders',
-      channelDescription: 'Friendly Virtual Mum reminder check-ins',
+      'التذكيرات الذكية',
+      channelDescription: 'تنبيهات ومتابعة تذكيرات Virtual Mum الودية',
       importance: Importance.high,
       priority: Priority.high,
       actions: const [
-        AndroidNotificationAction('done', 'Done'),
-        AndroidNotificationAction('pass', 'Pass'),
-        AndroidNotificationAction('snooze', 'Snooze 15m'),
+        AndroidNotificationAction('done', 'تمت'),
+        AndroidNotificationAction('pass', 'تخطي'),
+        AndroidNotificationAction('snooze', 'تأجيل 15 دقيقة'),
       ],
     );
 
@@ -119,7 +119,7 @@ class NotificationService {
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
         'virtual_mum_wellbeing',
-        'Wellbeing Check-ins',
+        'الاطمئنان اليومي',
         importance: Importance.defaultImportance,
       ),
       iOS: DarwinNotificationDetails(),

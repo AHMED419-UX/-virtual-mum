@@ -1,3 +1,7 @@
+Future<Map<String, dynamic>> getBrowserPushStatusPlatform() async {
+  return {'supported': false, 'subscribed': false, 'permission': 'unsupported'};
+}
+
 Future<Map<String, dynamic>> subscribeBrowserWebPushPlatform(
   String vapidPublicKey,
 ) async {

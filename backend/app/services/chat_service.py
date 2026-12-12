@@ -1,5 +1,6 @@
 """Chat, memory retrieval, tool execution, streaming, and adaptive persona orchestration."""
 
+import re
 from typing import Any, Callable, Iterator
 
 from ..database import Database
@@ -15,6 +16,33 @@ from ..safety import (
     sanitize_memory_content,
 )
 from .email_service import EmailService
+
+_FALSE_REMINDER_CLAIM_RE = re.compile(
+    r"(?:"
+    r"تم\s+(?:حفظ|تسجيل|إضافة|ضبط|تثبيت|جدولة)\s+(?:ال)?تذكير"
+    r"|حفظت\s*(?:لك|لكِ|هولك)?\s*(?:ال)?تذكير"
+    r"|سجلت\s*(?:لك|لكِ|هولك)?\s*(?:ال)?تذكير"
+    r"|ضبطت\s*(?:لك|لكِ|هولك)?\s*(?:ال)?تذكير"
+    r"|اتسجل\s*(?:لك|لكِ)?\s*(?:ال)?تذكير"
+    r"|I(?:'ve| have)\s+(?:set|saved|created|scheduled|added)\s+(?:the\s+|your\s+|a\s+)?reminder"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def verify_reminder_truth(
+    reply_text: str, created_reminders: list[dict[str, Any]]
+) -> str:
+    """Append an explicit truth notice if the AI claims a reminder was saved when the API created none."""
+    if created_reminders or not reply_text:
+        return reply_text
+    if _FALSE_REMINDER_CLAIM_RE.search(reply_text):
+        note = (
+            "\n\n⚠️ ملاحظة من النظام: لم يتم حفظ أي تذكير فعلياً في قائمة التذكيرات أثناء هذا الرد."
+            " من فضلك أعد الطلب بصيغة واضحة (مثل: «فكرني بكرة الساعة 8 أذاكر») أو أضفه من تبويب التذكيرات."
+        )
+        return f"{reply_text.rstrip()}{note}"
+    return reply_text
 
 
 class ChatService:
@@ -251,7 +279,7 @@ class ChatService:
         return self._finalize_turn(
             req=req,
             ctx=ctx,
-            reply_text=reply_text,
+            reply_text=verify_reminder_truth(reply_text, ctx["created_reminders"]),
             defer_evolution=defer_evolution,
         )
 
@@ -296,6 +324,13 @@ class ChatService:
             )
             if reply_text:
                 yield {"type": "delta", "text": reply_text}
+
+        verified_reply = verify_reminder_truth(reply_text, ctx["created_reminders"])
+        if verified_reply != reply_text:
+            added_note = verified_reply[len(reply_text) :]
+            if added_note:
+                yield {"type": "delta", "text": added_note}
+            reply_text = verified_reply
 
         response = self._finalize_turn(
             req=req,

@@ -308,6 +308,7 @@ def create_app(
         user_gender: str = Query(default="unspecified"),
         age: int | None = Query(default=None, ge=13, le=120),
         voice_gender: str = Query(default="female"),
+        terms_accepted: bool = Query(default=False),
         redirect_origin: str | None = Query(default=None),
     ) -> RedirectResponse:
         origin = _request_origin(request)
@@ -342,6 +343,7 @@ def create_app(
                 "user_gender": valid_user_gender,
                 "age": age,
                 "voice_gender": valid_voice_gender,
+                "terms_accepted": terms_accepted,
                 "app_origin": app_origin,
                 "redirect_uri": redirect_uri,
             },
@@ -409,6 +411,7 @@ def create_app(
                 user_gender=str(state_data.get("user_gender") or "unspecified"),
                 age=state_data.get("age"),
                 voice_gender=str(state_data.get("voice_gender") or "female"),
+                terms_accepted=bool(state_data.get("terms_accepted", False)),
             )
             token = sign_payload(
                 {"user_id": user["id"]}, cfg.effective_oauth_secret, ttl_seconds=300
@@ -468,6 +471,7 @@ def create_app(
             age=req.age,
             voice_gender=req.voice_gender,
             guardian_consent=req.guardian_consent,
+            terms_accepted=req.terms_accepted,
         )
         persona = database.get_persona(user["id"])
         return {
@@ -528,6 +532,7 @@ def create_app(
             age=req.age,
             voice_gender=req.voice_gender,
             guardian_consent=req.guardian_consent,
+            terms_accepted=req.terms_accepted,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="User not found")
@@ -881,6 +886,70 @@ def create_app(
         ]
         return {"followups": needs_checkin}
 
+    def _ics_escape(text: str) -> str:
+        return (
+            text.replace("\\", "\\\\")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+            .replace("\r\n", "\\n")
+            .replace("\n", "\\n")
+        )
+
+    @app.get("/users/{user_id}/reminders/calendar.ics")
+    def export_reminders_ics(user_id: str, request: Request) -> Response:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        reminders = database.list_reminders(user_id)
+        lines = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Virtual Mum//Smart Reminders//AR",
+            "CALSCALE:GREGORIAN",
+            "X-WR-CALNAME:Virtual Mum Reminders",
+        ]
+        now_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for rem in reminders:
+            if rem.get("status") == "done":
+                continue
+            try:
+                dt = datetime.fromisoformat(str(rem["due_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone(timedelta(minutes=120)))
+                dt_utc = dt.astimezone(timezone.utc)
+                dt_end = dt_utc + timedelta(minutes=30)
+            except Exception:
+                continue
+            uid_clean = rem["id"]
+            summary = _ics_escape(str(rem.get("title") or "تذكير من Virtual Mum"))
+            desc = _ics_escape(str(rem.get("notes") or "تذكير ذكي من Virtual Mum ❤️"))
+            lines.extend(
+                [
+                    "BEGIN:VEVENT",
+                    f"UID:{uid_clean}@virtualmum.app",
+                    f"DTSTAMP:{now_stamp}",
+                    f"DTSTART:{dt_utc.strftime('%Y%m%dT%H%M%SZ')}",
+                    f"DTEND:{dt_end.strftime('%Y%m%dT%H%M%SZ')}",
+                    f"SUMMARY:{summary}",
+                    f"DESCRIPTION:{desc}",
+                    "BEGIN:VALARM",
+                    "TRIGGER:-PT5M",
+                    "ACTION:DISPLAY",
+                    f"DESCRIPTION:{summary}",
+                    "END:VALARM",
+                    "END:VEVENT",
+                ]
+            )
+        lines.append("END:VCALENDAR")
+        ics_body = "\r\n".join(lines) + "\r\n"
+        return Response(
+            content=ics_body,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="virtual_mum_reminders.ics"'
+            },
+        )
+
     # --- Emergency System ---
     @app.get("/users/{user_id}/emergency-contacts")
     def list_emergency_contacts(user_id: str, request: Request) -> dict[str, Any]:
@@ -1084,17 +1153,13 @@ def create_app(
                 database.delete_push_subscription_by_endpoint(s["endpoint"])
         return {"sent_count": sent, "subscriptions_checked": len(subs)}
 
-    def _run_due_dispatch(request: Request) -> dict[str, Any]:
-        secret = cfg.effective_cron_secret
-        if secret:
-            auth_header = (request.headers.get("authorization") or "").strip()
-            query_secret = (request.query_params.get("secret") or "").strip()
-            if auth_header != f"Bearer {secret}" and query_secret != secret:
-                raise HTTPException(status_code=401, detail="Unauthorized cron trigger.")
-        due_reminders = database.list_due_reminders()
+    def _deliver_due_reminders(
+        request: Request, due_reminders: list[dict[str, Any]]
+    ) -> tuple[int, int, list[dict[str, Any]]]:
         svc = _get_push_service()
         push_sent = 0
         email_sent = 0
+        delivered: list[dict[str, Any]] = []
         for rem in due_reminders:
             user = database.get_user(rem["user_id"])
             if not user:
@@ -1127,9 +1192,34 @@ def create_app(
                 if eres.get("sent"):
                     email_sent += 1
                     database.mark_reminder_email_sent(rem["id"])
-            database.mark_reminder_push_sent(rem["id"])
+            updated_rem = database.mark_reminder_push_sent(rem["id"]) or rem
+            delivered.append(updated_rem)
+        return push_sent, email_sent, delivered
+
+    def _run_due_dispatch(request: Request) -> dict[str, Any]:
+        secret = cfg.effective_cron_secret
+        if secret:
+            auth_header = (request.headers.get("authorization") or "").strip()
+            query_secret = (request.query_params.get("secret") or "").strip()
+            if auth_header != f"Bearer {secret}" and query_secret != secret:
+                raise HTTPException(status_code=401, detail="Unauthorized cron trigger.")
+        due_reminders = database.list_due_reminders()
+        push_sent, email_sent, delivered = _deliver_due_reminders(request, due_reminders)
         return {
-            "due_processed": len(due_reminders),
+            "due_processed": len(delivered),
+            "push_sent": push_sent,
+            "email_sent": email_sent,
+        }
+
+    @app.post("/users/{user_id}/check-due-reminders")
+    def check_user_due_reminders(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        due_reminders = database.list_due_reminders(user_id=user_id)
+        push_sent, email_sent, delivered = _deliver_due_reminders(request, due_reminders)
+        return {
+            "due_reminders": delivered,
             "push_sent": push_sent,
             "email_sent": email_sent,
         }
@@ -1196,6 +1286,14 @@ def create_app(
                 )
             checkin_question = "كيف كان يومك ومشاعرك النهارده؟"
 
+        streak_milestone: str | None = None
+        if top_streak >= 7:
+            streak_milestone = (
+                f"🎉 {top_streak} أيام التزام متواصلة! أمي فخورة بيكي أوي 💪❤️"
+                if is_fem
+                else f"🎉 {top_streak} أيام التزام متواصلة! أمي فخورة بيك أوي 💪❤️"
+            )
+
         return {
             "period": "morning" if is_morning else "evening",
             "headline": headline,
@@ -1205,6 +1303,7 @@ def create_app(
             "pending_reminders": pending[:5],
             "habits_count": len(habits),
             "top_streak": top_streak,
+            "streak_milestone": streak_milestone,
         }
 
     @app.post("/tts")
@@ -1288,7 +1387,17 @@ def create_app(
         )
         if not updated:
             raise HTTPException(status_code=404, detail="Habit not found")
-        return {"habit": updated}
+        user = database.get_user(existing["user_id"])
+        is_fem = bool(user and user.get("user_gender") == "female")
+        streak = int(updated.get("current_streak") or 0)
+        milestone_message: str | None = None
+        if streak >= 7:
+            milestone_message = (
+                f"🎉 {streak} أيام التزام متواصلة! أمي فخورة بيكي أوي 💪❤️"
+                if is_fem
+                else f"🎉 {streak} أيام التزام متواصلة! أمي فخورة بيك أوي 💪❤️"
+            )
+        return {"habit": updated, "milestone_message": milestone_message}
 
     @app.delete("/habits/{habit_id}")
     def delete_habit(habit_id: str, request: Request) -> dict[str, Any]:
