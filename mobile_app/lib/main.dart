@@ -262,6 +262,7 @@ class _HomeShellState extends State<_HomeShell> {
   bool _termsPrompted = false;
   bool _showPushNudge = false;
   bool _enablingPush = false;
+  String _cachedVapidKey = '';
   Timer? _dueCheckTimer;
 
   @override
@@ -389,20 +390,23 @@ class _HomeShellState extends State<_HomeShell> {
       final supported = status['supported'] == true;
       final perm = status['permission']?.toString() ?? 'default';
       final subscribed = status['subscribed'] == true;
-      if (supported && perm == 'granted') {
-        final vapidKey = await widget.apiClient.getVapidPublicKey();
-        if (vapidKey.isNotEmpty) {
-          final subRes = await subscribeBrowserWebPush(vapidKey);
-          if (subRes['ok'] == true && subRes['endpoint'] != null) {
-            await widget.apiClient.subscribeWebPush(
-              userId: widget.user.id,
-              endpoint: subRes['endpoint'] as String,
-              p256dh: subRes['p256dh'] as String,
-              auth: subRes['auth'] as String,
-              userAgent: subRes['userAgent'] as String?,
-            );
-            return;
-          }
+      if (supported && _cachedVapidKey.isEmpty) {
+        try {
+          _cachedVapidKey = await widget.apiClient.getVapidPublicKey();
+        } catch (_) {}
+      }
+      if (supported && perm == 'granted' && _cachedVapidKey.isNotEmpty) {
+        final subRes = await subscribeBrowserWebPush(_cachedVapidKey);
+        if (subRes['ok'] == true && subRes['endpoint'] != null) {
+          await widget.apiClient.subscribeWebPush(
+            userId: widget.user.id,
+            endpoint: subRes['endpoint'] as String,
+            p256dh: subRes['p256dh'] as String,
+            auth: subRes['auth'] as String,
+            userAgent: subRes['userAgent'] as String?,
+          );
+          if (mounted) setState(() => _showPushNudge = false);
+          return;
         }
       }
       if (mounted && supported && !subscribed && perm != 'denied') {
@@ -412,9 +416,26 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   Future<void> _enablePushFromNudge() async {
-    setState(() => _enablingPush = true);
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      final vapidKey = await widget.apiClient.getVapidPublicKey();
+      // Request permission synchronously on user tap before any async HTTP fetch
+      final perm = await requestBrowserNotificationPermission();
+      if (perm != 'granted') {
+        if (mounted) {
+          final msg = perm == 'denied'
+              ? 'إذن الإشعارات مرفوض في المتصفح (أو التصفح الخفي) — افتح إعدادات الموقع واجعله "سماح".'
+              : perm == 'ios_homescreen'
+                  ? 'على iPhone/iPad أضف التطبيق للشاشة الرئيسية أولاً لتفعيل الإشعارات.'
+                  : 'لم يتم قبول إذن الإشعارات بعد ($perm).';
+          messenger.showSnackBar(SnackBar(content: Text(msg)));
+        }
+        return;
+      }
+      if (mounted) setState(() => _enablingPush = true);
+      final vapidKey = _cachedVapidKey.isNotEmpty
+          ? _cachedVapidKey
+          : await widget.apiClient.getVapidPublicKey();
+      if (vapidKey.isNotEmpty) _cachedVapidKey = vapidKey;
       final subRes = await subscribeBrowserWebPush(vapidKey);
       if (subRes['ok'] == true && subRes['endpoint'] != null) {
         await widget.apiClient.subscribeWebPush(
@@ -426,18 +447,22 @@ class _HomeShellState extends State<_HomeShell> {
         );
         if (mounted) {
           setState(() => _showPushNudge = false);
-          ScaffoldMessenger.of(context).showSnackBar(
+          messenger.showSnackBar(
             const SnackBar(content: Text('تم تفعيل إشعارات الجهاز بنجاح 🔔✅')),
           );
         }
       } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('يرجى السماح بالإشعارات من إعدادات المتصفح ليصلك التذكير.'),
-          ),
+        final reason = subRes['reason']?.toString() ?? 'unknown';
+        messenger.showSnackBar(
+          SnackBar(content: Text('تعذر إكمال اشتراك الإشعارات ($reason).')),
         );
       }
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('تعذر تفعيل الإشعارات: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _enablingPush = false);
     }

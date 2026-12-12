@@ -6,3 +6,6 @@ Future<Map<String, dynamic>> subscribeBrowserWebPush(String vapidPublicKey) =>
 
 Future<Map<String, dynamic>> getBrowserPushStatus() =>
     platform.getBrowserPushStatusPlatform();
+
+Future<String> requestBrowserNotificationPermission() =>
+    platform.requestBrowserNotificationPermissionPlatform();

@@ -7,6 +7,19 @@ external JSPromise<JSString>? _vmSubscribeWebPush(JSString vapidPublicKey);
 @JS('vmGetPushStatus')
 external JSPromise<JSString>? _vmGetPushStatus();
 
+@JS('vmRequestNotificationPermission')
+external JSPromise<JSString>? _vmRequestNotificationPermission();
+
+Future<String> requestBrowserNotificationPermissionPlatform() async {
+  try {
+    final promise = _vmRequestNotificationPermission();
+    if (promise == null) return 'unsupported';
+    return (await promise.toDart).toDart;
+  } catch (e) {
+    return 'error:$e';
+  }
+}
+
 Future<Map<String, dynamic>> getBrowserPushStatusPlatform() async {
   try {
     final promise = _vmGetPushStatus();

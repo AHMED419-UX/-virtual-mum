@@ -80,7 +80,7 @@ def _wrap_legal_html(*, title: str, subtitle: str, body_html: str) -> str:
 
 def render_privacy_policy_html() -> str:
     return _wrap_legal_html(
-        title="سياسة الخصوصية (Privacy Policy)",
+        title="سياسة الخصوصية",
         subtitle="آخر تحديث: ديسمبر 2026 — كيفية جمع وحماية والتحكم في بياناتك داخل Virtual Mum",
         body_html="""
 <h2>1. البيانات التي نجمعها وسبب كل صلاحية</h2>
@@ -107,7 +107,7 @@ def render_privacy_policy_html() -> str:
 
 def render_terms_html() -> str:
     return _wrap_legal_html(
-        title="شروط الاستخدام (Terms of Service)",
+        title="شروط الاستخدام",
         subtitle="آخر تحديث: ديسمبر 2026 — القواعد والضوابط المنظمة لاستخدام Virtual Mum",
         body_html="""
 <h2>1. الأهلية والسن القانوني</h2>
@@ -131,7 +131,7 @@ def render_terms_html() -> str:
 
 def render_contact_html() -> str:
     return _wrap_legal_html(
-        title="تواصل معنا والدعم (Contact & Safety)",
+        title="تواصل معنا والدعم",
         subtitle="للدعم الفني، الإبلاغ عن إساءة، أو طلبات الخصوصية وحذف البيانات",
         body_html="""
 <p>البريد المباشر للدعم والأمان: <a href="mailto:support@virtualmum.app" style="color:#2DD4BF">support@virtualmum.app</a></p>

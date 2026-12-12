@@ -1312,9 +1312,13 @@ def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_pat
     assert g2["age"] == 27
     assert g2["voice_gender"] == "male"
 
-    # 6. Support email defaults to product domain instead of personal Gmail
+    # 6. Support email defaults to product domain instead of personal Gmail & /contact is pure Arabic
     assert "support@virtualmum.app" in client.get("/privacy").text
-    assert "support@virtualmum.app" in client.get("/contact").text
+    contact_html = client.get("/contact").text
+    assert "support@virtualmum.app" in contact_html
+    assert "تواصل معنا والدعم" in contact_html
+    assert "Contact & Safety" not in contact_html
+    assert "Privacy Policy" not in client.get("/privacy").text
     assert "dfknsdfndslfjwqwp" not in client.get("/privacy").text
 
 

@@ -39,6 +39,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   bool _testingPush = false;
   bool _pushSubscribed = false;
   bool _gmailSmtpConfigured = false;
+  String _cachedVapidKey = '';
   String? _sendingReminderId;
   String? _followupBanner;
   late TextEditingController _emailCtrl;
@@ -87,13 +88,35 @@ class _RemindersScreenState extends State<RemindersScreen> {
     try {
       final cfg = await widget.apiClient.getAuthConfig();
       final pushSt = kIsWeb ? await getBrowserPushStatus() : const {};
+      var key = _cachedVapidKey;
+      if (kIsWeb && key.isEmpty) {
+        try {
+          key = await widget.apiClient.getVapidPublicKey();
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _gmailSmtpConfigured = (cfg['gmail_smtp_configured'] as bool?) ?? false;
+          _cachedVapidKey = key;
           if (kIsWeb && pushSt['subscribed'] == true) {
             _pushSubscribed = true;
           }
         });
+      }
+      if (kIsWeb &&
+          pushSt['permission'] == 'granted' &&
+          key.isNotEmpty) {
+        final subRes = await subscribeBrowserWebPush(key);
+        if (subRes['ok'] == true && subRes['endpoint'] != null) {
+          await widget.apiClient.subscribeWebPush(
+            userId: widget.user.id,
+            endpoint: subRes['endpoint'] as String,
+            p256dh: subRes['p256dh'] as String,
+            auth: subRes['auth'] as String,
+            userAgent: subRes['userAgent'] as String?,
+          );
+          if (mounted) setState(() => _pushSubscribed = true);
+        }
       }
     } catch (_) {}
   }
@@ -285,10 +308,37 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }
   }
 
+  String _pushPermissionFeedback(String reason) {
+    switch (reason) {
+      case 'denied':
+        return 'إذن الإشعارات مرفوض في المتصفح (أو وضع التصفح الخفي). افتح إعدادات الموقع بجانب الرابط واجعل الإشعارات "سماح" ثم اضغط هنا.';
+      case 'default':
+        return 'لم يتم قبول إذن الإشعارات بعد — اضغط "سماح / Allow" عند ظهور نافذة المتصفح.';
+      case 'ios_homescreen':
+        return 'على iPhone/iPad: اضغط مشاركة ثم "إضافة للشاشة الرئيسية" وافتح التطبيق لتفعيل الإشعارات.';
+      default:
+        return 'تعذر تفعيل Web Push ($reason).';
+    }
+  }
+
   Future<void> _enableWebPush() async {
-    setState(() => _enablingPush = true);
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      final vapidKey = await widget.apiClient.getVapidPublicKey();
+      // Request notification permission immediately inside click gesture BEFORE async HTTP/setState
+      final perm = await requestBrowserNotificationPermission();
+      if (perm != 'granted') {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text(_pushPermissionFeedback(perm))),
+          );
+        }
+        return;
+      }
+      if (mounted) setState(() => _enablingPush = true);
+      final vapidKey = _cachedVapidKey.isNotEmpty
+          ? _cachedVapidKey
+          : await widget.apiClient.getVapidPublicKey();
+      if (vapidKey.isNotEmpty) _cachedVapidKey = vapidKey;
       final subRes = await subscribeBrowserWebPush(vapidKey);
       if (subRes['ok'] == true && subRes['endpoint'] != null) {
         await widget.apiClient.subscribeWebPush(
@@ -300,27 +350,19 @@ class _RemindersScreenState extends State<RemindersScreen> {
         );
         if (mounted) {
           setState(() => _pushSubscribed = true);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('تم تفعيل إشعارات المتصفح الحقيقية بنجاح 🔔')),
+          messenger.showSnackBar(
+            const SnackBar(content: Text('تم تفعيل إشعارات المتصفح الحقيقية بنجاح 🔔✅')),
           );
         }
-      } else {
-        if (mounted) {
-          final reason = subRes['reason']?.toString() ?? 'unknown';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                reason == 'denied'
-                    ? 'تم رفض إذن الإشعارات من المتصفح، اسمح به من إعدادات الموقع.'
-                    : 'Web Push متاح في متصفحات الويب الداعمة ($reason).',
-              ),
-            ),
-          );
-        }
+      } else if (mounted) {
+        final reason = subRes['reason']?.toString() ?? 'unknown';
+        messenger.showSnackBar(
+          SnackBar(content: Text(_pushPermissionFeedback(reason))),
+        );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.showSnackBar(
           SnackBar(content: Text('تعذر تفعيل Web Push: $e')),
         );
       }

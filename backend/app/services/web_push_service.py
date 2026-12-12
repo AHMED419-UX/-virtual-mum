@@ -142,7 +142,7 @@ class WebPushService:
         *,
         private_key_b64: str,
         public_key_b64: str,
-        subject: str = "mailto:dfknsdfndslfjwqwp@gmail.com",
+        subject: str = "mailto:support@virtualmum.app",
         transport: PushTransportProtocol | None = None,
     ) -> None:
         self.private_key_b64 = private_key_b64
