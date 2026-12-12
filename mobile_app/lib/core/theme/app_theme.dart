@@ -27,6 +27,8 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      visualDensity: VisualDensity.adaptivePlatformDensity,
+      splashFactory: InkSparkle.splashFactory,
       colorScheme: scheme,
       scaffoldBackgroundColor: Colors.transparent,
       appBarTheme: AppBarTheme(

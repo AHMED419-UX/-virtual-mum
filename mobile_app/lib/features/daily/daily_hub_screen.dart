@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -80,6 +81,15 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
         _speakingBrief = false;
         _loadingBriefVoice = false;
       });
+      return;
+    }
+    if (!kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('الاستماع الصوتي متاح حالياً في نسخة الويب 🌐'),
+          duration: Duration(seconds: 2),
+        ),
+      );
       return;
     }
     stopSpeaking();
@@ -236,23 +246,32 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Icon(
-                        _brief!.period == 'morning'
-                            ? Icons.wb_sunny_rounded
-                            : Icons.nights_stay_rounded,
-                        color: AppTheme.coral,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _brief!.headline,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _brief!.period == 'morning'
+                                ? Icons.wb_sunny_rounded
+                                : Icons.nights_stay_rounded,
+                            color: AppTheme.coral,
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _brief!.headline,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       FilledButton.tonalIcon(
                         onPressed: _toggleSpeakBrief,
@@ -387,26 +406,43 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                             ? null
                             : () async {
                                 final messenger = ScaffoldMessenger.of(context);
-                                final res = await widget.apiClient.checkinHabit(
-                                  h.id,
-                                  localDate: todayStr,
-                                );
-                                if (!mounted) return;
-                                if (res.milestoneMessage != null) {
-                                  setState(() => _milestoneBanner = res.milestoneMessage);
-                                  messenger.showSnackBar(
-                                    SnackBar(content: Text(res.milestoneMessage!)),
+                                try {
+                                  final res = await widget.apiClient.checkinHabit(
+                                    h.id,
+                                    localDate: todayStr,
                                   );
+                                  if (!mounted) return;
+                                  if (res.milestoneMessage != null) {
+                                    setState(() => _milestoneBanner = res.milestoneMessage);
+                                    messenger.showSnackBar(
+                                      SnackBar(content: Text(res.milestoneMessage!)),
+                                    );
+                                  }
+                                  await _loadAll();
+                                } catch (e) {
+                                  if (mounted) {
+                                    messenger.showSnackBar(
+                                      SnackBar(content: Text('تعذر تسجيل العادة: $e')),
+                                    );
+                                  }
                                 }
-                                await _loadAll();
                               },
                         child: Text(doneToday ? 'تم اليوم ✅' : 'أنجزتها 🔥'),
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete_outline, size: 18),
                         onPressed: () async {
-                          await widget.apiClient.deleteHabit(h.id);
-                          await _loadAll();
+                          final messenger = ScaffoldMessenger.of(context);
+                          try {
+                            await widget.apiClient.deleteHabit(h.id);
+                            await _loadAll();
+                          } catch (e) {
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(content: Text('تعذر حذف العادة: $e')),
+                              );
+                            }
+                          }
                         },
                       ),
                     ],
@@ -445,18 +481,18 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               }).toList(),
             ),
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 const Text('مستوى الطاقة:', style: TextStyle(fontSize: 13)),
-                const SizedBox(width: 8),
                 for (var e = 1; e <= 5; e++)
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 4),
-                    child: ChoiceChip(
-                      label: Text('$e'),
-                      selected: _selectedEnergy == e,
-                      onSelected: (_) => setState(() => _selectedEnergy = e),
-                    ),
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('$e'),
+                    selected: _selectedEnergy == e,
+                    onSelected: (_) => setState(() => _selectedEnergy = e),
                   ),
               ],
             ),
@@ -545,6 +581,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     return RefreshIndicator(
       onRefresh: _loadAll,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.all(16),
         children: [
           briefWidget,

@@ -1321,6 +1321,20 @@ def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_pat
     assert "Privacy Policy" not in client.get("/privacy").text
     assert "dfknsdfndslfjwqwp" not in client.get("/privacy").text
 
+    # 7. Verify concise no-markdown & honest-capabilities prompt guardrails
+    from app.gemini_service import build_dynamic_system_prompt
+
+    prompt_txt = build_dynamic_system_prompt(
+        user={"display_name": "نور", "locale": "ar_eg"},
+        persona_traits={},
+        memories=[],
+        pending_reminders=[],
+        is_incognito=False,
+    )
+    assert "NO RAW MARKDOWN SYMBOLS" in prompt_txt
+    assert "BREVITY & OVERWHELM RULE" in prompt_txt
+    assert "HONEST CAPABILITIES RULE" in prompt_txt
+
 
 
 

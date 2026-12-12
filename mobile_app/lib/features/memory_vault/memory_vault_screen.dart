@@ -122,31 +122,60 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     );
 
     if (ok == true && contentCtrl.text.trim().isNotEmpty) {
-      if (existing == null) {
-        await widget.apiClient.createMemory(
-          userId: widget.user.id,
-          category: category,
-          content: contentCtrl.text.trim(),
-        );
-      } else {
-        await widget.apiClient.updateMemory(existing.id, contentCtrl.text.trim());
+      try {
+        if (existing == null) {
+          await widget.apiClient.createMemory(
+            userId: widget.user.id,
+            category: category,
+            content: contentCtrl.text.trim(),
+          );
+        } else {
+          await widget.apiClient.updateMemory(
+            existing.id,
+            contentCtrl.text.trim(),
+          );
+        }
+        await _loadData();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تعذر حفظ المعلومة: $e')),
+          );
+        }
       }
-      await _loadData();
     }
   }
 
   Future<void> _deleteMemory(String id) async {
-    await widget.apiClient.deleteMemory(id);
-    await _loadData();
+    try {
+      await widget.apiClient.deleteMemory(id);
+      await _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف المعلومة: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _resetPersona() async {
-    await widget.apiClient.resetPersona(widget.user.id);
-    await _loadData();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تمت إعادة ضبط الشخصية المتكيفة إلى نقطة البداية')),
-      );
+    try {
+      await widget.apiClient.resetPersona(widget.user.id);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تمت إعادة ضبط الشخصية المتكيفة إلى نقطة البداية'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إعادة الضبط: $e')),
+        );
+      }
     }
   }
 
@@ -215,6 +244,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     return RefreshIndicator(
       onRefresh: _loadData,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.all(16),
         children: [
           Card(
@@ -260,11 +290,19 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                                   widget.user.baselineRole) ==
                               entry.$1,
                           onSelected: (_) async {
-                            await widget.apiClient.updateBaselineRole(
-                              widget.user.id,
-                              entry.$1,
-                            );
-                            await _loadData();
+                            try {
+                              await widget.apiClient.updateBaselineRole(
+                                widget.user.id,
+                                entry.$1,
+                              );
+                              await _loadData();
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('تعذر تغيير النمط: $e')),
+                                );
+                              }
+                            }
                           },
                         ),
                     ],

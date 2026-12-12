@@ -1,7 +1,7 @@
 import 'voice_helper.dart';
 
 Future<String> startVoiceRecordingPlatform() async =>
-    'ERR:تسجيل الصوت متاح في متصفح الويب أو عبر إضافة الموبايل';
+    'INFO:استخدم زر الميكروفون في كيبورد الموبايل للإملاء الصوتي السريع 🎙️';
 
 Future<RecordedAudio?> stopVoiceRecordingPlatform() async => null;
 
@@ -13,7 +13,7 @@ String speakTextPlatform(
   String voiceGender = 'female',
   void Function()? onEnded,
 }) =>
-    'ERR:unsupported';
+    'النطق الصوتي متاح حالياً في متصفح الويب 🌐';
 
 String playAudioBase64Platform(
   String base64Data,

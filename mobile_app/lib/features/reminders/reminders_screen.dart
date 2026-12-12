@@ -435,21 +435,29 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _handleAction(ReminderModel rem, String action) async {
-    final res = await widget.apiClient.reminderAction(
-      reminderId: rem.id,
-      action: action,
-    );
-    final followup = res['followup_suggestion'] as String?;
-    if (followup != null) {
-      await NotificationService.instance.showFriendlyFollowup(
-        'Virtual Mum تتابع معك',
-        followup,
+    try {
+      final res = await widget.apiClient.reminderAction(
+        reminderId: rem.id,
+        action: action,
       );
+      final followup = res['followup_suggestion'] as String?;
+      if (followup != null) {
+        await NotificationService.instance.showFriendlyFollowup(
+          'Virtual Mum تتابع معك',
+          followup,
+        );
+      }
+      if (mounted) {
+        setState(() => _followupBanner = followup);
+      }
+      await _loadReminders();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تنفيذ الإجراء: $e')),
+        );
+      }
     }
-    if (mounted) {
-      setState(() => _followupBanner = followup);
-    }
-    await _loadReminders();
   }
 
   Widget _buildReminderCard(ReminderModel rem) {
@@ -574,6 +582,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     return RefreshIndicator(
       onRefresh: _loadReminders,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.all(16),
         children: [
           Wrap(

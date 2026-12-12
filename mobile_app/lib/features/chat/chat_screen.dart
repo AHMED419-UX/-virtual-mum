@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -232,8 +233,11 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       });
     } else {
+      final friendly = status.startsWith('INFO:')
+          ? status.substring(5)
+          : 'تعذر تشغيل الميكروفون: $status';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذر تشغيل الميكروفون: $status')),
+        SnackBar(content: Text(friendly)),
       );
     }
   }
@@ -309,6 +313,16 @@ class _ChatScreenState extends State<ChatScreen> {
         _speakingMsgId = null;
         _loadingVoiceMsgId = null;
       });
+      return;
+    }
+
+    if (!kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('الاستماع الصوتي متاح حالياً في نسخة الويب 🌐'),
+          duration: Duration(seconds: 2),
+        ),
+      );
       return;
     }
 
@@ -604,71 +618,96 @@ class _ChatScreenState extends State<ChatScreen> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'أهلاً ${widget.user.displayName} 👋',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
+          child: Builder(
+            builder: (context) {
+              final greetingCol = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'أهلاً ${widget.user.displayName} 👋',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
                     ),
-                    Text(
-                      _isRoasting
-                          ? 'وضع العصبي 🔥 شغّال'
-                          : 'اسألني أو قل لي "فكرني..."',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
-                        fontSize: 11,
-                      ),
+                  ),
+                  Text(
+                    _isRoasting
+                        ? 'وضع العصبي 🔥 شغّال'
+                        : 'اسألني أو قل لي "فكرني..."',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              );
+
+              final headerChips = <Widget>[
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'تغيير صوت المرافق (ولد / بنت)',
+                  avatar: Text(
+                    _voiceGender == 'male' ? '👨' : '👩',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  label: Text(
+                    _voiceGender == 'male' ? 'صوت ولد' : 'صوت بنت',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: _toggleVoiceGender,
+                ),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  selected: _isRoasting,
+                  selectedColor: AppTheme.coral.withValues(alpha: 0.28),
+                  label: const Text('العصبي 🔥', style: TextStyle(fontSize: 12)),
+                  onSelected: _switchingRole ? null : _toggleRoastingMode,
+                ),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  selected: _incognito,
+                  label: Text(
+                    _incognito ? 'الوضع المتخفي' : 'الذاكرة مفعّلة',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  avatar: Icon(
+                    _incognito ? Icons.visibility_off : Icons.psychology_alt,
+                    size: 15,
+                  ),
+                  onSelected: (v) => setState(() => _incognito = v),
+                ),
+              ];
+
+              if (screenW < 640) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    greetingCol,
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: headerChips,
                     ),
                   ],
-                ),
-              ),
-              ActionChip(
-                visualDensity: VisualDensity.compact,
-                tooltip: 'تغيير صوت المرافق (ولد / بنت)',
-                avatar: Text(
-                  _voiceGender == 'male' ? '👨' : '👩',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                label: Text(
-                  _voiceGender == 'male' ? 'صوت ولد' : 'صوت بنت',
-                  style: const TextStyle(fontSize: 11.5),
-                ),
-                onPressed: _toggleVoiceGender,
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                selected: _isRoasting,
-                selectedColor: AppTheme.coral.withValues(alpha: 0.28),
-                label: const Text('العصبي 🔥', style: TextStyle(fontSize: 12)),
-                onSelected: _switchingRole ? null : _toggleRoastingMode,
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                selected: _incognito,
-                label: Text(
-                  _incognito ? 'الوضع المتخفي' : 'الذاكرة مفعّلة',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                avatar: Icon(
-                  _incognito ? Icons.visibility_off : Icons.psychology_alt,
-                  size: 15,
-                ),
-                onSelected: (v) => setState(() => _incognito = v),
-              ),
-            ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: greetingCol),
+                  headerChips[0],
+                  const SizedBox(width: 6),
+                  headerChips[1],
+                  const SizedBox(width: 6),
+                  headerChips[2],
+                ],
+              );
+            },
           ),
         ),
         SizedBox(
@@ -757,6 +796,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     )
                   : ListView.builder(
                       controller: _scrollController,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       cacheExtent: 300,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -817,10 +858,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                         ),
                                       ),
                                     ),
-                                  Text(
-                                    msg.content,
-                                    style: const TextStyle(height: 1.4),
-                                  ),
+                                  _FormattedChatText(content: msg.content),
                                   if (!isUser && msg.createdReminders.isNotEmpty) ...[
                                     const SizedBox(height: 8),
                                     ...msg.createdReminders.map(
@@ -1270,6 +1308,67 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _FormattedChatText extends StatelessWidget {
+  final String content;
+
+  const _FormattedChatText({required this.content});
+
+  static String _normalizeMarkdownLines(String raw) {
+    final lines = raw.split('\n');
+    final out = <String>[];
+    for (final line in lines) {
+      var trimmed = line.replaceFirst(RegExp(r'^\s{0,3}#{1,6}\s+'), '');
+      trimmed = trimmed.replaceFirst(RegExp(r'^\s*[-*]\s+'), '• ');
+      out.add(trimmed);
+    }
+    return out.join('\n');
+  }
+
+  static List<TextSpan> _parseBoldSpans(String text, TextStyle baseStyle) {
+    final spans = <TextSpan>[];
+    final pattern = RegExp(r'\*\*(.+?)\*\*', dotAll: true);
+    int lastEnd = 0;
+    for (final match in pattern.allMatches(text)) {
+      if (match.start > lastEnd) {
+        spans.add(TextSpan(text: text.substring(lastEnd, match.start)));
+      }
+      final boldText = match.group(1) ?? '';
+      spans.add(
+        TextSpan(
+          text: boldText,
+          style: baseStyle.copyWith(
+            fontWeight: FontWeight.w800,
+            color: AppTheme.cream,
+          ),
+        ),
+      );
+      lastEnd = match.end;
+    }
+    if (lastEnd < text.length) {
+      spans.add(TextSpan(text: text.substring(lastEnd)));
+    }
+    if (spans.isEmpty) {
+      spans.add(TextSpan(text: text));
+    }
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final baseStyle = DefaultTextStyle.of(context).style.copyWith(
+          height: 1.45,
+          color: AppTheme.cream.withValues(alpha: 0.95),
+        );
+    final normalized = _normalizeMarkdownLines(content);
+    return RichText(
+      text: TextSpan(
+        style: baseStyle,
+        children: _parseBoldSpans(normalized, baseStyle),
       ),
     );
   }

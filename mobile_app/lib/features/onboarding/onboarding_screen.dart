@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -94,6 +95,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (_previewingVoice) {
       stopSpeaking();
       setState(() => _previewingVoice = false);
+      return;
+    }
+    if (!kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('معاينة الصوت متاحة حالياً في نسخة الويب 🌐'),
+          duration: Duration(seconds: 2),
+        ),
+      );
       return;
     }
     setState(() => _previewingVoice = true);
@@ -339,221 +349,249 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               prefixIcon: Icon(Icons.person_outline_rounded),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 6),
           const Text(
-            'أنت:',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            'ابدأ فوراً باسمك والموافقة على الشروط — أو افتح التخصيص بالأسفل متى شئت.',
+            style: TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
           ),
-          const SizedBox(height: 8),
-          Row(
+          const SizedBox(height: 10),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 6),
+            shape: const Border(),
+            title: const Text(
+              'تخصيص الشخصية والسن والصوت (اختياري)',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+            ),
+            subtitle: Text(
+              'الافتراضي: ${_userGender == "male" ? "ولد" : "بنت"} • $_age سنة • ${_voiceGender == "male" ? "صوت ولد" : "صوت بنت"} — اضغط للتعديل',
+              style: const TextStyle(color: AppTheme.teal, fontSize: 11),
+            ),
             children: [
-              Expanded(
-                child: _SelectablePillCard(
-                  label: 'ولد 👨',
-                  subtitle: 'مخاطبة مذكرة',
-                  selected: _userGender == 'male',
-                  accentColor: AppTheme.teal,
-                  onTap: () => setState(() => _userGender = 'male'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _SelectablePillCard(
-                  label: 'بنت 👩',
-                  subtitle: 'مخاطبة مؤنثة',
-                  selected: _userGender == 'female',
-                  accentColor: AppTheme.coral,
-                  onTap: () => setState(() => _userGender = 'female'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'السن (علشان الأسلوب يناسبك):',
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: const Text(
+                  'أنت:',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                 ),
               ),
-              SizedBox(
-                width: 92,
-                child: TextField(
-                  controller: _ageController,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    suffixText: 'سنة',
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _SelectablePillCard(
+                      label: 'ولد 👨',
+                      subtitle: 'مخاطبة مذكرة',
+                      selected: _userGender == 'male',
+                      accentColor: AppTheme.teal,
+                      onTap: () => setState(() => _userGender = 'male'),
                     ),
                   ),
-                  onChanged: (val) {
-                    final n = int.tryParse(val.trim());
-                    setState(() {
-                      if (n != null && n < 13) {
-                        _ageInlineWarning =
-                            'الحد الأدنى للعمر المسموح به هو 13 عاماً (أدخل 13 فأكثر).';
-                      } else if (n != null && n > 110) {
-                        _ageInlineWarning = 'أدخل عمراً صحيحاً بين 13 و110.';
-                      } else {
-                        _ageInlineWarning = null;
-                      }
-                      if (n != null && n >= 13 && n <= 99) {
-                        _age = n;
-                        if (n < 18) {
-                          _ageVerified18 = false;
-                          _radarOptIn = false;
-                        }
-                      }
-                    });
-                  },
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _SelectablePillCard(
+                      label: 'بنت 👩',
+                      subtitle: 'مخاطبة مؤنثة',
+                      selected: _userGender == 'female',
+                      accentColor: AppTheme.coral,
+                      onTap: () => setState(() => _userGender = 'female'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'السن (علشان الأسلوب يناسبك):',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 92,
+                    child: TextField(
+                      controller: _ageController,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        suffixText: 'سنة',
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                      onChanged: (val) {
+                        final n = int.tryParse(val.trim());
+                        setState(() {
+                          if (n != null && n < 13) {
+                            _ageInlineWarning =
+                                'الحد الأدنى للعمر المسموح به هو 13 عاماً (أدخل 13 فأكثر).';
+                          } else if (n != null && n > 110) {
+                            _ageInlineWarning = 'أدخل عمراً صحيحاً بين 13 و110.';
+                          } else {
+                            _ageInlineWarning = null;
+                          }
+                          if (n != null && n >= 13 && n <= 99) {
+                            _age = n;
+                            if (n < 18) {
+                              _ageVerified18 = false;
+                              _radarOptIn = false;
+                            }
+                          }
+                        });
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (_ageInlineWarning != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _ageInlineWarning!,
+                  style: const TextStyle(color: AppTheme.danger, fontSize: 11.5),
+                ),
+              ],
+              Slider(
+                value: _age.toDouble().clamp(13, 80),
+                min: 13,
+                max: 80,
+                divisions: 67,
+                activeColor: AppTheme.teal,
+                label: '$_age سنة',
+                onChanged: (v) => _setAge(v.round()),
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _AgeQuickChip(
+                    label: '13-17 مراهقة',
+                    selected: _age >= 13 && _age < 18,
+                    onTap: () => _setAge(16),
+                  ),
+                  _AgeQuickChip(
+                    label: '18-25 شباب',
+                    selected: _age >= 18 && _age <= 25,
+                    onTap: () => _setAge(21),
+                  ),
+                  _AgeQuickChip(
+                    label: '26-44 نضج',
+                    selected: _age >= 26 && _age <= 44,
+                    onTap: () => _setAge(32),
+                  ),
+                  _AgeQuickChip(
+                    label: '45+ حكمة',
+                    selected: _age >= 45,
+                    onTap: () => _setAge(50),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: (_age < 18 ? AppTheme.amberGlow : AppTheme.teal)
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_age < 18 ? AppTheme.amberGlow : AppTheme.teal)
+                        .withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  _ageStageDescription(_age, _userGender),
+                  style: const TextStyle(fontSize: 11.5, height: 1.4),
                 ),
               ),
-            ],
-          ),
-          if (_ageInlineWarning != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              _ageInlineWarning!,
-              style: const TextStyle(color: AppTheme.danger, fontSize: 11.5),
-            ),
-          ],
-          Slider(
-            value: _age.toDouble().clamp(13, 80),
-            min: 13,
-            max: 80,
-            divisions: 67,
-            activeColor: AppTheme.teal,
-            label: '$_age سنة',
-            onChanged: (v) => _setAge(v.round()),
-          ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _AgeQuickChip(
-                label: '13-17 مراهقة',
-                selected: _age >= 13 && _age < 18,
-                onTap: () => _setAge(16),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'صوت المساعد:',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  TextButton.icon(
+                    onPressed: _previewVoice,
+                    icon: _previewingVoice
+                        ? const VoiceWaveformBadge(active: true)
+                        : const Icon(Icons.volume_up_rounded, size: 17),
+                    label: Text(
+                      _previewingVoice ? 'إيقاف الصوت' : 'جرّب الصوت 🔊',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
               ),
-              _AgeQuickChip(
-                label: '18-25 شباب',
-                selected: _age >= 18 && _age <= 25,
-                onTap: () => _setAge(21),
+              Row(
+                children: [
+                  Expanded(
+                    child: _SelectablePillCard(
+                      label: 'صوت بنت 👩',
+                      subtitle: 'دافئ وطبيعي (أم/أخت)',
+                      selected: _voiceGender == 'female',
+                      accentColor: AppTheme.coral,
+                      onTap: () => setState(() => _voiceGender = 'female'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _SelectablePillCard(
+                      label: 'صوت ولد 👨',
+                      subtitle: 'واثق وودود (أب/أخ)',
+                      selected: _voiceGender == 'male',
+                      accentColor: AppTheme.violet,
+                      onTap: () => setState(() => _voiceGender = 'male'),
+                    ),
+                  ),
+                ],
               ),
-              _AgeQuickChip(
-                label: '26-44 نضج',
-                selected: _age >= 26 && _age <= 44,
-                onTap: () => _setAge(32),
-              ),
-              _AgeQuickChip(
-                label: '45+ حكمة',
-                selected: _age >= 45,
-                onTap: () => _setAge(50),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 8,
-            ),
-            decoration: BoxDecoration(
-              color: (_age < 18 ? AppTheme.amberGlow : AppTheme.teal)
-                  .withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: (_age < 18 ? AppTheme.amberGlow : AppTheme.teal)
-                    .withValues(alpha: 0.35),
-              ),
-            ),
-            child: Text(
-              _ageStageDescription(_age, _userGender),
-              style: const TextStyle(fontSize: 11.5, height: 1.4),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'صوت المساعد:',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-              ),
-              TextButton.icon(
-                onPressed: _previewVoice,
-                icon: _previewingVoice
-                    ? const VoiceWaveformBadge(active: true)
-                    : const Icon(Icons.volume_up_rounded, size: 17),
-                label: Text(
-                  _previewingVoice ? 'إيقاف الصوت' : 'جرّب الصوت 🔊',
-                  style: const TextStyle(fontSize: 12),
+              const SizedBox(height: 14),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: const Text(
+                  'اختر النبرة المفضلة:',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                 ),
               ),
-            ],
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _SelectablePillCard(
-                  label: 'صوت بنت 👩',
-                  subtitle: 'دافئ وطبيعي (أم/أخت)',
-                  selected: _voiceGender == 'female',
-                  accentColor: AppTheme.coral,
-                  onTap: () => setState(() => _voiceGender = 'female'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _SelectablePillCard(
-                  label: 'صوت ولد 👨',
-                  subtitle: 'واثق وودود (أب/أخ)',
-                  selected: _voiceGender == 'male',
-                  accentColor: AppTheme.violet,
-                  onTap: () => setState(() => _voiceGender = 'male'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'اختر النبرة المفضلة:',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _CompactChoicePill(
-                label: 'دافئة ورعاية ❤️',
-                selected: _baselineRole == 'warm_companion',
-                accentColor: AppTheme.coral,
-                onTap: () => setState(() => _baselineRole = 'warm_companion'),
-              ),
-              _CompactChoicePill(
-                label: 'صديق مرح 😄',
-                selected: _baselineRole == 'encouraging_friend',
-                accentColor: AppTheme.teal,
-                onTap: () =>
-                    setState(() => _baselineRole = 'encouraging_friend'),
-              ),
-              _CompactChoicePill(
-                label: 'عملي هادئ ✨',
-                selected: _baselineRole == 'calm_organizer',
-                accentColor: AppTheme.violet,
-                onTap: () => setState(() => _baselineRole = 'calm_organizer'),
-              ),
-              _CompactChoicePill(
-                label: 'وضع العصبي 🔥',
-                selected: _baselineRole == 'roasting_mum',
-                accentColor: AppTheme.amberGlow,
-                onTap: () => setState(() => _baselineRole = 'roasting_mum'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _CompactChoicePill(
+                    label: 'دافئة ورعاية ❤️',
+                    selected: _baselineRole == 'warm_companion',
+                    accentColor: AppTheme.coral,
+                    onTap: () =>
+                        setState(() => _baselineRole = 'warm_companion'),
+                  ),
+                  _CompactChoicePill(
+                    label: 'صديق مرح 😄',
+                    selected: _baselineRole == 'encouraging_friend',
+                    accentColor: AppTheme.teal,
+                    onTap: () =>
+                        setState(() => _baselineRole = 'encouraging_friend'),
+                  ),
+                  _CompactChoicePill(
+                    label: 'عملي هادئ ✨',
+                    selected: _baselineRole == 'calm_organizer',
+                    accentColor: AppTheme.violet,
+                    onTap: () =>
+                        setState(() => _baselineRole = 'calm_organizer'),
+                  ),
+                  _CompactChoicePill(
+                    label: 'وضع العصبي 🔥',
+                    selected: _baselineRole == 'roasting_mum',
+                    accentColor: AppTheme.amberGlow,
+                    onTap: () => setState(() => _baselineRole = 'roasting_mum'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -782,14 +820,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ],
     );
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isWide ? 1040 : 640),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: isWide ? 1040 : 640),
+              child: SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
               child: isWide
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -848,6 +891,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 }

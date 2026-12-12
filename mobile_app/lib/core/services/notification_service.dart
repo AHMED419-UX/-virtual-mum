@@ -51,6 +51,12 @@ class NotificationService {
         settings: initSettings,
         onDidReceiveNotificationResponse: _handleResponse,
       );
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final androidImpl = _plugin
+            .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin>();
+        await androidImpl?.requestNotificationsPermission();
+      }
       _initialized = true;
     } catch (_) {
       // Safe fallback in headless/test environments

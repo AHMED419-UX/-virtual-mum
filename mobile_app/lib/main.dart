@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/api/api_client.dart';
@@ -21,6 +22,14 @@ import 'features/safety_social/safety_social_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: AppTheme.midnight,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
   runApp(const VirtualMumApp());
 }
 
@@ -563,9 +572,19 @@ class _HomeShellState extends State<_HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
+    return PopScope(
+      canPop: _tabIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _tabIndex != 0) {
+          setState(() => _tabIndex = 0);
+        }
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
         title: Row(
           children: [
             const Icon(Icons.favorite_rounded, color: AppTheme.coral, size: 22),
@@ -798,6 +817,8 @@ class _HomeShellState extends State<_HomeShell> {
             label: 'الأمان والرادار',
           ),
         ],
+      ),
+        ),
       ),
     );
   }

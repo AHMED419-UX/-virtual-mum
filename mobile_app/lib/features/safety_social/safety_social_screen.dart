@@ -34,6 +34,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   List<SharedGoalModel> _goals = [];
   List<BlockedUserModel> _blockedUsers = [];
   Map<String, dynamic>? _lastSosResult;
+  String? _loadError;
   bool _loading = true;
   bool _sosSending = false;
   bool _radarLoading = false;
@@ -73,27 +74,34 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   }
 
   Future<void> _saveIdentityProfile() async {
-    final parsedAge = int.tryParse(_ageCtrl.text.trim()) ?? _age;
-    final clampedAge = parsedAge.clamp(13, 110);
-    final updated = await widget.apiClient.updateConsents(
-      widget.user.id,
-      userGender: _userGender,
-      age: clampedAge,
-      voiceGender: _voiceGender,
-    );
-    setState(() {
-      _age = updated.age ?? clampedAge;
-      _ageCtrl.text = _age.toString();
-      _userGender = updated.userGender;
-      _voiceGender = updated.voiceGender;
-      _ageVerified18 = updated.ageVerified18;
-      _radarOptIn = updated.radarOptIn;
-    });
-    widget.onUserUpdated(updated);
-    if (mounted) {
+    try {
+      final parsedAge = int.tryParse(_ageCtrl.text.trim()) ?? _age;
+      final clampedAge = parsedAge.clamp(13, 110);
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        userGender: _userGender,
+        age: clampedAge,
+        voiceGender: _voiceGender,
+      );
+      if (!mounted) return;
+      setState(() {
+        _age = updated.age ?? clampedAge;
+        _ageCtrl.text = _age.toString();
+        _userGender = updated.userGender;
+        _voiceGender = updated.voiceGender;
+        _ageVerified18 = updated.ageVerified18;
+        _radarOptIn = updated.radarOptIn;
+      });
+      widget.onUserUpdated(updated);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('تم حفظ بيانات العمر والنوع والصوت ✅')),
       );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حفظ البيانات: $e')),
+        );
+      }
     }
   }
 
@@ -117,6 +125,12 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   }
 
   Future<void> _loadAll() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
     try {
       final results = await Future.wait([
         widget.apiClient.getEmergencyContacts(widget.user.id),
@@ -131,20 +145,36 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
           _goals = results[2] as List<SharedGoalModel>;
           _blockedUsers = results[3] as List<BlockedUserModel>;
           _loading = false;
+          _loadError = null;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadError =
+              'تعذر تحديث بيانات جهات الطوارئ والرادار حالياً — تحقق من الاتصال أو أعد المحاولة.';
+        });
+      }
     }
   }
 
   Future<void> _toggleLocationConsent(bool val) async {
-    final updated = await widget.apiClient.updateConsents(
-      widget.user.id,
-      locationConsent: val,
-    );
-    setState(() => _locationConsent = updated.locationConsent);
-    widget.onUserUpdated(updated);
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        locationConsent: val,
+      );
+      if (!mounted) return;
+      setState(() => _locationConsent = updated.locationConsent);
+      widget.onUserUpdated(updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث الإذن: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _toggleRadarOptIn(bool val) async {
@@ -156,48 +186,83 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
       );
       return;
     }
-    final updated = await widget.apiClient.updateConsents(
-      widget.user.id,
-      radarOptIn: val,
-    );
-    setState(() => _radarOptIn = updated.radarOptIn);
-    widget.onUserUpdated(updated);
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        radarOptIn: val,
+      );
+      if (!mounted) return;
+      setState(() => _radarOptIn = updated.radarOptIn);
+      widget.onUserUpdated(updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث الرادار: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _toggleAgeVerified(bool val) async {
-    final updated = await widget.apiClient.updateConsents(
-      widget.user.id,
-      ageVerified18: val,
-      radarOptIn: val ? _radarOptIn : false,
-    );
-    setState(() {
-      _ageVerified18 = updated.ageVerified18;
-      _radarOptIn = updated.radarOptIn;
-    });
-    widget.onUserUpdated(updated);
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        ageVerified18: val,
+        radarOptIn: val ? _radarOptIn : false,
+      );
+      if (!mounted) return;
+      setState(() {
+        _ageVerified18 = updated.ageVerified18;
+        _radarOptIn = updated.radarOptIn;
+      });
+      widget.onUserUpdated(updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث تأكيد العمر: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _toggleNightHide(bool val) async {
-    final updated = await widget.apiClient.updateConsents(
-      widget.user.id,
-      radarNightHide: val,
-    );
-    setState(() => _radarNightHide = updated.radarNightHide);
-    widget.onUserUpdated(updated);
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        radarNightHide: val,
+      );
+      if (!mounted) return;
+      setState(() => _radarNightHide = updated.radarNightHide);
+      widget.onUserUpdated(updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث الإعداد: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _blockUser(NearbyUserModel u) async {
-    await widget.apiClient.blockRadarUser(
-      userId: widget.user.id,
-      targetUserId: u.userId,
-    );
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم حظر ${u.displayName} وإخفاؤه من الرادار.')),
+    try {
+      await widget.apiClient.blockRadarUser(
+        userId: widget.user.id,
+        targetUserId: u.userId,
       );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم حظر ${u.displayName} وإخفاؤه من الرادار.')),
+        );
+      }
+      await _loadAll();
+      await _scanRadar();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حظر المستخدم: $e')),
+        );
+      }
     }
-    await _loadAll();
-    await _scanRadar();
   }
 
   Future<void> _reportUser(NearbyUserModel u) async {
@@ -247,20 +312,28 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
       ),
     );
     if (ok == true) {
-      await widget.apiClient.reportRadarUser(
-        reporterId: widget.user.id,
-        targetUserId: u.userId,
-        reason: selectedReason,
-        details: detailsCtrl.text.trim().isEmpty ? null : detailsCtrl.text.trim(),
-        alsoBlock: true,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم استلام البلاغ وحظر الحساب لحمايتك ✅')),
+      try {
+        await widget.apiClient.reportRadarUser(
+          reporterId: widget.user.id,
+          targetUserId: u.userId,
+          reason: selectedReason,
+          details: detailsCtrl.text.trim().isEmpty ? null : detailsCtrl.text.trim(),
+          alsoBlock: true,
         );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تم استلام البلاغ وحظر الحساب لحمايتك ✅')),
+          );
+        }
+        await _loadAll();
+        await _scanRadar();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تعذر إرسال البلاغ: $e')),
+          );
+        }
       }
-      await _loadAll();
-      await _scanRadar();
     }
   }
 
@@ -322,9 +395,17 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
       ),
     );
     if (confirmed != true) return;
-    await widget.apiClient.deleteUserAccount(widget.user.id);
-    if (mounted) {
-      widget.onAccountDeleted?.call();
+    try {
+      await widget.apiClient.deleteUserAccount(widget.user.id);
+      if (mounted) {
+        widget.onAccountDeleted?.call();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف الحساب: $e')),
+        );
+      }
     }
   }
 
@@ -444,7 +525,11 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   Future<void> _scanRadar() async {
     if (!_radarOptIn) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('فعّل خيار Friend Radar أولاً')),
+        const SnackBar(
+          content: Text(
+            'فعّل "الظهور في رادار الأصدقاء" وتأكيد العمر (18+) من إعدادات الأمان أولاً.',
+          ),
+        ),
       );
       return;
     }
@@ -491,22 +576,67 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   Future<void> _addSharedGoal() async {
     final text = _goalCtrl.text.trim();
     if (text.isEmpty) return;
-    await widget.apiClient.createGoal(userId: widget.user.id, title: text);
-    _goalCtrl.clear();
-    await _loadAll();
+    try {
+      await widget.apiClient.createGoal(userId: widget.user.id, title: text);
+      _goalCtrl.clear();
+      await _loadAll();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إضافة الهدف: $e')),
+        );
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
+    final String? radarRequirementHint = !_ageVerified18
+        ? 'يتطلب الرادار تأكيد العمر (18+) وتفعيل الظهور من إعدادات الأمان بالأسفل، مع السماح بالموقع عند البحث.'
+        : (!_radarOptIn
+            ? 'الرادار مغلق لحماية خصوصيتك — فعّل "الظهور في رادار الأصدقاء" بالأسفل متى رغبت.'
+            : null);
 
     return RefreshIndicator(
       onRefresh: _loadAll,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.all(16),
         children: [
+          if (_loading) ...[
+            const LinearProgressIndicator(minHeight: 3),
+            const SizedBox(height: 6),
+            const Text(
+              'جاري تحديث جهات الاتصال والرادار في الخلفية...',
+              style: TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (_loadError != null) ...[
+            Card(
+              color: AppTheme.amberGlow.withValues(alpha: 0.14),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(Icons.wifi_off_rounded, color: AppTheme.amberGlow),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _loadError!,
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _loadAll,
+                      child: const Text('إعادة المحاولة'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           // --- Emergency SOS Card ---
           Card(
             child: Padding(
@@ -643,8 +773,20 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                             trailing: IconButton(
                               icon: const Icon(Icons.delete_outline, size: 18),
                               onPressed: () async {
-                                await widget.apiClient.deleteEmergencyContact(c.id);
-                                await _loadAll();
+                                final messenger = ScaffoldMessenger.of(context);
+                                try {
+                                  await widget.apiClient
+                                      .deleteEmergencyContact(c.id);
+                                  await _loadAll();
+                                } catch (e) {
+                                  if (mounted) {
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text('تعذر حذف جهة الاتصال: $e'),
+                                      ),
+                                    );
+                                  }
+                                }
                               },
                             ),
                           ),
@@ -678,6 +820,30 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  if (radarRequirementHint != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.teal.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppTheme.teal.withValues(alpha: 0.30),
+                        ),
+                      ),
+                      child: Text(
+                        radarRequirementHint,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.mutedText,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   Row(
                     children: [
                       Expanded(
@@ -748,47 +914,97 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                     ..._nearbyUsers.map(
-                      (u) => ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const CircleAvatar(child: Icon(Icons.person)),
-                        title: Text('${u.displayName} (${u.distanceLabel})'),
-                        subtitle: Text(
-                          u.currentGoal ?? 'متصل عبر Virtual Mum',
-                        ),
-                        trailing: Wrap(
-                          spacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                      (u) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (u.friendshipStatus == 'none')
-                              OutlinedButton(
-                                onPressed: () async {
-                                  await widget.apiClient.sendFriendRequest(
-                                    requesterId: widget.user.id,
-                                    addresseeId: u.userId,
-                                  );
-                                  await _scanRadar();
-                                },
-                                child: const Text('طلب صداقة'),
-                              )
-                            else
-                              Chip(
-                                label: Text(
-                                  u.friendshipStatus == 'pending'
-                                      ? 'طلب مرسل'
-                                      : u.friendshipStatus == 'accepted'
-                                          ? 'صديق'
-                                          : u.friendshipStatus,
+                            Row(
+                              children: [
+                                const CircleAvatar(
+                                  radius: 18,
+                                  child: Icon(Icons.person, size: 18),
                                 ),
-                              ),
-                            IconButton(
-                              tooltip: 'حظر',
-                              icon: const Icon(Icons.block, size: 18, color: AppTheme.danger),
-                              onPressed: () => _blockUser(u),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${u.displayName} (${u.distanceLabel})',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Text(
+                                        u.currentGoal ?? 'متصل عبر Virtual Mum',
+                                        style: const TextStyle(
+                                          color: AppTheme.mutedText,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
-                            IconButton(
-                              tooltip: 'إبلاغ',
-                              icon: const Icon(Icons.flag_outlined, size: 18, color: Colors.amber),
-                              onPressed: () => _reportUser(u),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (u.friendshipStatus == 'none')
+                                  OutlinedButton(
+                                    onPressed: () async {
+                                      final messenger =
+                                          ScaffoldMessenger.of(context);
+                                      try {
+                                        await widget.apiClient.sendFriendRequest(
+                                          requesterId: widget.user.id,
+                                          addresseeId: u.userId,
+                                        );
+                                        await _scanRadar();
+                                      } catch (e) {
+                                        if (mounted) {
+                                          messenger.showSnackBar(
+                                            SnackBar(
+                                              content: Text('تعذر إرسال الطلب: $e'),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                                    child: const Text('طلب صداقة'),
+                                  )
+                                else
+                                  Chip(
+                                    label: Text(
+                                      u.friendshipStatus == 'pending'
+                                          ? 'طلب مرسل'
+                                          : u.friendshipStatus == 'accepted'
+                                              ? 'صديق'
+                                              : u.friendshipStatus,
+                                    ),
+                                  ),
+                                IconButton(
+                                  tooltip: 'حظر',
+                                  icon: const Icon(
+                                    Icons.block,
+                                    size: 18,
+                                    color: AppTheme.danger,
+                                  ),
+                                  onPressed: () => _blockUser(u),
+                                ),
+                                IconButton(
+                                  tooltip: 'إبلاغ',
+                                  icon: const Icon(
+                                    Icons.flag_outlined,
+                                    size: 18,
+                                    color: Colors.amber,
+                                  ),
+                                  onPressed: () => _reportUser(u),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -808,11 +1024,20 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         title: Text(b.displayName),
                         trailing: TextButton(
                           onPressed: () async {
-                            await widget.apiClient.unblockRadarUser(
-                              userId: widget.user.id,
-                              targetUserId: b.blockedId,
-                            );
-                            await _loadAll();
+                            final messenger = ScaffoldMessenger.of(context);
+                            try {
+                              await widget.apiClient.unblockRadarUser(
+                                userId: widget.user.id,
+                                targetUserId: b.blockedId,
+                              );
+                              await _loadAll();
+                            } catch (e) {
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(content: Text('تعذر إلغاء الحظر: $e')),
+                                );
+                              }
+                            }
                           },
                           child: const Text('إلغاء الحظر'),
                         ),
@@ -847,12 +1072,25 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                       color: AppTheme.teal,
                                     ),
                                     onPressed: () async {
-                                      await widget.apiClient.respondFriendRequest(
-                                        friendshipId: f.id,
-                                        userId: widget.user.id,
-                                        decision: 'accepted',
-                                      );
-                                      await _loadAll();
+                                      final messenger =
+                                          ScaffoldMessenger.of(context);
+                                      try {
+                                        await widget.apiClient
+                                            .respondFriendRequest(
+                                          friendshipId: f.id,
+                                          userId: widget.user.id,
+                                          decision: 'accepted',
+                                        );
+                                        await _loadAll();
+                                      } catch (e) {
+                                        if (mounted) {
+                                          messenger.showSnackBar(
+                                            SnackBar(
+                                              content: Text('تعذر قبول الطلب: $e'),
+                                            ),
+                                          );
+                                        }
+                                      }
                                     },
                                   ),
                                   IconButton(
@@ -861,12 +1099,25 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                       color: AppTheme.danger,
                                     ),
                                     onPressed: () async {
-                                      await widget.apiClient.respondFriendRequest(
-                                        friendshipId: f.id,
-                                        userId: widget.user.id,
-                                        decision: 'rejected',
-                                      );
-                                      await _loadAll();
+                                      final messenger =
+                                          ScaffoldMessenger.of(context);
+                                      try {
+                                        await widget.apiClient
+                                            .respondFriendRequest(
+                                          friendshipId: f.id,
+                                          userId: widget.user.id,
+                                          decision: 'rejected',
+                                        );
+                                        await _loadAll();
+                                      } catch (e) {
+                                        if (mounted) {
+                                          messenger.showSnackBar(
+                                            SnackBar(
+                                              content: Text('تعذر رفض الطلب: $e'),
+                                            ),
+                                          );
+                                        }
+                                      }
                                     },
                                   ),
                                 ],
@@ -875,13 +1126,25 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                 ? Switch(
                                     value: f.shareExactLocation,
                                     onChanged: (v) async {
-                                      await widget.apiClient
-                                          .updateLocationSharing(
-                                        friendshipId: f.id,
-                                        userId: widget.user.id,
-                                        shareExactLocation: v,
-                                      );
-                                      await _loadAll();
+                                      final messenger =
+                                          ScaffoldMessenger.of(context);
+                                      try {
+                                        await widget.apiClient
+                                            .updateLocationSharing(
+                                          friendshipId: f.id,
+                                          userId: widget.user.id,
+                                          shareExactLocation: v,
+                                        );
+                                        await _loadAll();
+                                      } catch (e) {
+                                        if (mounted) {
+                                          messenger.showSnackBar(
+                                            SnackBar(
+                                              content: Text('تعذر تحديث المشاركة: $e'),
+                                            ),
+                                          );
+                                        }
+                                      }
                                     },
                                   )
                                 : null,
@@ -1003,7 +1266,10 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         child: OutlinedButton.icon(
                           onPressed: _exportMyData,
                           icon: const Icon(Icons.download_rounded, size: 18),
-                          label: const Text('تصدير بياناتي (JSON)'),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('تصدير بياناتي (JSON)'),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1014,7 +1280,10 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                           ),
                           onPressed: _deleteAccount,
                           icon: const Icon(Icons.delete_forever_rounded, size: 18),
-                          label: const Text('حذف كل البيانات'),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('حذف كل البيانات'),
+                          ),
                         ),
                       ),
                     ],

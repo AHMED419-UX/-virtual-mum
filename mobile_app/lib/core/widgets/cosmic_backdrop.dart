@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
@@ -181,9 +182,10 @@ class _AuroraCosmosPainter extends CustomPainter {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height * 0.45), gridPaint);
     }
 
-    // Floating twinkling bokeh particles (deterministic layout, smooth phase)
+    // Floating twinkling bokeh particles (lighter count on mobile for smooth 60fps)
+    final starCount = kIsWeb ? 28 : 16;
     final starPaint = Paint();
-    for (var i = 0; i < 28; i++) {
+    for (var i = 0; i < starCount; i++) {
       final seedA = math.sin(i * 12.9898) * 43758.5453;
       final fx = seedA - seedA.floorToDouble();
       final seedB = math.sin((i + 17) * 78.233) * 19341.123;
@@ -245,43 +247,47 @@ class GlassCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = glowColor ?? AppTheme.teal;
+    final cardBody = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(borderRadius),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            const Color(0xFF1B2748).withValues(alpha: kIsWeb ? 0.84 : 0.92),
+            const Color(0xFF0F172F).withValues(alpha: kIsWeb ? 0.90 : 0.96),
+          ],
+        ),
+        border: Border.all(
+          color: glowColor != null
+              ? glowColor!.withValues(alpha: 0.36)
+              : Colors.white.withValues(alpha: 0.13),
+          width: 1.1,
+        ),
+      ),
+      child: child,
+    );
+
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
             color: accent.withValues(alpha: 0.14),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            blurRadius: kIsWeb ? 24 : 16,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(borderRadius),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  const Color(0xFF1B2748).withValues(alpha: 0.84),
-                  const Color(0xFF0F172F).withValues(alpha: 0.90),
-                ],
-              ),
-              border: Border.all(
-                color: glowColor != null
-                    ? glowColor!.withValues(alpha: 0.36)
-                    : Colors.white.withValues(alpha: 0.13),
-                width: 1.1,
-              ),
-            ),
-            child: child,
-          ),
-        ),
+        child: kIsWeb
+            ? BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                child: cardBody,
+              )
+            : cardBody,
       ),
     );
   }

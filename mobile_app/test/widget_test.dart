@@ -241,19 +241,29 @@ void main() {
       expect(find.text('Virtual Mum'), findsOneWidget);
       expect(find.text('الدخول بحساب Google (أو استرجاع بياناتك)'), findsOneWidget);
       expect(find.text('Backend API URL (FastAPI)'), findsNothing);
+      expect(find.text('تخصيص الشخصية والسن والصوت (اختياري)'), findsOneWidget);
+      expect(find.text('10-12 طفولة'), findsNothing);
+      expect(find.text('سياسة الخصوصية'), findsOneWidget);
+      expect(find.text('شروط الاستخدام'), findsOneWidget);
+      expect(find.text('تواصل معنا'), findsOneWidget);
+
+      // Expand optional customization drawer on Onboarding to verify controls
+      final onboardingScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('تخصيص الشخصية والسن والصوت (اختياري)'),
+        200,
+        scrollable: onboardingScroll,
+      );
+      await tester.tap(find.text('تخصيص الشخصية والسن والصوت (اختياري)'));
+      await tester.pumpAndSettle();
       expect(find.text('ولد 👨'), findsOneWidget);
       expect(find.text('بنت 👩'), findsOneWidget);
       expect(find.text('صوت بنت 👩'), findsOneWidget);
       expect(find.text('صوت ولد 👨'), findsOneWidget);
       expect(find.text('جرّب الصوت 🔊'), findsOneWidget);
       expect(find.text('وضع العصبي 🔥'), findsOneWidget);
-      expect(find.text('10-12 طفولة'), findsNothing);
-      expect(find.text('سياسة الخصوصية'), findsOneWidget);
-      expect(find.text('شروط الاستخدام'), findsOneWidget);
-      expect(find.text('تواصل معنا'), findsOneWidget);
 
       // Expanding optional settings verifies 18+ Radar switch starts OFF even for age=20
-      final onboardingScroll = find.byType(Scrollable).first;
       await tester.scrollUntilVisible(
         find.text('إعدادات إضافية والخصوصية (اختياري)'),
         250,
@@ -351,7 +361,7 @@ void main() {
         http.Response.bytes(
           utf8.encode(
             jsonEncode({
-              'reply': 'قوم ذاكر يلا بدل الكسل ده!',
+              'reply': 'قوم **ذاكر** يلا بدل الكسل ده!',
               'is_incognito': false,
               'created_reminders': [
                 {
@@ -372,7 +382,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('قوم ذاكر يلا بدل الكسل ده!'), findsOneWidget);
+      expect(find.textContaining('**', findRichText: true), findsNothing);
+      expect(find.text('قوم ذاكر يلا بدل الكسل ده!', findRichText: true), findsOneWidget);
       expect(find.text('✅ تم حفظ التذكير في قائمتك: مذاكرة الفيزياء'), findsOneWidget);
       expect(find.text('بيكتبلك...'), findsNothing);
       expect(find.text('استماع 👩'), findsOneWidget);
