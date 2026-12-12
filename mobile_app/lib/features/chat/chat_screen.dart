@@ -1100,17 +1100,20 @@ class _ChatScreenState extends State<ChatScreen> {
                 IconButton.filledTonal(
                   onPressed: _sending ? null : _pickImage,
                   tooltip: 'رفع صورة',
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppTheme.teal.withValues(alpha: 0.18),
+                  ),
                   icon: const Icon(Icons.add_photo_alternate_rounded, color: AppTheme.teal),
                 ),
                 const SizedBox(width: 4),
                 IconButton.filledTonal(
                   onPressed: _sending ? null : _toggleVoiceRecording,
                   tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
-                  style: _recording
-                      ? IconButton.styleFrom(
-                          backgroundColor: AppTheme.danger.withValues(alpha: 0.25),
-                        )
-                      : null,
+                  style: IconButton.styleFrom(
+                    backgroundColor: _recording
+                        ? AppTheme.danger.withValues(alpha: 0.25)
+                        : AppTheme.coral.withValues(alpha: 0.18),
+                  ),
                   icon: Icon(
                     _recording ? Icons.stop_rounded : Icons.mic_rounded,
                     color: _recording ? AppTheme.danger : AppTheme.coral,
