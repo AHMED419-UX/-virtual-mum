@@ -268,8 +268,10 @@ class _HomeShellState extends State<_HomeShell> {
   final ValueNotifier<int> _remindersRefresh = ValueNotifier<int>(0);
   final ValueNotifier<int> _dailyRefresh = ValueNotifier<int>(0);
   final ValueNotifier<int> _memoriesRefresh = ValueNotifier<int>(0);
+  final ValueNotifier<int> _chatClearSignal = ValueNotifier<int>(0);
   bool _termsPrompted = false;
   bool _showPushNudge = false;
+  bool _pushNotificationsReady = false;
   bool _enablingPush = false;
   String _cachedVapidKey = '';
   Timer? _dueCheckTimer;
@@ -299,6 +301,7 @@ class _HomeShellState extends State<_HomeShell> {
     _remindersRefresh.dispose();
     _dailyRefresh.dispose();
     _memoriesRefresh.dispose();
+    _chatClearSignal.dispose();
     super.dispose();
   }
 
@@ -414,9 +417,17 @@ class _HomeShellState extends State<_HomeShell> {
             auth: subRes['auth'] as String,
             userAgent: subRes['userAgent'] as String?,
           );
-          if (mounted) setState(() => _showPushNudge = false);
+          if (mounted) {
+            setState(() {
+              _showPushNudge = false;
+              _pushNotificationsReady = true;
+            });
+          }
           return;
         }
+      }
+      if (mounted && perm == 'granted') {
+        setState(() => _pushNotificationsReady = true);
       }
       if (mounted && supported && !subscribed && perm != 'denied') {
         setState(() => _showPushNudge = true);
@@ -424,7 +435,7 @@ class _HomeShellState extends State<_HomeShell> {
     } catch (_) {}
   }
 
-  Future<void> _enablePushFromNudge() async {
+  Future<bool> _enablePushFromNudge() async {
     final messenger = ScaffoldMessenger.of(context);
     try {
       // Request permission synchronously on user tap before any async HTTP fetch
@@ -438,7 +449,7 @@ class _HomeShellState extends State<_HomeShell> {
                   : 'لم يتم قبول إذن الإشعارات بعد ($perm).';
           messenger.showSnackBar(SnackBar(content: Text(msg)));
         }
-        return;
+        return false;
       }
       if (mounted) setState(() => _enablingPush = true);
       final vapidKey = _cachedVapidKey.isNotEmpty
@@ -455,11 +466,15 @@ class _HomeShellState extends State<_HomeShell> {
           userAgent: subRes['userAgent'] as String?,
         );
         if (mounted) {
-          setState(() => _showPushNudge = false);
+          setState(() {
+            _showPushNudge = false;
+            _pushNotificationsReady = true;
+          });
           messenger.showSnackBar(
             const SnackBar(content: Text('تم تفعيل إشعارات الجهاز بنجاح 🔔✅')),
           );
         }
+        return true;
       } else if (mounted) {
         final reason = subRes['reason']?.toString() ?? 'unknown';
         messenger.showSnackBar(
@@ -475,6 +490,7 @@ class _HomeShellState extends State<_HomeShell> {
     } finally {
       if (mounted) setState(() => _enablingPush = false);
     }
+    return false;
   }
 
   Future<void> _checkDueOnly() async {
@@ -643,6 +659,9 @@ class _HomeShellState extends State<_HomeShell> {
                 user: widget.user,
                 onUserUpdated: widget.onUserUpdated,
                 onRemindersOrMemoriesUpdated: _notifyChatUpdatedOthers,
+                notificationsEnabled: _pushNotificationsReady,
+                onEnableNotificationsRequested: _enablePushFromNudge,
+                clearSignal: _chatClearSignal,
               ),
               _loadedTabs.contains(1)
                   ? RemindersScreen(
@@ -664,6 +683,7 @@ class _HomeShellState extends State<_HomeShell> {
                       apiClient: widget.apiClient,
                       user: widget.user,
                       refreshTrigger: _memoriesRefresh,
+                      onConversationCleared: () => _chatClearSignal.value++,
                     )
                   : const SizedBox.shrink(),
               _loadedTabs.contains(4)
@@ -672,6 +692,16 @@ class _HomeShellState extends State<_HomeShell> {
                       user: widget.user,
                       onUserUpdated: widget.onUserUpdated,
                       onAccountDeleted: widget.onLogout,
+                      section: SafetyRadarSection.safety,
+                    )
+                  : const SizedBox.shrink(),
+              _loadedTabs.contains(5)
+                  ? SafetySocialScreen(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      onUserUpdated: widget.onUserUpdated,
+                      onAccountDeleted: widget.onLogout,
+                      section: SafetyRadarSection.radar,
                     )
                   : const SizedBox.shrink(),
             ],
@@ -770,12 +800,17 @@ class _HomeShellState extends State<_HomeShell> {
                     NavigationRailDestination(
                       icon: Icon(Icons.psychology_outlined),
                       selectedIcon: Icon(Icons.psychology),
-                      label: Text('الذاكرة'),
+                      label: Text('معلوماتي'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(Icons.shield_outlined),
                       selectedIcon: Icon(Icons.shield),
-                      label: Text('الأمان والرادار'),
+                      label: Text('الأمان'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.radar_outlined),
+                      selectedIcon: Icon(Icons.radar),
+                      label: Text('الرادار'),
                     ),
                   ],
                 ),
@@ -790,6 +825,7 @@ class _HomeShellState extends State<_HomeShell> {
           : NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: _selectTab,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.chat_bubble_outline),
@@ -809,12 +845,17 @@ class _HomeShellState extends State<_HomeShell> {
           NavigationDestination(
             icon: Icon(Icons.psychology_outlined),
             selectedIcon: Icon(Icons.psychology),
-            label: 'الذاكرة',
+            label: 'معلوماتي',
           ),
           NavigationDestination(
             icon: Icon(Icons.shield_outlined),
             selectedIcon: Icon(Icons.shield),
-            label: 'الأمان والرادار',
+            label: 'الأمان',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.radar_outlined),
+            selectedIcon: Icon(Icons.radar),
+            label: 'الرادار',
           ),
         ],
       ),

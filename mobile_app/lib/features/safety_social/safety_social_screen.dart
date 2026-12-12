@@ -9,11 +9,15 @@ import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 import '../../core/widgets/legal_support_sheets.dart';
 
+enum SafetyRadarSection { all, safety, radar }
+
 class SafetySocialScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
   final void Function(UserProfile updated) onUserUpdated;
   final VoidCallback? onAccountDeleted;
+  final SafetyRadarSection section;
+  final bool enableGpsLookup;
 
   const SafetySocialScreen({
     super.key,
@@ -21,6 +25,8 @@ class SafetySocialScreen extends StatefulWidget {
     required this.user,
     required this.onUserUpdated,
     this.onAccountDeleted,
+    this.section = SafetyRadarSection.all,
+    this.enableGpsLookup = true,
   });
 
   @override
@@ -106,6 +112,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   }
 
   Future<void> _refreshGps() async {
+    if (!widget.enableGpsLookup) return;
     try {
       final permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
@@ -132,11 +139,27 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
       });
     }
     try {
+      final showSafety = widget.section != SafetyRadarSection.radar;
+      final showRadar = widget.section != SafetyRadarSection.safety;
+
+      final contactsFut = showSafety
+          ? widget.apiClient.getEmergencyContacts(widget.user.id)
+          : Future.value(_contacts);
+      final friendsFut = showRadar
+          ? widget.apiClient.listFriends(widget.user.id)
+          : Future.value(_friendships);
+      final goalsFut = showRadar
+          ? widget.apiClient.listGoals(widget.user.id)
+          : Future.value(_goals);
+      final blockedFut = showRadar
+          ? widget.apiClient.listBlockedUsers(widget.user.id)
+          : Future.value(_blockedUsers);
+
       final results = await Future.wait([
-        widget.apiClient.getEmergencyContacts(widget.user.id),
-        widget.apiClient.listFriends(widget.user.id),
-        widget.apiClient.listGoals(widget.user.id),
-        widget.apiClient.listBlockedUsers(widget.user.id),
+        contactsFut,
+        friendsFut,
+        goalsFut,
+        blockedFut,
       ]);
       if (mounted) {
         setState(() {
@@ -153,7 +176,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
         setState(() {
           _loading = false;
           _loadError =
-              'تعذر تحديث بيانات جهات الطوارئ والرادار حالياً — تحقق من الاتصال أو أعد المحاولة.';
+              'تعذر الاتصال بالخادم — تحقق من الإنترنت أو جرّب مرة أخرى.';
         });
       }
     }
@@ -591,53 +614,146 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final String? radarRequirementHint = !_ageVerified18
-        ? 'يتطلب الرادار تأكيد العمر (18+) وتفعيل الظهور من إعدادات الأمان بالأسفل، مع السماح بالموقع عند البحث.'
-        : (!_radarOptIn
-            ? 'الرادار مغلق لحماية خصوصيتك — فعّل "الظهور في رادار الأصدقاء" بالأسفل متى رغبت.'
-            : null);
+    final showSafety = widget.section != SafetyRadarSection.radar;
+    final showRadar = widget.section != SafetyRadarSection.safety;
 
-    return RefreshIndicator(
-      onRefresh: _loadAll,
-      child: ListView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (_loading) ...[
-            const LinearProgressIndicator(minHeight: 3),
-            const SizedBox(height: 6),
-            const Text(
-              'جاري تحديث جهات الاتصال والرادار في الخلفية...',
-              style: TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
-            ),
-            const SizedBox(height: 10),
-          ],
-          if (_loadError != null) ...[
-            Card(
-              color: AppTheme.amberGlow.withValues(alpha: 0.14),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                child: Row(
-                  children: [
-                    const Icon(Icons.wifi_off_rounded, color: AppTheme.amberGlow),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _loadError!,
-                        style: const TextStyle(fontSize: 12.5),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _loadAll,
-                      child: const Text('إعادة المحاولة'),
-                    ),
-                  ],
-                ),
+    final String? radarRequirementHint = _age < 18
+        ? 'رادار الأصدقاء مغلق تلقائياً لمن هم أقل من 18 عاماً حمايةً للخصوصية والأمان.'
+        : (!_ageVerified18
+            ? 'يتطلب رادار الأصدقاء تأكيد أن عمرك 18+ وتفعيل الظهور والموقع عند الحاجة.'
+            : (!_radarOptIn
+                ? 'الرادار مغلق حالياً لحماية خصوصيتك — فعّل الظهور من الإعدادات أدناه متى رغبت.'
+                : null));
+
+    if (_loading &&
+        _contacts.isEmpty &&
+        _friendships.isEmpty &&
+        _goals.isEmpty &&
+        _blockedUsers.isEmpty &&
+        _loadError == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: AppTheme.teal),
+              const SizedBox(height: 14),
+              const Text(
+                'بنجهّز إعدادات الأمان…',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          // --- Emergency SOS Card ---
+              if (showRadar && !showSafety) ...[
+                const SizedBox(height: 4),
+                const Text(
+                  'جاري فحص صلاحيات الرادار والأصدقاء',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 920),
+        child: RefreshIndicator(
+          onRefresh: _loadAll,
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (showSafety && !showRadar)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'الأمان والخصوصية',
+                        style: TextStyle(
+                            fontSize: 21, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        'النجدة، جهات الاتصال الموثوقة، وتصدير أو حذف بياناتك',
+                        style:
+                            TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                      ),
+                    ],
+                  ),
+                )
+              else if (showRadar && !showSafety)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'رادار الأصدقاء',
+                        style: TextStyle(
+                            fontSize: 21, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        'تواصل اختياري مع أصدقاء قريبين ومشاركة أهدافك بأمان',
+                        style:
+                            TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_loading) ...[
+                const LinearProgressIndicator(minHeight: 3),
+                const SizedBox(height: 6),
+                const Text(
+                  'بنجهّز إعدادات الأمان…',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (_loadError != null) ...[
+                Card(
+                  color: AppTheme.amberGlow.withValues(alpha: 0.14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.wifi_off_rounded,
+                                color: AppTheme.amberGlow),
+                            SizedBox(width: 8),
+                            Text(
+                              'تعذر التحميل',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.amberGlow,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _loadError!,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: _loadAll,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('حاول مرة أخرى'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (showSafety) ...[
+                // --- Emergency SOS Card ---
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -797,9 +913,10 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-
-          // --- Friend Radar Card ---
+              const SizedBox(height: 12),
+              ],
+              if (showRadar) ...[
+                // --- Friend Radar Card ---
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -875,6 +992,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ),
                   ),
                   ExpansionTile(
+                    initiallyExpanded: showRadar && (!_ageVerified18 || !_radarOptIn),
                     tilePadding: EdgeInsets.zero,
                     shape: const Border(),
                     title: const Text(
@@ -1171,9 +1289,10 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-
-          // --- Identity, Age, & AI Voice Settings Card ---
+              const SizedBox(height: 12),
+              ],
+              if (showSafety) ...[
+                // --- Identity, Age, & AI Voice Settings Card ---
           GlassCard(
             glowColor: AppTheme.violet,
             padding: const EdgeInsets.all(14),
@@ -1326,7 +1445,10 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               ),
             ),
           ),
-        ],
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -362,12 +362,17 @@ class VirtualMumApiClient {
     return _decode(res);
   }
 
-  Future<List<ChatMessageModel>> getMessages(String userId) async {
-    final res = await _get('/users/$userId/messages');
+  Future<List<ChatMessageModel>> getMessages(String userId, {int limit = 60}) async {
+    final res = await _get('/users/$userId/messages?limit=$limit');
     final data = _decode(res);
     return ((data['messages'] as List<dynamic>?) ?? const [])
         .map((e) => ChatMessageModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  Future<void> clearMessages(String userId) async {
+    final res = await _delete('/users/$userId/messages');
+    _decode(res);
   }
 
   Future<ChatTurnResult> sendChat({
@@ -488,6 +493,34 @@ class VirtualMumApiClient {
       notes: notes,
     );
     return ReminderModel.fromJson(Map<String, dynamic>.from(data['reminder'] as Map));
+  }
+
+  Future<ReminderModel> updateReminder(
+    String reminderId, {
+    String? title,
+    String? dueAtIso,
+    String? notes,
+  }) async {
+    final res = await _patch(
+      '/reminders/$reminderId',
+      body: {
+        'title': ?title,
+        'due_at': ?dueAtIso,
+        'notes': ?notes,
+      },
+    );
+    final data = _decode(res);
+    return ReminderModel.fromJson(Map<String, dynamic>.from(data['reminder'] as Map));
+  }
+
+  Future<void> deleteReminder(String reminderId) async {
+    final res = await _delete('/reminders/$reminderId');
+    _decode(res);
+  }
+
+  Future<void> clearMemories(String userId) async {
+    final res = await _delete('/users/$userId/memories');
+    _decode(res);
   }
 
   Future<Map<String, dynamic>> sendReminderEmail(String reminderId) async {

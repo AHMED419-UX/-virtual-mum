@@ -8,12 +8,14 @@ class MemoryVaultScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
   final Listenable? refreshTrigger;
+  final VoidCallback? onConversationCleared;
 
   const MemoryVaultScreen({
     super.key,
     required this.apiClient,
     required this.user,
     this.refreshTrigger,
+    this.onConversationCleared,
   });
 
   @override
@@ -24,6 +26,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   PersonaProfile? _persona;
   List<MemoryModel> _memories = [];
   bool _loading = true;
+  String? _loadError;
 
   @override
   void initState() {
@@ -52,6 +55,12 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   }
 
   Future<void> _loadData() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
     try {
       final results = await Future.wait([
         widget.apiClient.getPersona(widget.user.id),
@@ -62,10 +71,16 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
           _persona = results[0] as PersonaProfile;
           _memories = results[1] as List<MemoryModel>;
           _loading = false;
+          _loadError = null;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = 'تعذر تحميل معلوماتك المحفوظة حالياً — تحقق من الاتصال.';
+        });
+      }
     }
   }
 
@@ -166,7 +181,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('تمت إعادة ضبط الشخصية المتكيفة إلى نقطة البداية'),
+            content: Text('تمت إعادة ضبط أسلوب الرد إلى نقطة البداية'),
           ),
         );
       }
@@ -174,6 +189,90 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('تعذر إعادة الضبط: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _clearAllMemories() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف كل المعلومات المحفوظة'),
+        content: const Text(
+          'سيتم مسح جميع المعلومات والتفضيلات المحفوظة عنك نهائياً. لن تتأثر تذكيراتك أو حسابك.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف الكل'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await widget.apiClient.clearMemories(widget.user.id);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم حذف كل المعلومات المحفوظة.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف المعلومات: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _clearChatHistory() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف المحادثة'),
+        content: const Text(
+          'سيتم مسح سجل رسائل المحادثة فقط، مع الإبقاء على تذكيراتك ومعلوماتك المحفوظة.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف المحادثة'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await widget.apiClient.clearMessages(widget.user.id);
+      widget.onConversationCleared?.call();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم حذف المحادثة بنجاح.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف المحادثة: $e')),
         );
       }
     }
@@ -235,43 +334,193 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading && _persona == null) {
+    if (_loading && _persona == null && _loadError == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final traits = _persona?.traits ?? const {};
     final isWide = MediaQuery.sizeOf(context).width >= 880;
 
-    return RefreshIndicator(
-      onRefresh: _loadData,
-      child: ListView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.auto_awesome, color: AppTheme.coral),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'الشخصية المتكيفة',
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 940),
+        child: RefreshIndicator(
+          onRefresh: _loadData,
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (_loadError != null) ...[
+                Card(
+                  color: AppTheme.amberGlow.withValues(alpha: 0.14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'تعذر التحميل',
                           style: TextStyle(
-                            fontSize: 17,
+                            fontSize: 16,
                             fontWeight: FontWeight.w800,
+                            color: AppTheme.amberGlow,
                           ),
                         ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _loadError!,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: _loadData,
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: const Text('حاول مرة أخرى'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'معلوماتي',
+                        style: TextStyle(
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                      TextButton(
-                        onPressed: _resetPersona,
-                        child: const Text('إعادة ضبط'),
+                      Text(
+                        'تفاصيلك وتفضيلاتك التي تساعدنا نفهمك — يمكنك تعديل أو حذف أي عنصر',
+                        style: TextStyle(
+                          color: AppTheme.mutedText,
+                          fontSize: 12.5,
+                        ),
                       ),
                     ],
                   ),
+                  ElevatedButton.icon(
+                    onPressed: () => _addOrEditMemory(),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('أضف معلومة'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.shield_outlined,
+                              color: AppTheme.teal, size: 19),
+                          SizedBox(width: 8),
+                          Text(
+                            'شفافية الخصوصية: ما يُحفظ و ما لا يُحفظ',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        '• ما يُحفظ: اسمك، تفضيلاتك، أهدافك، والتذكيرات التي تطلبها.',
+                        style: TextStyle(fontSize: 12, height: 1.4),
+                      ),
+                      const Text(
+                        '• ما لا يُحفظ: رسائلك في «الوضع المتخفي»، وموقعك الدقيق إلا بموافقتك الصريحة للطوارئ أو الرادار.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.mutedText,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _memories.isEmpty
+                                ? null
+                                : _clearAllMemories,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.danger,
+                              side: BorderSide(
+                                color: AppTheme.danger.withValues(alpha: 0.4),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.delete_sweep_outlined,
+                                size: 17),
+                            label: const Text('حذف كل المعلومات المحفوظة'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _clearChatHistory,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.mutedText,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.18),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                                size: 16),
+                            label: const Text('حذف المحادثة'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        children: [
+                          const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.auto_awesome, color: AppTheme.teal),
+                              SizedBox(width: 8),
+                              Text(
+                                'أسلوب المساعد وتفضيلات الرد',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                          TextButton(
+                            onPressed: _resetPersona,
+                            child: const Text('إعادة ضبط أسلوب الرد'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -353,39 +602,29 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              const Expanded(
+          const Text(
+            'المعلومات المحفوظة عنك',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          if (_memories.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(22),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'خزينة الذاكرة الشخصية',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    const Text(
+                      'لسه مفيش معلومات محفوظة. تقدر تضيف تفضيلات تساعدنا نفهمك',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppTheme.mutedText, height: 1.5),
                     ),
-                    Text(
-                      'تحكم كامل: يمكنك تعديل أو حذف أي معلومة محفوظة',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      onPressed: () => _addOrEditMemory(),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('أضف معلومة'),
                     ),
                   ],
-                ),
-              ),
-              ElevatedButton.icon(
-                onPressed: () => _addOrEditMemory(),
-                icon: const Icon(Icons.add),
-                label: const Text('إضافة'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (_memories.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Text(
-                  'لا توجد ذكريات محفوظة بعد.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.mutedText),
                 ),
               ),
             )
@@ -480,6 +719,8 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
               ),
             ),
         ],
+      ),
+        ),
       ),
     );
   }

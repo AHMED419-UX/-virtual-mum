@@ -1133,6 +1133,11 @@ class Database:
         items.reverse()
         return items
 
+    def clear_messages(self, user_id: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM messages WHERE user_id = ?", (user_id,))
+            return cur.rowcount
+
     # --- Reminders (Done / Pass / Snooze) ---
     def create_reminder(
         self, user_id: str, title: str, due_at: str, notes: str | None = None
@@ -1185,6 +1190,47 @@ class Database:
                     (user_id,),
                 ).fetchall()
         return [rem for r in rows if (rem := self.get_reminder(r["id"])) is not None]
+
+    def update_reminder(
+        self,
+        reminder_id: str,
+        *,
+        title: str | None = None,
+        due_at: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_reminder(reminder_id)
+        if not existing:
+            return None
+        next_title = title.strip() if title and title.strip() else existing["title"]
+        next_due = due_at if due_at is not None else existing["due_at"]
+        next_notes = notes if notes is not None else existing.get("notes")
+        now = utc_now_iso()
+        with self._conn() as conn:
+            if due_at is not None and due_at != existing["due_at"]:
+                conn.execute(
+                    """
+                    UPDATE reminders
+                    SET title = ?, due_at = ?, notes = ?, status = 'pending', push_sent_at = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (next_title, next_due, next_notes, now, reminder_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE reminders
+                    SET title = ?, notes = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (next_title, next_notes, now, reminder_id),
+                )
+        return self.get_reminder(reminder_id)
+
+    def delete_reminder(self, reminder_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+            return cur.rowcount > 0
 
     def apply_reminder_action(
         self, reminder_id: str, action: str, new_due_at: str | None = None

@@ -29,11 +29,13 @@ class AmbientMotionScope extends InheritedWidget {
 class CosmicAuroraBackdrop extends StatefulWidget {
   final Widget child;
   final bool roastingMode;
+  final bool calmVeil;
 
   const CosmicAuroraBackdrop({
     super.key,
     required this.child,
     this.roastingMode = false,
+    this.calmVeil = false,
   });
 
   @override
@@ -92,6 +94,16 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
             },
           ),
         ),
+        if (widget.calmVeil)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppTheme.deepSpace.withValues(alpha: 0.56),
+                ),
+              ),
+            ),
+          ),
         widget.child,
       ],
     );

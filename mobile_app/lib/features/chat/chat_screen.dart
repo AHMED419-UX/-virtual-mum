@@ -11,6 +11,7 @@ import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/arabic_date.dart';
 import '../../core/utils/image_helper.dart';
+import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 
@@ -30,6 +31,9 @@ class ChatScreen extends StatefulWidget {
   final UserProfile user;
   final void Function(UserProfile updated)? onUserUpdated;
   final VoidCallback onRemindersOrMemoriesUpdated;
+  final bool notificationsEnabled;
+  final Future<bool> Function()? onEnableNotificationsRequested;
+  final ValueNotifier<int>? clearSignal;
 
   const ChatScreen({
     super.key,
@@ -37,6 +41,9 @@ class ChatScreen extends StatefulWidget {
     required this.user,
     this.onUserUpdated,
     required this.onRemindersOrMemoriesUpdated,
+    this.notificationsEnabled = false,
+    this.onEnableNotificationsRequested,
+    this.clearSignal,
   });
 
   @override
@@ -67,28 +74,66 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _loadingVoiceMsgId;
   late String _voiceGender;
   final Map<String, Map<String, String>> _ttsAudioCache = {};
+  final Set<String> _expandedMsgIds = {};
+  final Map<String, ReminderModel> _editedRemindersById = {};
+  final Set<String> _cancelledReminderIds = {};
+  bool _micExplainedOnce = false;
+  bool _pushGrantedLocal = false;
   CrisisSupportCard? _activeCrisisCard;
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
+
+  bool get _hasNotificationChannel =>
+      _pushGrantedLocal || widget.notificationsEnabled || widget.user.emailNotifications;
 
   @override
   void initState() {
     super.initState();
     _incognito = widget.user.incognitoDefault;
     _voiceGender = widget.user.voiceGender;
+    _pushGrantedLocal = widget.notificationsEnabled;
+    widget.clearSignal?.addListener(_onExternalClear);
     _loadHistory();
+    _refreshPushPermissionState();
+  }
+
+  Future<void> _refreshPushPermissionState() async {
+    if (!kIsWeb) return;
+    try {
+      final st = await getBrowserPushStatus();
+      if (mounted && st['permission'] == 'granted') {
+        setState(() => _pushGrantedLocal = true);
+      }
+    } catch (_) {}
+  }
+
+  void _onExternalClear() {
+    if (!mounted) return;
+    setState(() {
+      _messages.clear();
+      _activeCrisisCard = null;
+    });
   }
 
   @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.clearSignal != widget.clearSignal) {
+      oldWidget.clearSignal?.removeListener(_onExternalClear);
+      widget.clearSignal?.addListener(_onExternalClear);
+    }
     if (oldWidget.user.voiceGender != widget.user.voiceGender) {
       _voiceGender = widget.user.voiceGender;
+    }
+    if (oldWidget.notificationsEnabled != widget.notificationsEnabled &&
+        widget.notificationsEnabled) {
+      _pushGrantedLocal = true;
     }
   }
 
   @override
   void dispose() {
+    widget.clearSignal?.removeListener(_onExternalClear);
     _stopWaitingTimers();
     _recordingTimer?.cancel();
     cancelVoiceRecording();
@@ -138,11 +183,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _toggleRoastingMode(bool enabled) async {
-    if (_switchingRole) return;
+  Future<void> _setBaselineRole(String nextRole) async {
+    if (_switchingRole || nextRole == widget.user.baselineRole) return;
     setState(() => _switchingRole = true);
     try {
-      final nextRole = enabled ? 'roasting_mum' : 'warm_companion';
       final updated = await widget.apiClient.updateBaselineRole(
         widget.user.id,
         nextRole,
@@ -153,9 +197,9 @@ class _ChatScreenState extends State<ChatScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              enabled
+              nextRole == 'roasting_mum'
                   ? 'تم تفعيل وضع العصبي / Roasting 🔥 جهّز نفسك للتهزيق اللطيف!'
-                  : 'تم الرجوع للوضع الدافئ الودود ❤️',
+                  : 'تم تحديث أسلوب المساعد بنجاح ✨',
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -170,6 +214,242 @@ class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) setState(() => _switchingRole = false);
     }
+  }
+
+  Future<void> _setVoiceGender(String nextVoice) async {
+    if (nextVoice == _voiceGender) return;
+    stopSpeaking();
+    setState(() {
+      _voiceGender = nextVoice;
+      _speakingMsgId = null;
+      _loadingVoiceMsgId = null;
+    });
+    try {
+      final updated = await widget.apiClient.updateConsents(
+        widget.user.id,
+        voiceGender: nextVoice,
+      );
+      widget.onUserUpdated?.call(updated);
+    } catch (_) {
+      // Keep local choice active even if offline briefly
+    }
+  }
+
+  Future<void> _clearConversation() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف المحادثة'),
+        content: const Text(
+          'هل تريد حذف سجل الرسائل في هذه المحادثة؟\n\nلن تتأثر تذكيراتك أو معلوماتك المحفوظة في تبويب «معلوماتي».',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف المحادثة'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await widget.apiClient.clearMessages(widget.user.id);
+      if (mounted) {
+        setState(() {
+          _messages.clear();
+          _activeCrisisCard = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم حذف المحادثة بنجاح.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف المحادثة: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openCustomizerSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.midnight,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        String selectedRole = widget.user.baselineRole;
+        String selectedVoice = _voiceGender;
+        bool selectedIncognito = _incognito;
+
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                16,
+                18,
+                18 + MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.tune_rounded, color: AppTheme.teal),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'تخصيص المساعد',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'صوت الردود:',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('صوت بنت 👩'),
+                          selected: selectedVoice == 'female',
+                          onSelected: (_) {
+                            setSheetState(() => selectedVoice = 'female');
+                            _setVoiceGender('female');
+                          },
+                        ),
+                        ChoiceChip(
+                          label: const Text('صوت ولد 👨'),
+                          selected: selectedVoice == 'male',
+                          onSelected: (_) {
+                            setSheetState(() => selectedVoice = 'male');
+                            _setVoiceGender('male');
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'نبرة المحادثة:',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('دافئة ورعاية ❤️'),
+                          selected: selectedRole == 'warm_companion',
+                          onSelected: _switchingRole
+                              ? null
+                              : (_) {
+                                  setSheetState(
+                                      () => selectedRole = 'warm_companion');
+                                  _setBaselineRole('warm_companion');
+                                },
+                        ),
+                        ChoiceChip(
+                          label: const Text('صديق مرح 😄'),
+                          selected: selectedRole == 'encouraging_friend',
+                          onSelected: _switchingRole
+                              ? null
+                              : (_) {
+                                  setSheetState(
+                                      () => selectedRole = 'encouraging_friend');
+                                  _setBaselineRole('encouraging_friend');
+                                },
+                        ),
+                        ChoiceChip(
+                          label: const Text('عملي هادئ ✨'),
+                          selected: selectedRole == 'calm_organizer',
+                          onSelected: _switchingRole
+                              ? null
+                              : (_) {
+                                  setSheetState(
+                                      () => selectedRole = 'calm_organizer');
+                                  _setBaselineRole('calm_organizer');
+                                },
+                        ),
+                        ChoiceChip(
+                          label: const Text('العصبي 🔥'),
+                          selected: selectedRole == 'roasting_mum',
+                          selectedColor: AppTheme.amberGlow.withValues(alpha: 0.28),
+                          onSelected: _switchingRole
+                              ? null
+                              : (_) {
+                                  setSheetState(
+                                      () => selectedRole = 'roasting_mum');
+                                  _setBaselineRole('roasting_mum');
+                                },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: selectedIncognito,
+                      onChanged: (v) {
+                        setSheetState(() => selectedIncognito = v);
+                        setState(() => _incognito = v);
+                      },
+                      title: const Text(
+                        'الوضع المتخفي (بدون حفظ)',
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      subtitle: const Text(
+                        'عند تفعيله لن تُحفظ الرسائل الجديدة في سجل المحادثة أو «معلوماتي».',
+                        style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                      ),
+                    ),
+                    const Divider(color: Colors.white12, height: 22),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _clearConversation();
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.danger,
+                        side: BorderSide(
+                          color: AppTheme.danger.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: const Text('حذف المحادثة'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _pickImage() async {
@@ -218,6 +498,29 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_recording) {
       await _finishAndSendVoice();
       return;
+    }
+    if (!_micExplainedOnce) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('استخدام الميكروفون 🎙️'),
+          content: const Text(
+            'نحتاج إذن الميكروفون فقط لسماع رسالتك الصوتية وتحويلها لنص داخل المحادثة.\nيمكنك الرفض الآن والكتابة بشكل طبيعي دون تعطيل أي ميزة.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('ليس الآن'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('متابعة للتسجيل'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+      _micExplainedOnce = true;
     }
     final status = await startVoiceRecording();
     if (!mounted) return;
@@ -273,37 +576,6 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     await _send(null, recorded);
-  }
-
-  Future<void> _toggleVoiceGender() async {
-    final nextVoice = _voiceGender == 'male' ? 'female' : 'male';
-    stopSpeaking();
-    setState(() {
-      _voiceGender = nextVoice;
-      _speakingMsgId = null;
-      _loadingVoiceMsgId = null;
-    });
-    try {
-      final updated = await widget.apiClient.updateConsents(
-        widget.user.id,
-        voiceGender: nextVoice,
-      );
-      widget.onUserUpdated?.call(updated);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 2),
-            content: Text(
-              nextVoice == 'male'
-                  ? 'تم تحويل الصوت إلى: صوت ولد 👨'
-                  : 'تم تحويل الصوت إلى: صوت بنت 👩',
-            ),
-          ),
-        );
-      }
-    } catch (_) {
-      // Keep local switch active even if network temporarily flickers
-    }
   }
 
   Future<void> _toggleSpeakMessage(ChatMessageModel msg) async {
@@ -608,108 +880,534 @@ class _ChatScreenState extends State<ChatScreen> {
     ).hasMatch(text);
   }
 
+  bool _isLongAssistantReply(ChatMessageModel msg) {
+    if (msg.role == 'user' ||
+        msg.id.startsWith('stream-') ||
+        msg.id.startsWith('err-')) {
+      return false;
+    }
+    final text = msg.content.trim();
+    if (text.length <= 210 && '\n'.allMatches(text).length < 3) {
+      return false;
+    }
+    final preview = _buildShortPreview(text);
+    return text.length > preview.length + 35;
+  }
+
+  String _buildShortPreview(String raw) {
+    final lines = raw
+        .trim()
+        .split('\n')
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    var preview = lines.take(2).join('\n');
+    if (preview.length > 155) {
+      var cut = preview.substring(0, 155);
+      final lastSpace = cut.lastIndexOf(' ');
+      if (lastSpace > 80) cut = cut.substring(0, lastSpace);
+      preview = '$cut...';
+    }
+    // Avoid leaving an unclosed bold marker in preview
+    if ('**'.allMatches(preview).length.isOdd) {
+      final lastBold = preview.lastIndexOf('**');
+      if (lastBold >= 0) preview = preview.replaceRange(lastBold, lastBold + 2, '');
+    }
+    return preview;
+  }
+
+  Future<void> _promptAndEnableNotifications() async {
+    final cb = widget.onEnableNotificationsRequested;
+    if (cb == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تفعيل إشعارات التذكيرات 🔔'),
+        content: const Text(
+          'عند تفعيل الإشعارات، هيوصلك تنبيه في وقت التذكير بالضبط حتى لو قفلت المتصفح أو التطبيق.\nيمكنك الرفض الآن دون التأثير على باقي الميزات.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('ليس الآن'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              // Call callback before closing so browser permission prompt stays inside click gesture
+              final futureOk = cb();
+              Navigator.pop(ctx);
+              final ok = await futureOk;
+              if (mounted && ok) {
+                setState(() => _pushGrantedLocal = true);
+              }
+            },
+            child: const Text('تفعيل الإشعارات'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editChatReminder(ReminderModel rem) async {
+    final titleCtrl = TextEditingController(text: rem.title);
+    DateTime pickedLocal =
+        DateTime.tryParse(rem.dueAt)?.toLocal() ??
+            DateTime.now().add(const Duration(minutes: 10));
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> pickDate() async {
+            final d = await showDatePicker(
+              context: ctx,
+              initialDate: pickedLocal,
+              firstDate: DateTime.now().subtract(const Duration(days: 1)),
+              lastDate: DateTime.now().add(const Duration(days: 730)),
+            );
+            if (d == null) return;
+            setDialogState(() {
+              pickedLocal = DateTime(
+                d.year,
+                d.month,
+                d.day,
+                pickedLocal.hour,
+                pickedLocal.minute,
+              );
+            });
+          }
+
+          Future<void> pickTime() async {
+            final t = await showTimePicker(
+              context: ctx,
+              initialTime: TimeOfDay.fromDateTime(pickedLocal),
+            );
+            if (t == null) return;
+            setDialogState(() {
+              pickedLocal = DateTime(
+                pickedLocal.year,
+                pickedLocal.month,
+                pickedLocal.day,
+                t.hour,
+                t.minute,
+              );
+            });
+          }
+
+          return AlertDialog(
+            title: const Text('تعديل التذكير'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'عنوان المهمة',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ActionChip(
+                        label: const Text('+10 دقائق'),
+                        onPressed: () => setDialogState(
+                          () => pickedLocal =
+                              DateTime.now().add(const Duration(minutes: 10)),
+                        ),
+                      ),
+                      ActionChip(
+                        label: const Text('+ساعة'),
+                        onPressed: () => setDialogState(
+                          () => pickedLocal =
+                              DateTime.now().add(const Duration(hours: 1)),
+                        ),
+                      ),
+                      ActionChip(
+                        label: const Text('غداً 9 ص'),
+                        onPressed: () => setDialogState(() {
+                          final tmr = DateTime.now().add(const Duration(days: 1));
+                          pickedLocal = DateTime(tmr.year, tmr.month, tmr.day, 9, 0);
+                        }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: pickDate,
+                          icon: const Icon(Icons.calendar_today_rounded, size: 15),
+                          label: Text(
+                            '${pickedLocal.day}/${pickedLocal.month}/${pickedLocal.year}',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: pickTime,
+                          icon: const Icon(Icons.access_time_rounded, size: 15),
+                          label: Text(
+                            '${pickedLocal.hour.toString().padLeft(2, '0')}:${pickedLocal.minute.toString().padLeft(2, '0')}',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('إلغاء'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('حفظ التعديل'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final updatedTitle = titleCtrl.text.trim();
+    titleCtrl.dispose();
+    if (saved != true || !mounted) return;
+
+    try {
+      final updated = await widget.apiClient.updateReminder(
+        rem.id,
+        title: updatedTitle.isEmpty ? rem.title : updatedTitle,
+        dueAtIso: formatLocalIsoWithOffset(pickedLocal),
+      );
+      await NotificationService.instance.scheduleReminder(
+        reminderId: updated.id,
+        title: updated.title,
+        dueAt: pickedLocal,
+        notes: updated.notes,
+      );
+      widget.onRemindersOrMemoriesUpdated();
+      if (mounted) {
+        setState(() => _editedRemindersById[rem.id] = updated);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تعديل موعد التذكير بنجاح ✅')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تعديل التذكير: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelChatReminder(ReminderModel rem) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('إلغاء التذكير'),
+        content: Text('هل تريد إلغاء التذكير "${rem.title}"؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('تراجع'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('إلغاء التذكير'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await widget.apiClient.deleteReminder(rem.id);
+      widget.onRemindersOrMemoriesUpdated();
+      if (mounted) {
+        setState(() => _cancelledReminderIds.add(rem.id));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم إلغاء التذكير.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إلغاء التذكير: $e')),
+        );
+      }
+    }
+  }
+
+  Widget _buildChatReminderCard(ReminderModel rawRem) {
+    final isCancelled = _cancelledReminderIds.contains(rawRem.id);
+    final rem = _editedRemindersById[rawRem.id] ?? rawRem;
+
+    if (isCancelled) {
+      return Container(
+        margin: const EdgeInsets.only(top: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppTheme.midnight.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.event_busy_rounded, size: 17, color: AppTheme.mutedText),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'تم إلغاء التذكير: ${rem.title}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                  decoration: TextDecoration.lineThrough,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final notifOk = _hasNotificationChannel;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.midnight.withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.teal.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.alarm_on_rounded, color: AppTheme.teal, size: 18),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'تأكيد التذكير',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.teal,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'أضف لتقويم Google',
+                icon: const Icon(
+                  Icons.event_available_rounded,
+                  size: 18,
+                  color: AppTheme.mutedText,
+                ),
+                onPressed: () => launchUrl(
+                  buildGoogleCalendarEventUri(
+                    title: rem.title,
+                    dueAtIso: rem.dueAt,
+                    notes: rem.notes,
+                  ),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text.rich(
+            TextSpan(
+              children: [
+                const TextSpan(
+                  text: 'المهمة: ',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                ),
+                TextSpan(
+                  text: rem.title,
+                  style: const TextStyle(
+                    color: AppTheme.cream,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text.rich(
+            TextSpan(
+              children: [
+                const TextSpan(
+                  text: 'الموعد: ',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                ),
+                TextSpan(
+                  text: formatReminderCardTime(rem.dueAt),
+                  style: const TextStyle(
+                    color: AppTheme.teal,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Icon(
+                notifOk
+                    ? Icons.notifications_active_rounded
+                    : Icons.notifications_paused_rounded,
+                size: 15,
+                color: notifOk ? AppTheme.teal : AppTheme.amberGlow,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'حالة التنبيه: ${notifOk ? "مفعّل" : "يحتاج إذن الإشعارات"}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: notifOk ? AppTheme.teal : AppTheme.amberGlow,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (!notifOk && widget.onEnableNotificationsRequested != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  ),
+                  onPressed: _promptAndEnableNotifications,
+                  child: const Text(
+                    'تفعيل الآن',
+                    style: TextStyle(fontSize: 11.5, color: AppTheme.teal),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _editChatReminder(rem),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.cream,
+                  side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.45)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.edit_calendar_rounded, size: 15),
+                label: const Text('تعديل الموعد', style: TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                onPressed: () => _cancelChatReminder(rem),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.danger,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.cancel_outlined, size: 15),
+                label: const Text('إلغاء', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenW = MediaQuery.sizeOf(context).width;
     final bubbleMaxWidth =
-        screenW >= 860 ? (screenW * 0.56).clamp(360.0, 620.0) : screenW * 0.78;
+        screenW >= 860 ? 520.0 : (screenW * 0.80).clamp(240.0, 480.0);
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Builder(
-            builder: (context) {
-              final greetingCol = Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'أهلاً ${widget.user.displayName} 👋',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    _isRoasting
-                        ? 'وضع العصبي 🔥 شغّال'
-                        : 'اسألني أو قل لي "فكرني..."',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: _isRoasting ? AppTheme.coral : AppTheme.mutedText,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
-              );
-
-              final headerChips = <Widget>[
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: 'تغيير صوت المرافق (ولد / بنت)',
-                  avatar: Text(
-                    _voiceGender == 'male' ? '👨' : '👩',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  label: Text(
-                    _voiceGender == 'male' ? 'صوت ولد' : 'صوت بنت',
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  onPressed: _toggleVoiceGender,
-                ),
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  selected: _isRoasting,
-                  selectedColor: AppTheme.coral.withValues(alpha: 0.28),
-                  label: const Text('العصبي 🔥', style: TextStyle(fontSize: 12)),
-                  onSelected: _switchingRole ? null : _toggleRoastingMode,
-                ),
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  selected: _incognito,
-                  label: Text(
-                    _incognito ? 'الوضع المتخفي' : 'الذاكرة مفعّلة',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  avatar: Icon(
-                    _incognito ? Icons.visibility_off : Icons.psychology_alt,
-                    size: 15,
-                  ),
-                  onSelected: (v) => setState(() => _incognito = v),
-                ),
-              ];
-
-              if (screenW < 640) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: AppTheme.deepSpace.withValues(alpha: 0.56),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 780),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: Row(
                   children: [
-                    greetingCol,
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: headerChips,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'أهلاً ${widget.user.displayName} 👋',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _incognito
+                                ? 'الوضع المتخفي مفعّل (بدون حفظ)'
+                                : _isRoasting
+                                    ? 'وضع العصبي 🔥 شغّال'
+                                    : 'اسألني أو قل لي "فكرني..."',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _incognito || _isRoasting
+                                  ? AppTheme.amberGlow
+                                  : AppTheme.mutedText,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _openCustomizerSheet,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.cream,
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.18),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(
+                        Icons.tune_rounded,
+                        size: 17,
+                        color: AppTheme.teal,
+                      ),
+                      label: const Text(
+                        'تخصيص المساعد',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
                     ),
                   ],
-                );
-              }
-
-              return Row(
-                children: [
-                  Expanded(child: greetingCol),
-                  headerChips[0],
-                  const SizedBox(width: 6),
-                  headerChips[1],
-                  const SizedBox(width: 6),
-                  headerChips[2],
-                ],
-              );
-            },
-          ),
-        ),
+                ),
+              ),
         SizedBox(
           height: 38,
           child: ListView(
@@ -816,22 +1514,29 @@ class _ChatScreenState extends State<ChatScreen> {
                         }
                         final msg = _messages[idx];
                         final isUser = msg.role == 'user';
+                        final canCollapse = _isLongAssistantReply(msg);
+                        final isExpanded = _expandedMsgIds.contains(msg.id);
+                        final displayedText = (canCollapse && !isExpanded)
+                            ? _buildShortPreview(msg.content)
+                            : msg.content;
                         return RepaintBoundary(
                           child: Align(
                             alignment: isUser
                                 ? AlignmentDirectional.centerEnd
                                 : AlignmentDirectional.centerStart,
                             child: Container(
-                              margin: const EdgeInsets.symmetric(vertical: 4),
-                              padding: const EdgeInsets.all(12),
+                              margin: const EdgeInsets.symmetric(vertical: 5),
+                              padding: const EdgeInsets.all(14),
                               constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
                               decoration: BoxDecoration(
                                 color: isUser
-                                    ? AppTheme.coral.withValues(alpha: 0.22)
-                                    : AppTheme.cardSurface,
+                                    ? const Color(0xFF1D3846)
+                                    : const Color(0xFF161A31),
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.08),
+                                  color: isUser
+                                      ? AppTheme.teal.withValues(alpha: 0.36)
+                                      : Colors.white.withValues(alpha: 0.10),
                                 ),
                               ),
                               child: Column(
@@ -858,74 +1563,48 @@ class _ChatScreenState extends State<ChatScreen> {
                                         ),
                                       ),
                                     ),
-                                  _FormattedChatText(content: msg.content),
-                                  if (!isUser && msg.createdReminders.isNotEmpty) ...[
-                                    const SizedBox(height: 8),
-                                    ...msg.createdReminders.map(
-                                      (rem) => Container(
-                                        margin: const EdgeInsets.only(top: 6),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppTheme.teal.withValues(alpha: 0.14),
-                                          borderRadius: BorderRadius.circular(12),
-                                          border: Border.all(
-                                            color: AppTheme.teal.withValues(alpha: 0.45),
+                                  _FormattedChatText(content: displayedText),
+                                  if (canCollapse)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: TextButton.icon(
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
                                           ),
+                                          foregroundColor: AppTheme.teal,
                                         ),
-                                        child: Row(
-                                          children: [
-                                            const Icon(
-                                              Icons.alarm_on_rounded,
-                                              color: AppTheme.teal,
-                                              size: 18,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    '✅ تم حفظ التذكير في قائمتك: ${rem.title}',
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                      fontWeight: FontWeight.w700,
-                                                      color: AppTheme.cream,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    formatArabicDueDate(rem.dueAt),
-                                                    style: const TextStyle(
-                                                      fontSize: 11,
-                                                      color: AppTheme.teal,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            IconButton(
-                                              tooltip: 'أضف لتقويم Google',
-                                              icon: const Icon(
-                                                Icons.event_available_rounded,
-                                                size: 18,
-                                                color: AppTheme.teal,
-                                              ),
-                                              onPressed: () => launchUrl(
-                                                buildGoogleCalendarEventUri(
-                                                  title: rem.title,
-                                                  dueAtIso: rem.dueAt,
-                                                  notes: rem.notes,
-                                                ),
-                                                mode: LaunchMode.externalApplication,
-                                              ),
-                                            ),
-                                          ],
+                                        onPressed: () {
+                                          setState(() {
+                                            if (isExpanded) {
+                                              _expandedMsgIds.remove(msg.id);
+                                            } else {
+                                              _expandedMsgIds.add(msg.id);
+                                            }
+                                          });
+                                        },
+                                        icon: Icon(
+                                          isExpanded
+                                              ? Icons.expand_less_rounded
+                                              : Icons.expand_more_rounded,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          isExpanded
+                                              ? 'إخفاء التفاصيل'
+                                              : 'اعرض التفاصيل',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
                                     ),
+                                  if (!isUser && msg.createdReminders.isNotEmpty) ...[
+                                    ...msg.createdReminders
+                                        .map(_buildChatReminderCard),
                                   ] else if (!isUser &&
                                       !msg.isIncognito &&
                                       _claimsReminderSaved(msg.content) &&
@@ -953,83 +1632,62 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ),
                                   ],
                                   if (!isUser) ...[
-                                    const SizedBox(height: 6),
+                                    const SizedBox(height: 10),
+                                    Divider(
+                                      height: 1,
+                                      color: Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    const SizedBox(height: 8),
                                     Align(
-                                      alignment: AlignmentDirectional.centerEnd,
-                                      child: InkWell(
-                                        borderRadius: BorderRadius.circular(10),
-                                        onTap: () => _toggleSpeakMessage(msg),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
+                                      alignment: AlignmentDirectional.centerStart,
+                                      child: OutlinedButton.icon(
+                                        onPressed: () => _toggleSpeakMessage(msg),
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: _speakingMsgId == msg.id
+                                              ? AppTheme.coral
+                                              : AppTheme.teal,
+                                          side: BorderSide(
                                             color: (_speakingMsgId == msg.id
                                                     ? AppTheme.coral
                                                     : AppTheme.teal)
-                                                .withValues(alpha: 0.14),
-                                            borderRadius: BorderRadius.circular(10),
-                                            border: Border.all(
-                                              color: (_speakingMsgId == msg.id
-                                                      ? AppTheme.coral
-                                                      : AppTheme.teal)
-                                                  .withValues(alpha: 0.35),
-                                            ),
+                                                .withValues(alpha: 0.4),
                                           ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (_loadingVoiceMsgId == msg.id) ...[
-                                                const SizedBox(
-                                                  width: 12,
-                                                  height: 12,
-                                                  child: CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                    color: AppTheme.teal,
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 6),
-                                                const Text(
-                                                  'جاري تحضير الصوت...',
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: AppTheme.teal,
-                                                  ),
-                                                ),
-                                              ] else if (_speakingMsgId == msg.id) ...[
-                                                const VoiceWaveformBadge(
-                                                  active: true,
-                                                  color: AppTheme.coral,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                const Text(
-                                                  'إيقاف',
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: AppTheme.coral,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ] else ...[
-                                                const Icon(
-                                                  Icons.volume_up_rounded,
-                                                  size: 15,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 6,
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                        ),
+                                        icon: _loadingVoiceMsgId == msg.id
+                                            ? const SizedBox(
+                                                width: 13,
+                                                height: 13,
+                                                child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
                                                   color: AppTheme.teal,
                                                 ),
-                                                const SizedBox(width: 4),
-                                                Text(
-                                                  _voiceGender == 'male'
-                                                      ? 'استماع 👨'
-                                                      : 'استماع 👩',
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    color: AppTheme.teal,
-                                                    fontWeight: FontWeight.w600,
+                                              )
+                                            : _speakingMsgId == msg.id
+                                                ? const VoiceWaveformBadge(
+                                                    active: true,
+                                                    color: AppTheme.coral,
+                                                  )
+                                                : const Icon(
+                                                    Icons.volume_up_rounded,
+                                                    size: 16,
                                                   ),
-                                                ),
-                                              ],
-                                            ],
+                                        label: Text(
+                                          _loadingVoiceMsgId == msg.id
+                                              ? 'جاري تحضير الصوت...'
+                                              : _speakingMsgId == msg.id
+                                                  ? 'إيقاف الصوت'
+                                                  : 'استمع للرد (${_voiceGender == "male" ? "ولد" : "بنت"})',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
                                           ),
                                         ),
                                       ),
@@ -1173,14 +1831,17 @@ class _ChatScreenState extends State<ChatScreen> {
                 IconButton.filled(
                   onPressed: _sending ? null : () => _send(),
                   style: IconButton.styleFrom(
-                    backgroundColor: AppTheme.coral,
-                    foregroundColor: AppTheme.midnight,
+                    backgroundColor: AppTheme.teal,
+                    foregroundColor: AppTheme.deepSpace,
                   ),
                   icon: _sending
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppTheme.deepSpace,
+                          ),
                         )
                       : const Icon(Icons.send_rounded),
                 ),
@@ -1188,7 +1849,10 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         ),
-      ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -161,6 +161,12 @@ class ReminderCreateRequest(BaseModel):
     notes: Optional[str] = None
 
 
+class ReminderUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=250)
+    due_at: Optional[str] = None
+    notes: Optional[str] = None
+
+
 class ReminderActionRequest(BaseModel):
     action: Literal["done", "pass", "snooze"]
     snooze_minutes: int = Field(default=15, ge=5, le=1440)

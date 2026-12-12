@@ -65,18 +65,28 @@ class AppTheme {
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: coral,
+          backgroundColor: teal,
           foregroundColor: deepSpace,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: teal,
+          foregroundColor: deepSpace,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
           textStyle: const TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: cardElevated,
-        selectedColor: coral.withValues(alpha: 0.34),
+        selectedColor: teal.withValues(alpha: 0.28),
         checkmarkColor: cream,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         labelPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
@@ -96,8 +106,8 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: midnight.withValues(alpha: 0.85),
-        indicatorColor: coral.withValues(alpha: 0.22),
+        backgroundColor: midnight.withValues(alpha: 0.88),
+        indicatorColor: teal.withValues(alpha: 0.22),
         labelTextStyle: WidgetStateProperty.all(
           const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
         ),

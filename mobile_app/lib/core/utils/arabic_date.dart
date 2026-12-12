@@ -79,6 +79,52 @@ String formatArabicDueDate(String rawIso, {DateTime? nowOverride}) {
   return '$dayPart • $hour12:$mins $period';
 }
 
+/// Returns concise Arabic relative time such as `بعد 10 دقائق` or `بعد ساعة`.
+String formatArabicRelativeRemaining(String rawIso, {DateTime? nowOverride}) {
+  final parsed = DateTime.tryParse(rawIso.trim());
+  if (parsed == null) return '';
+  final now = (nowOverride ?? DateTime.now()).toLocal();
+  final local = parsed.toLocal();
+  final diffMins = local.difference(now).inMinutes;
+
+  if (diffMins.abs() < 1) return 'الآن';
+  if (diffMins > 0) {
+    if (diffMins == 1) return 'بعد دقيقة';
+    if (diffMins == 2) return 'بعد دقيقتين';
+    if (diffMins <= 10) return 'بعد $diffMins دقائق';
+    if (diffMins < 60) return 'بعد $diffMins دقيقة';
+    final hours = (diffMins / 60).round();
+    if (hours == 1) return 'بعد ساعة';
+    if (hours == 2) return 'بعد ساعتين';
+    if (hours <= 10) return 'بعد $hours ساعات';
+    if (hours < 24) return 'بعد $hours ساعة';
+    final days = (diffMins / 1440).round();
+    if (days == 1) return 'غداً';
+    if (days == 2) return 'بعد يومين';
+    return 'بعد $days أيام';
+  }
+  final pastMins = diffMins.abs();
+  if (pastMins < 60) return 'منذ $pastMins دقيقة';
+  final pastHours = (pastMins / 60).round();
+  if (pastHours < 24) return 'منذ $pastHours ساعة';
+  return 'فات موعده';
+}
+
+/// Combines readable Arabic clock date + relative hint when helpful.
+String formatReminderCardTime(String rawIso, {DateTime? nowOverride}) {
+  final base = formatArabicDueDate(rawIso, nowOverride: nowOverride);
+  final parsed = DateTime.tryParse(rawIso.trim());
+  if (parsed == null) return base;
+  final rel = formatArabicRelativeRemaining(rawIso, nowOverride: nowOverride);
+  if (rel.isEmpty || rel == 'غداً') return base;
+  final now = (nowOverride ?? DateTime.now()).toLocal();
+  final diffHours = parsed.toLocal().difference(now).inHours;
+  if (diffHours >= -2 && diffHours <= 12) {
+    return '$base ($rel)';
+  }
+  return base;
+}
+
 /// Builds a Google Calendar "Add Event" deep-link for a reminder.
 Uri buildGoogleCalendarEventUri({
   required String title,

@@ -1335,6 +1335,40 @@ def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_pat
     assert "BREVITY & OVERWHELM RULE" in prompt_txt
     assert "HONEST CAPABILITIES RULE" in prompt_txt
 
+    # 8. Reminder edit/delete & conversation clear endpoints (UX polish + privacy controls)
+    created_r = client.post(
+        "/reminders",
+        json={"user_id": uid, "title": "مراجعة الفصل الأول", "due_at": "2026-12-20T18:00:00+02:00"},
+    )
+    assert created_r.status_code == 200
+    rid = created_r.json()["reminder"]["id"]
+
+    patched_r = client.patch(
+        f"/reminders/{rid}",
+        json={"title": "مراجعة الفصل الثاني", "due_at": "2026-12-20T19:30:00+02:00"},
+    )
+    assert patched_r.status_code == 200
+    assert patched_r.json()["reminder"]["title"] == "مراجعة الفصل الثاني"
+    assert patched_r.json()["reminder"]["due_at"].startswith("2026-12-20T19:30")
+
+    del_r = client.delete(f"/reminders/{rid}")
+    assert del_r.status_code == 200
+    rem_ids_after = [r["id"] for r in client.get(f"/users/{uid}/reminders").json()["reminders"]]
+    assert rid not in rem_ids_after
+
+    # Cross-user IDOR guard on reminder delete & message clear
+    other_tok = client.post(
+        "/users",
+        json={"display_name": "سارة", "age": 22, "terms_accepted": True},
+    ).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_tok}"}
+    assert client.delete(f"/users/{uid}/messages", headers=other_headers).status_code == 403
+
+    cleared_msgs = client.delete(f"/users/{uid}/messages")
+    assert cleared_msgs.status_code == 200
+    assert client.get(f"/users/{uid}/messages").json()["messages"] == []
+
+
 
 
 

@@ -578,13 +578,26 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             ),
           );
 
-    return RefreshIndicator(
-      onRefresh: _loadAll,
-      child: ListView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.all(16),
-        children: [
-          briefWidget,
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 940),
+        child: RefreshIndicator(
+          onRefresh: _loadAll,
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text(
+                'يومي',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'خطتك ومهامك لليوم',
+                style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              briefWidget,
           milestoneWidget,
           const SizedBox(height: 14),
           if (isWide)
@@ -612,6 +625,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             insightsWidget,
           ],
         ],
+      ),
+        ),
       ),
     );
   }

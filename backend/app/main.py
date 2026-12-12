@@ -66,6 +66,7 @@ from .models import (
     RadarReportRequest,
     ReminderActionRequest,
     ReminderCreateRequest,
+    ReminderUpdateRequest,
     SharedGoalCreateRequest,
     SosTriggerRequest,
     TtsSynthesizeRequest,
@@ -716,6 +717,14 @@ def create_app(
             )
         }
 
+    @app.delete("/users/{user_id}/messages")
+    def clear_messages(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        count = database.clear_messages(user_id)
+        return {"deleted_count": count}
+
     # --- Memory Vault ---
     @app.get("/users/{user_id}/memories")
     def list_memories(user_id: str, request: Request) -> dict[str, Any]:
@@ -816,6 +825,34 @@ def create_app(
             if email_res.get("sent"):
                 rem = database.mark_reminder_email_sent(rem["id"]) or rem
         return {"reminder": rem, "email_notification": email_res}
+
+    @app.patch("/reminders/{reminder_id}")
+    def update_reminder(
+        reminder_id: str, req: ReminderUpdateRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_reminder(reminder_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, existing["user_id"])
+        updated = database.update_reminder(
+            reminder_id,
+            title=req.title,
+            due_at=req.due_at,
+            notes=req.notes,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        return {"reminder": updated}
+
+    @app.delete("/reminders/{reminder_id}")
+    def delete_reminder(reminder_id: str, request: Request) -> dict[str, Any]:
+        existing = database.get_reminder(reminder_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, existing["user_id"])
+        if not database.delete_reminder(reminder_id):
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        return {"deleted": True}
 
     @app.post("/reminders/{reminder_id}/send-email")
     def send_reminder_email_now(reminder_id: str, request: Request) -> dict[str, Any]:
