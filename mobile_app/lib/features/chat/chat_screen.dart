@@ -794,7 +794,11 @@ class _ChatScreenState extends State<ChatScreen> {
         audioMimeType: voiceAudio?.mimeType,
       );
 
-      for (final rem in res.createdReminders) {
+      final activeTurnReminders = [
+        ...res.createdReminders,
+        ...res.updatedReminders,
+      ];
+      for (final rem in activeTurnReminders) {
         final parsed = DateTime.tryParse(rem.dueAt);
         if (parsed != null) {
           await NotificationService.instance.scheduleReminder(
@@ -805,8 +809,13 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
       }
+      for (final delId in res.deletedReminderIds) {
+        await NotificationService.instance.cancelReminder(delId);
+      }
 
-      if (res.createdReminders.isNotEmpty || res.savedMemories.isNotEmpty) {
+      if (activeTurnReminders.isNotEmpty ||
+          res.deletedReminderIds.isNotEmpty ||
+          res.savedMemories.isNotEmpty) {
         widget.onRemindersOrMemoriesUpdated();
       }
 
@@ -823,6 +832,12 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
         setState(() {
+          for (final u in finalRes.updatedReminders) {
+            _editedRemindersById[u.id] = u;
+          }
+          for (final delId in finalRes.deletedReminderIds) {
+            _cancelledReminderIds.add(delId);
+          }
           _activeCrisisCard = finalRes.crisisSupport;
           final persistedMsg = ChatMessageModel(
             id: 'reply-${DateTime.now().millisecondsSinceEpoch}',
@@ -831,7 +846,10 @@ class _ChatScreenState extends State<ChatScreen> {
             isIncognito: finalRes.isIncognito,
             createdAt: DateTime.now().toIso8601String(),
             crisisSupport: finalRes.crisisSupport,
-            createdReminders: finalRes.createdReminders,
+            createdReminders: [
+              ...finalRes.createdReminders,
+              ...finalRes.updatedReminders,
+            ],
           );
           if (streamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == streamMsgId);

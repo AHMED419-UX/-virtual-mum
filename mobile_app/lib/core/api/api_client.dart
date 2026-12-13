@@ -20,6 +20,8 @@ class ChatTurnResult {
   final bool isIncognito;
   final CrisisSupportCard? crisisSupport;
   final List<ReminderModel> createdReminders;
+  final List<ReminderModel> updatedReminders;
+  final List<String> deletedReminderIds;
   final List<MemoryModel> savedMemories;
   final Map<String, dynamic> personaTraits;
   final int retrievedMemoryCount;
@@ -30,6 +32,8 @@ class ChatTurnResult {
     required this.isIncognito,
     this.crisisSupport,
     required this.createdReminders,
+    this.updatedReminders = const [],
+    this.deletedReminderIds = const [],
     required this.savedMemories,
     required this.personaTraits,
     required this.retrievedMemoryCount,
@@ -48,6 +52,13 @@ class ChatTurnResult {
       createdReminders: ((json['created_reminders'] as List<dynamic>?) ?? const [])
           .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
+      updatedReminders: ((json['updated_reminders'] as List<dynamic>?) ?? const [])
+          .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      deletedReminderIds:
+          ((json['deleted_reminder_ids'] as List<dynamic>?) ?? const [])
+              .map((e) => e.toString())
+              .toList(),
       savedMemories: ((json['saved_memories'] as List<dynamic>?) ?? const [])
           .map((e) => MemoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),

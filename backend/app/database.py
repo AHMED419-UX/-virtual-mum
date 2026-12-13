@@ -1175,12 +1175,76 @@ class Database:
         items.reverse()
         return items
 
+    def list_messages_for_context(
+        self,
+        user_id: str,
+        *,
+        recent_limit: int = 10,
+        total_limit: int = 30,
+        include_incognito: bool = False,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return (older_messages, recent_messages) chronologically for structured context."""
+        all_msgs = self.list_recent_messages(
+            user_id, limit=max(recent_limit, total_limit), include_incognito=include_incognito
+        )
+        if len(all_msgs) <= recent_limit:
+            return [], all_msgs
+        split_at = len(all_msgs) - recent_limit
+        return all_msgs[:split_at], all_msgs[split_at:]
+
     def clear_messages(self, user_id: str) -> int:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM messages WHERE user_id = ?", (user_id,))
             return cur.rowcount
 
     # --- Reminders (Done / Pass / Snooze) ---
+    def find_duplicate_pending_reminder(
+        self,
+        user_id: str,
+        title: str,
+        due_at: str,
+        *,
+        created_within_seconds: int = 180,
+    ) -> dict[str, Any] | None:
+        """Return an already-created pending reminder matching title and due time closely."""
+        norm_title = " ".join((title or "").strip().lower().split())
+        if not norm_title:
+            return None
+        try:
+            target_due = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+        except Exception:
+            target_due = None
+        now_utc = datetime.now(timezone.utc)
+        for rem in self.list_reminders(user_id, status="pending"):
+            rem_title = " ".join((rem.get("title") or "").strip().lower().split())
+            if rem_title != norm_title:
+                continue
+            try:
+                created_dt = datetime.fromisoformat(
+                    str(rem.get("created_at") or "").replace("Z", "+00:00")
+                )
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                if (now_utc - created_dt).total_seconds() > created_within_seconds:
+                    continue
+            except Exception:
+                continue
+            if rem.get("due_at") == due_at:
+                return rem
+            if target_due is not None:
+                try:
+                    rem_due = datetime.fromisoformat(
+                        str(rem.get("due_at") or "").replace("Z", "+00:00")
+                    )
+                    if target_due.tzinfo is None:
+                        target_due = target_due.replace(tzinfo=timezone.utc)
+                    if rem_due.tzinfo is None:
+                        rem_due = rem_due.replace(tzinfo=timezone.utc)
+                    if abs((target_due - rem_due).total_seconds()) <= 120:
+                        return rem
+                except Exception:
+                    pass
+        return None
     def create_reminder(
         self, user_id: str, title: str, due_at: str, notes: str | None = None
     ) -> dict[str, Any]:
@@ -1254,7 +1318,7 @@ class Database:
                 conn.execute(
                     """
                     UPDATE reminders
-                    SET title = ?, due_at = ?, notes = ?, status = 'pending', push_sent_at = NULL, updated_at = ?
+                    SET title = ?, due_at = ?, notes = ?, status = 'pending', push_sent_at = NULL, email_sent_at = NULL, updated_at = ?
                     WHERE id = ?
                     """,
                     (next_title, next_due, next_notes, now, reminder_id),

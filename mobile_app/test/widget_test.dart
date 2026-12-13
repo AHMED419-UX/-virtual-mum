@@ -964,6 +964,29 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('اعرض التفاصيل'), findsOneWidget);
+
+      final parsedTurn = ChatTurnResult.fromJson({
+        'reply': 'عدّلت التذكير لبعد نص ساعة',
+        'is_incognito': false,
+        'created_reminders': [],
+        'updated_reminders': [
+          {
+            'id': 'r-upd',
+            'title': 'مذاكرة كيمياء',
+            'due_at': '2026-12-13T20:30:00+02:00',
+            'status': 'pending',
+            'snooze_count': 0,
+            'pass_count': 0,
+          },
+        ],
+        'deleted_reminder_ids': ['r-old'],
+        'saved_memories': [],
+        'persona_traits': {},
+        'retrieved_memory_count': 1,
+      });
+      expect(parsedTurn.updatedReminders.length, 1);
+      expect(parsedTurn.updatedReminders.first.title, 'مذاكرة كيمياء');
+      expect(parsedTurn.deletedReminderIds, ['r-old']);
     },
   );
 }

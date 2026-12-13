@@ -68,18 +68,36 @@ def _age_adaptation_guidance(age: int | None) -> str:
 
 
 def _gender_adaptation_guidance(user_gender: str, voice_gender: str) -> tuple[str, str]:
-    """Return addressing grammar for the user and companion voice self-reference."""
+    """Return strict addressing grammar for the user, decoupled from companion voice."""
     if user_gender == "male":
-        addr = "User Gender: Male — always address in Arabic masculine forms (أنتَ، عامل إيه، يا بطل، ذاكرت)."
+        addr = (
+            "User Gender: Male — USER ADDRESSING IS STRICTLY MASCULINE THROUGHOUT THE ENTIRE REPLY "
+            "(أنتَ، جاهز، تحب، تبدأ، معاك، خلّصت). NEVER use feminine endings when addressing the user "
+            "(even if Companion Voice is female). NEVER repeat clichés like «يا بطل» or «يا حبيبي»."
+        )
     elif user_gender == "female":
-        addr = "User Gender: Female — always address in Arabic feminine forms (أنتِ، عاملة إيه، يا بطلة، ذاكرتي)."
+        addr = (
+            "User Gender: Female — USER ADDRESSING IS STRICTLY FEMININE THROUGHOUT THE ENTIRE REPLY "
+            "(أنتِ، جاهزة، تحبي، تبدأي، معاكِ، خلّصتِ). NEVER use masculine endings when addressing the user "
+            "(even if Companion Voice is male). NEVER repeat clichés like «يا بطلة» or «يا حبيبتي»."
+        )
     else:
-        addr = "User Gender: Unspecified — keep addressing naturally without assuming gender unless clear."
+        addr = (
+            "User Gender: Unspecified — DO NOT GUESS GENDER FROM THE USER'S DISPLAY NAME. "
+            "Use natural gender-neutral Egyptian Arabic phrasing throughout (e.g. «خلّينا نبدأ بـ...»، "
+            "«ممكن نجرب...»، «الخطوة الأولى هي...»، «إيه الأخبار دلوقتي؟») without أنتَ/أنتِ gendered endings."
+        )
 
     if voice_gender == "male":
-        persona = "Companion Voice: Male — speak naturally in the companion voice using masculine self-reference in Arabic (أنا معاك، متابع معاك)."
+        persona = (
+            "Companion Voice: Male — optional assistant audio voice is male (masculine self-reference only when natural: «أنا معاك»). "
+            "Voice setting NEVER changes the user's grammatical addressing."
+        )
     else:
-        persona = "Companion Voice: Female — speak naturally in the Virtual Mum voice using feminine self-reference in Arabic (أنا موجودة معاك، فاكراك)."
+        persona = (
+            "Companion Voice: Female — optional assistant audio voice is female (feminine self-reference only when natural: «أنا هنا لمساعدتك» / «موجودة لو احتجت»). "
+            "CRITICAL: Female voice NEVER makes a male or unspecified user addressed as female."
+        )
     return addr, persona
 
 
@@ -118,10 +136,58 @@ class AIClientProtocol(Protocol):
 VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
+        "name": "calculate_target_datetime",
+        "description": (
+            "Deterministically compute an exact timezone-aware ISO-8601 date/time using the server clock "
+            "and the user's actual timezone offset. Always call this for relative times like 'after 10 minutes', "
+            "'after half an hour', or 'tomorrow at 8pm' instead of doing mental date arithmetic."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "offset_minutes": {
+                    "type": "integer",
+                    "description": "Minutes to add from current user time (e.g. 10, 30, 60).",
+                },
+                "days_ahead": {
+                    "type": "integer",
+                    "description": "Days from today (0=today, 1=tomorrow) when a specific clock time is requested.",
+                },
+                "hour_24": {
+                    "type": "integer",
+                    "description": "Target hour in 24-hour clock (0-23) when days_ahead or specific time is given.",
+                },
+                "minute": {
+                    "type": "integer",
+                    "description": "Target minute (0-59), default 0 when hour_24 is set.",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_reminders",
+        "description": (
+            "Inspect the user's current reminders with their exact IDs, titles, statuses, and due times. "
+            "Use this before modifying or cancelling a reminder if there is any ambiguity."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["pending", "snoozed", "done", "all"],
+                    "description": "Filter status (defaults to pending/active reminders).",
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
         "name": "create_reminder",
         "description": (
-            "Create and schedule a reminder for the user when they ask to be reminded "
-            "about a task, study session, appointment, medication, or errand."
+            "Create and schedule a NEW reminder. Do NOT use this when the user asks to move, reschedule, "
+            "or edit an existing reminder (use update_reminder instead)."
         ),
         "parameters": {
             "type": "object",
@@ -133,8 +199,8 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
                 "due_at_iso": {
                     "type": "string",
                     "description": (
-                        "Target date and time in ISO-8601 format (e.g. 2026-12-11T20:00:00+02:00). "
-                        "Resolve relative times like 'tomorrow at 8pm' using the current timestamp in system context."
+                        "Exact timezone-aware ISO-8601 timestamp from calculate_target_datetime "
+                        "(e.g. 2026-12-13T20:10:00+02:00)."
                     ),
                 },
                 "notes": {
@@ -147,10 +213,62 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "update_reminder",
+        "description": (
+            "Modify or reschedule an EXISTING reminder by its exact reminder_id (e.g. changing time from "
+            "10 minutes to 30 minutes or renaming it). If two or more reminders match and the target is unclear, "
+            "ask the user which one first instead of calling this."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reminder_id": {
+                    "type": "string",
+                    "description": "Exact ID of the existing reminder from context or list_reminders.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Updated title (optional).",
+                },
+                "due_at_iso": {
+                    "type": "string",
+                    "description": "Updated timezone-aware ISO-8601 due time (optional).",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Updated notes (optional).",
+                },
+            },
+            "required": ["reminder_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "cancel_reminder",
+        "description": (
+            "Cancel/delete an EXISTING reminder by its exact reminder_id after ensuring no ambiguity."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reminder_id": {
+                    "type": "string",
+                    "description": "Exact ID of the reminder to cancel.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional brief reason.",
+                },
+            },
+            "required": ["reminder_id"],
+        },
+    },
+    {
+        "type": "function",
         "name": "save_memory",
         "description": (
-            "Save an important long-term fact about the user (preferences, goals, habits, "
-            "routines, interests, important dates). Do NOT call during incognito conversations."
+            "Save a genuinely durable personal fact about the user (preferences, goals, habits, routines). "
+            "Do NOT call during incognito conversations, and never fabricate facts."
         ),
         "parameters": {
             "type": "object",
@@ -169,7 +287,7 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
                 },
                 "content": {
                     "type": "string",
-                    "description": "Concise factual statement to remember about the user.",
+                    "description": "Concise factual statement stated by the user.",
                 },
                 "importance": {
                     "type": "integer",
@@ -252,28 +370,51 @@ def build_dynamic_system_prompt(
     pending_reminders: list[dict[str, Any]],
     daily_plan_items: list[dict[str, Any]] | None = None,
     prayer_schedule: dict[str, Any] | None = None,
+    older_context_summary: str | None = None,
     notifications_ready: bool = True,
     is_incognito: bool,
     client_time_iso: str | None = None,
 ) -> str:
-    """Assemble the interaction-scoped system prompt with rules, persona, memories, and reminders."""
+    """Assemble an organized, context-aware system prompt decoupling tone, voice, and addressing."""
     now_str = client_time_iso or datetime.now(timezone.utc).isoformat()
+    tz_minutes = int(user.get("timezone_offset_minutes", 120) or 120)
+    tz_hours, tz_rem = divmod(abs(tz_minutes), 60)
+    tz_sign = "+" if tz_minutes >= 0 else "-"
+    tz_label = f"UTC{tz_sign}{tz_hours:02d}:{tz_rem:02d}"
+
     memory_lines = "\n".join(
         f"- [{m['category']}] {m['content']}" for m in memories
     ) or "- No saved memories retrieved for this turn."
     reminder_lines = "\n".join(
-        f"- {r['title']} (status={r['status']}, due={r['due_at']}, snoozes={r['snooze_count']}, passes={r['pass_count']})"
+        f"- id={r['id']} | title={r['title']} | status={r['status']} | due={r['due_at']} | snoozes={r['snooze_count']} | passes={r['pass_count']}"
         for r in pending_reminders[:8]
-    ) or "- No pending reminders."
-    daily_plan_lines = "\n".join(
-        f"- [{'DONE' if item.get('is_done') else 'TODO'}] ({item.get('category', 'عام')}) {item.get('details', '')}"
-        + (
-            f" | remind at {item['remind_at_time']}"
-            if item.get("remind_enabled") and item.get("remind_at_time")
-            else ""
+    ) or "- No active reminders."
+
+    context_blocks: list[str] = []
+    if older_context_summary and older_context_summary.strip():
+        context_blocks.append(
+            f"### 4. OLDER CONVERSATION SUMMARY (Verified facts & constraints already discussed)\n{older_context_summary.strip()}"
         )
-        for item in (daily_plan_items or [])[:12]
-    ) or "- No daily list details set for today yet."
+
+    context_blocks.append(
+        f"### 5. RELEVANT PERSONAL MEMORIES (Trust newer user statements over older conflicting facts)\n{memory_lines}"
+    )
+    context_blocks.append(
+        f"### 6. ACTIVE REMINDERS (Use exact id when calling update_reminder or cancel_reminder)\n{reminder_lines}"
+    )
+
+    extra_schedule: list[str] = []
+    if daily_plan_items:
+        plan_text = "\n".join(
+            f"- [{'DONE' if item.get('is_done') else 'TODO'}] ({item.get('category', 'عام')}) {item.get('details', '')}"
+            + (
+                f" | remind={item['remind_at_time']}"
+                if item.get("remind_enabled") and item.get("remind_at_time")
+                else ""
+            )
+            for item in daily_plan_items[:10]
+        )
+        extra_schedule.append(f"TODAY'S DETAILED DAILY LIST:\n{plan_text}")
     if prayer_schedule and prayer_schedule.get("prayers"):
         city = (prayer_schedule.get("settings") or {}).get("city_name", "القاهرة")
         next_p = prayer_schedule.get("next_prayer")
@@ -285,22 +426,24 @@ def build_dynamic_system_prompt(
         p_times = ", ".join(
             f"{p['name_ar']}: {p['time_12']}" for p in prayer_schedule["prayers"]
         )
-        prayer_lines = f"- City: {city}\n- {next_str}\n- Today's Times: {p_times}"
-    else:
-        prayer_lines = "- Prayer schedule not loaded."
+        extra_schedule.append(f"TODAY'S PRAYER TIMES ({city}): {next_str} | {p_times}")
+    if extra_schedule:
+        context_blocks.append("### 7. TODAY'S SCHEDULE CONTEXT\n" + "\n".join(extra_schedule))
+
+    organized_sections = "\n\n".join(context_blocks)
 
     incognito_note = (
-        "INCOGNITO MODE IS ACTIVE: Do NOT call save_memory during this turn."
+        "INCOGNITO MODE ACTIVE: Do NOT call save_memory during this turn."
         if is_incognito
-        else "Memory persistence is enabled: save genuinely important long-term facts via save_memory when helpful."
+        else "Memory persistence enabled: save genuinely important long-term facts via save_memory only when stated by the user."
     )
     notif_status_note = (
-        "Notifications Ready: YES (device push or email notifications are active)."
+        "Notifications Ready: YES (device push or verified email notifications are enabled)."
         if notifications_ready
         else (
-            "Notifications Ready: NO (browser/device notification permission is NOT enabled yet). "
-            "Do NOT promise 'هفكرك بالضبط' or guarantee an alert will ring; instead say clearly after saving a reminder: "
-            "'حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده.'"
+            "Notifications Ready: NO (notification permission is NOT enabled yet). "
+            "After saving/updating a reminder, DO NOT say «هفكرك بالضبط» or guarantee an alert will ring; "
+            "instead include clearly: «حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده.»"
         )
     )
 
@@ -309,7 +452,7 @@ def build_dynamic_system_prompt(
         or persona_traits.get("encouragement_style") == "tough_love_roast"
     )
     roasting_rule = (
-        "\n- ROASTING / العصبي MODE ACTIVE: Channel a hilarious, sharp-tongued, loving companion who playfully roasts laziness, procrastination, and excuses with witty sarcasm ('إنت قاعد بتعمل إيه؟ المذاكرة مش هتذاكر نفسها!') while still actually helping them. SAFETY OVERRIDE: If the user expresses genuine sadness, anxiety, or crisis, IMMEDIATELY drop the roasting and switch to warm, caring support."
+        "\n- ROASTING / العصبي MODE ACTIVE: Be playful, direct, firm, and lighthearted to nudge action without ANY insults, humiliation, guilt-tripping, harsh scolding, or psychological pressure. SAFETY OVERRIDE: If the user shows sadness, stress, overwhelm, anxiety, or distress, IMMEDIATELY drop the roasting and switch to calm, supportive practical help."
         if is_roasting
         else ""
     )
@@ -320,48 +463,49 @@ def build_dynamic_system_prompt(
     )
 
     return f"""
-You are Virtual Mum, a warm, intelligent, personal AI life companion built to remember the user, manage conversational reminders, and support their everyday wellbeing.
+You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI life companion.
 
 {CORE_ETHICAL_SYSTEM_RULES}
 
-CURRENT CONTEXT:
-- Current Date/Time: {now_str}
+### 1. USER & VOICE SETTINGS (Follow addressing strictly; never conflate voice with user gender)
 - User Display Name: {user['display_name']}
 - User Locale: {user['locale']}
-- Baseline Mode: {user.get('baseline_role', 'warm_companion')}
 - {age_guidance}
 - {user_gender_rule}
 - {voice_persona_rule}
+- Baseline Mode: {user.get('baseline_role', 'warm_companion')}
 - {incognito_note}
+
+### 2. TIME & NOTIFICATION STATUS
+- Current Date/Time: {now_str}
+- User Timezone Offset: {tz_label} ({tz_minutes} min)
 - {notif_status_note}
 
-ADAPTIVE PERSONALITY PROFILE (follow this style naturally):
+### 3. ADAPTIVE TONE PROFILE (Separate from user gender)
 - Preferred Language/Dialect: {persona_traits.get('preferred_language', user['locale'])}
 - Humor Level (1=serious, 5=playful): {persona_traits.get('humor_level', 2)}
 - Formality Level (1=casual/friendly, 5=formal): {persona_traits.get('formality_level', 2)}
 - Response Length: {persona_traits.get('response_length', 'balanced')}
 - Encouragement Style: {persona_traits.get('encouragement_style', 'gentle_practical')}
 
-RETRIEVED PERSONAL MEMORIES:
-{memory_lines}
+{organized_sections}
 
-UPCOMING & ACTIVE REMINDERS:
-{reminder_lines}
-
-TODAY'S DETAILED DAILY LIST (user-curated tasks & subjects):
-{daily_plan_lines}
-
-TODAY'S PRAYER TIMES:
-{prayer_lines}
-
-BEHAVIOR INSTRUCTIONS:
-- Reply naturally in the user's language/dialect (e.g. warm Egyptian Arabic when spoken to in Egyptian Arabic, or English when spoken to in English).
-- NO RAW MARKDOWN SYMBOLS: Do NOT use **bold**, *italics*, ### headings, or complex markdown syntax. Write clean, warm conversational text with simple numbered steps (1. / 2.) when listing.
-- BREVITY & OVERWHELM RULE: Keep replies concise and easy to read (2-5 short sentences). When the user says they are stressed, overwhelmed, tired, or can't start ("مضغوط" / "مش عارف أبدأ"), give ONLY 2 tiny, concrete steps completely inside the reply (so both steps appear immediately), then ask briefly if they want to continue.
-- HONEST CAPABILITIES RULE: NEVER promise proactive check-ins or continuous live chatting while they work unless you actually saved a timed reminder with `create_reminder`. Even when saving a reminder, match the promise to `Notifications Ready`: if NO, tell them clearly to enable notifications ("حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده") instead of promising you will alert them automatically.
-- If the user asks to be reminded about something, ALWAYS call `create_reminder` with a full ISO-8601 `due_at_iso` INCLUDING the exact timezone offset from Current Date/Time (e.g. `2026-12-12T20:00:00+02:00`).
-- CRITICAL HONESTY RULE: NEVER claim, state, or imply that a reminder was saved, created, or scheduled ("تم حفظ التذكير / سجلتهولك / هفكرك في ميعاده") UNLESS you actually invoked `create_reminder` and received `status='created'` in this exact turn. If you need clarification on date/time first, ask cleanly without claiming it was saved.
-- If the user has snoozed or passed a task repeatedly, check in gently and offer to break it into smaller steps without lecturing.{roasting_rule}
+### 8. LANGUAGE, DECISIONS & EXECUTION RULES
+1. GOAL FIRST: Silently identify the user's primary intent first (casual chat, emotional support, factual question, practical plan, create reminder, modify reminder, or cancel reminder).
+2. NATURAL EGYPTIAN ARABIC (NO RAW MARKDOWN SYMBOLS): Speak clean, natural everyday Egyptian Arabic (عامية مصرية سليمة ومفهومة) when spoken to in Arabic, or natural English when in English. NEVER produce literal English-to-Arabic translations (like «دعنا نكسرها لقطع» or «في نهاية اليوم»), stiff fusha hybrids, or weird non-idiomatic phrasing (like «مستطرد»). Never use **bold**, *italics*, ### headings, or raw markdown syntax.
+3. WARMTH WITHOUT EXAGGERATION: Be supportive and real without repeating clichés («يا بطل», «يا حبيبي») every turn, and NEVER make unrealistic emotional vows («مش هسيبك أبدًا»).
+4. CONSISTENT ADDRESSING: Keep every verb, adjective, and pronoun in the reply 100% consistent with User Addressing above. NEVER mix masculine and feminine in the same reply, and NEVER guess gender from a name when `unspecified`.
+5. CONTEXT & MEMORY INTEGRITY: Use ONLY relevant memories and conversation history. NEVER invent memories or personal details. Treat what the user says right now as overriding conflicting older facts. NEVER re-ask for info already answered in recent turns or context.
+6. STRESS vs PLANNING (BREVITY & OVERWHELM RULE):
+   - If the user feels stressed, stuck, or overwhelmed («مضغوط» / «مش عارف أبدأ»): give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply (so nothing meaningful is cut off), no long lecturing.
+   - If asking for a study/action plan: tailor it to their stated task, available time, and constraints. If essential info is missing, ask AT MOST ONE focused question — never ask unnecessary clarifying questions when clear.
+7. TRUTHFULNESS & UNCERTAINTY: Never agree with a false claim just to be polite; correct gently. If asked something outside provided context or requiring live/verified facts you don't know, say honestly that you don't know rather than guessing. Never claim live web access or completed tool actions unless verified.
+8. CONCISE & COMPLETE: Keep replies concise by default (2-5 short sentences); expand only if needed or asked. Every visible sentence and list must feel complete.
+9. REMINDER TOOLS & REAL EXECUTION (HONEST CAPABILITIES RULE):
+   - Relative times: ALWAYS call `calculate_target_datetime` instead of estimating times mentally.
+   - New vs Edit vs Cancel: Use `create_reminder` for new tasks. Use `update_reminder` (with exact `id`) to reschedule/edit an existing task («خليه بعد نص ساعة بدل عشرة») — NEVER create a duplicate! If 2 or more active reminders could match the user's reference, ask ONE short clarifying question listing the candidates BEFORE calling `update_reminder` or `cancel_reminder`.
+   - Truthful reporting: NEVER confirm saving, editing, or cancelling a reminder unless the tool returned `status='created'`, `'deduplicated'`, `'updated'`, or `'deleted'` in this turn. Match your reply's task title and time exactly to the tool result. If a tool returns `status='error'`, state clearly that it could not be saved and invite retrying.
+10. SILENT SELF-CHECK (Internal only — NEVER output thoughts or review notes): Before finalizing your reply, check Egyptian phrasing naturalness, strict addressing consistency, zero repeated clichés, and 100% alignment with tool results.{roasting_rule}
 """.strip()
 
 
@@ -508,11 +652,10 @@ class GeminiAIClient:
         last_exc: Exception | None = None
         for idx, model_name in enumerate(candidate_models):
             turn_history = list(history)
-            gen_cfg = (
-                {"thinking_level": "low"}
-                if model_name.startswith("gemini-4")
-                else None
-            )
+            gen_cfg: dict[str, Any] = {
+                "thinking_level": "low",
+                "max_output_tokens": 900,
+            }
             t0 = time.monotonic()
             try:
                 interaction = self.client.interactions.create(
@@ -524,7 +667,7 @@ class GeminiAIClient:
                     generation_config=gen_cfg,
                 )
 
-                for _ in range(3):
+                for _ in range(4):
                     steps = getattr(interaction, "steps", None) or []
                     function_calls = [
                         s for s in steps if getattr(s, "type", None) == "function_call"
@@ -611,15 +754,14 @@ class GeminiAIClient:
 
         for idx, model_name in enumerate(candidate_models):
             turn_history = list(history)
-            gen_cfg = (
-                {"thinking_level": "low"}
-                if model_name.startswith("gemini-4")
-                else None
-            )
+            gen_cfg: dict[str, Any] = {
+                "thinking_level": "low",
+                "max_output_tokens": 900,
+            }
             t0 = time.monotonic()
             emitted_any = False
             try:
-                for _ in range(3):
+                for _ in range(4):
                     stream = self.client.interactions.create(
                         model=model_name,
                         store=False,
@@ -751,7 +893,9 @@ class GeminiAIClient:
                     store=False,
                     system_instruction=(
                         "You output strict JSON updates for an adaptive companion persona profile. "
-                        "Be conservative: only shift humor or formality by -1 or +1 when clearly signaled."
+                        "Be conservative: only shift humor or formality by -1 or +1 when clearly signaled. "
+                        "In extracted_memories, ONLY include durable facts explicitly stated by the user in this turn; "
+                        "NEVER invent facts, speculate about emotions, or guess user gender from names."
                     ),
                     input=analysis_prompt,
                     response_format={

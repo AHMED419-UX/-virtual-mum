@@ -120,6 +120,13 @@ class NotificationService {
     } catch (_) {}
   }
 
+  Future<void> cancelReminder(String reminderId) async {
+    if (!_initialized || kIsWeb) return;
+    try {
+      await _plugin.cancel(id: reminderId.hashCode & 0x7fffffff);
+    } catch (_) {}
+  }
+
   Future<void> showFriendlyFollowup(String title, String body) async {
     if (!_initialized || kIsWeb) return;
     const details = NotificationDetails(

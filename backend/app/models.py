@@ -133,6 +133,7 @@ class ChatRequest(BaseModel):
     message: str = ""
     is_incognito: Optional[bool] = None
     notifications_ready: Optional[bool] = None
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
     image_base64: Optional[str] = None
     image_mime_type: Optional[str] = None
     audio_base64: Optional[str] = None
@@ -263,6 +264,9 @@ class ChatResponse(BaseModel):
     is_incognito: bool
     crisis_support: Optional[dict[str, Any]] = None
     created_reminders: list[dict[str, Any]] = Field(default_factory=list)
+    updated_reminders: list[dict[str, Any]] = Field(default_factory=list)
+    deleted_reminder_ids: list[str] = Field(default_factory=list)
+    tool_outcomes: list[dict[str, Any]] = Field(default_factory=list)
     saved_memories: list[dict[str, Any]] = Field(default_factory=list)
     persona_traits: dict[str, Any] = Field(default_factory=dict)
     retrieved_memory_count: int = 0

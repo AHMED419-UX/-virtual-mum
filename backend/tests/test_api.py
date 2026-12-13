@@ -1707,6 +1707,262 @@ def test_notification_promise_truth_guard(tmp_path: Path) -> None:
     assert "فعّل الإشعارات عشان يوصلك التنبيه في موعده" not in res_on["reply"]
 
 
+def test_all_ten_language_context_and_tool_scenarios(tmp_path: Path) -> None:
+    """Verify all 10 language, gender decoupling, context summary, tool execution, and guard scenarios."""
+    from datetime import datetime
+    from app.services.chat_service import verify_reminder_truth
+
+    class _ScenarioAI:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.mode: str = "echo"
+
+        def embed_text(self, text: str) -> list[float] | None:
+            return None
+
+        def run_chat_turn(
+            self,
+            *,
+            system_instruction: str,
+            user_text: str,
+            recent_messages: list[dict[str, Any]],
+            image_base64: str | None,
+            image_mime_type: str | None,
+            audio_base64: str | None,
+            audio_mime_type: str | None,
+            tool_executor: Any,
+        ) -> str:
+            self.calls.append(
+                {
+                    "system_instruction": system_instruction,
+                    "user_text": user_text,
+                    "recent_messages": recent_messages,
+                }
+            )
+            if self.mode == "mixed_gender_leak":
+                return "<thought>check</thought>أهلاً يا بطلة، أنتِ جاهزة تحسي إنك تقدري تبدأي؟"
+            if self.mode == "female_leak":
+                return "أهلاً، أنتَ جاهز نبدأ مذاكرة."
+            if self.mode == "create_then_dup":
+                t = tool_executor("calculate_target_datetime", {"offset_minutes": 10})
+                r1 = tool_executor(
+                    "create_reminder",
+                    {"title": "مذاكرة", "due_at_iso": t["due_at_iso"]},
+                )
+                r2 = tool_executor(
+                    "create_reminder",
+                    {"title": "مذاكرة", "due_at_iso": t["due_at_iso"]},
+                )
+                assert r1["status"] == "created"
+                assert r2["status"] == "deduplicated"
+                return "تم، هفكرك بكده بالظبط."
+            if self.mode == "db_failure_overclaim":
+                res = tool_executor(
+                    "create_reminder",
+                    {"title": "دواء", "due_at_iso": "2026-12-15T20:10:00+02:00"},
+                )
+                assert res["status"] == "error"
+                return "تم حفظ التذكير بنجاح وهفكرك في ميعاده!"
+            if self.mode == "update_existing":
+                rems = tool_executor("list_reminders", {"status": "pending"})["reminders"]
+                target_id = rems[0]["id"]
+                t30 = tool_executor("calculate_target_datetime", {"offset_minutes": 30})
+                upd = tool_executor(
+                    "update_reminder",
+                    {"reminder_id": target_id, "due_at_iso": t30["due_at_iso"]},
+                )
+                assert upd["status"] == "updated"
+                return f"تمام، عدّلت ميعاد التذكير لبعد نص ساعة ({t30['time_12_ar']})."
+            if self.mode == "cancel_existing":
+                rems = tool_executor("list_reminders", {"status": "pending"})["reminders"]
+                target_id = rems[0]["id"]
+                deleted = tool_executor("cancel_reminder", {"reminder_id": target_id})
+                assert deleted["status"] == "deleted"
+                return "لغيت لك التذكير ده."
+            return "تمام."
+
+        def evolve_persona_and_memories(
+            self,
+            *,
+            current_traits: dict[str, Any],
+            user_text: str,
+            assistant_reply: str,
+            reminder_stats: dict[str, int],
+        ) -> dict[str, Any]:
+            return {}
+
+    db = Database(str(tmp_path / "scenarios.db"))
+    ai = _ScenarioAI()
+    app = create_app(
+        db=db,
+        ai_client=ai,
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "scenarios.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+
+    # Scenario 1: Male user + Female voice -> addressing stays strictly masculine
+    male_u = client.post(
+        "/users",
+        json={
+            "display_name": "سيف",
+            "user_gender": "male",
+            "voice_gender": "female",
+            "age": 21,
+            "terms_accepted": True,
+        },
+    ).json()["user"]
+    ai.mode = "mixed_gender_leak"
+    r1 = client.post("/chat", json={"user_id": male_u["id"], "message": "يلا نبدأ"}).json()
+    p1 = ai.calls[-1]["system_instruction"]
+    assert "User Gender: Male" in p1
+    assert "Companion Voice: Female" in p1
+    assert "Female voice NEVER makes a male" in p1
+    assert "<thought>" not in r1["reply"]
+    assert "بطلة" not in r1["reply"]
+    assert "أنتَ" in r1["reply"]
+    assert "جاهز" in r1["reply"]
+    assert "تحس " in r1["reply"]
+    assert "تقدر" in r1["reply"]
+    assert "تبدأ " in r1["reply"] or r1["reply"].endswith("تبدأ؟")
+
+    # Scenario 2 & 3 & 8 & 10: Female user + stressed plan + honesty/brevity rules in prompt
+    female_u = client.post(
+        "/users",
+        json={
+            "display_name": "نور",
+            "user_gender": "female",
+            "voice_gender": "male",
+            "age": 20,
+            "terms_accepted": True,
+        },
+    ).json()["user"]
+    ai.mode = "female_leak"
+    r2 = client.post(
+        "/chat",
+        json={"user_id": female_u["id"], "message": "أنا مضغوطة ومش عارفة أبدأ خطة مذاكرة"},
+    ).json()
+    p2 = ai.calls[-1]["system_instruction"]
+    assert "User Gender: Female" in p2
+    assert "Companion Voice: Male" in p2
+    assert "ONLY 2 small, concrete steps completely inside the reply" in p2
+    assert "ask AT MOST ONE focused question" in p2
+    assert "say honestly that you don't know rather than guessing" in p2
+    assert "أنتِ جاهزة" in r2["reply"]
+
+    # Unspecified user: prompt strictly forbids guessing gender from display name
+    anon_u = client.post(
+        "/users",
+        json={"display_name": "فاطمة", "user_gender": "unspecified", "terms_accepted": True},
+    ).json()["user"]
+    ai.mode = "echo"
+    client.post("/chat", json={"user_id": anon_u["id"], "message": "أهلاً"})
+    assert "DO NOT GUESS GENDER FROM THE USER'S DISPLAY NAME" in ai.calls[-1]["system_instruction"]
+
+    # Scenario 4: Time calculation, create_reminder deduplication, & notification-off guard
+    ai.mode = "create_then_dup"
+    r4 = client.post(
+        "/chat",
+        json={
+            "user_id": male_u["id"],
+            "message": "فكرني أذاكر بعد 10 دقايق",
+            "notifications_ready": False,
+            "client_timezone_iso": "2026-12-13T20:00:00+02:00",
+        },
+    ).json()
+    assert len(r4["created_reminders"]) == 1
+    assert len(client.get(f"/users/{male_u['id']}/reminders").json()["reminders"]) == 1
+    due_created = datetime.fromisoformat(r4["created_reminders"][0]["due_at"])
+    assert due_created.hour == 20 and due_created.minute == 10
+    assert "بالظبط" not in r4["reply"]
+    assert "فعّل الإشعارات عشان يوصلك التنبيه في موعده" in r4["reply"]
+
+    # Scenario 6: "خليه بعد نص ساعة بدل عشرة" -> updates existing reminder, zero duplicates
+    ai.mode = "update_existing"
+    r6 = client.post(
+        "/chat",
+        json={
+            "user_id": male_u["id"],
+            "message": "خليه بعد نص ساعة بدل عشرة",
+            "client_timezone_iso": "2026-12-13T20:00:00+02:00",
+        },
+    ).json()
+    assert len(r6["updated_reminders"]) == 1
+    assert len(r6["created_reminders"]) == 0
+    all_male_rems = client.get(f"/users/{male_u['id']}/reminders").json()["reminders"]
+    assert len(all_male_rems) == 1
+    due_updated = datetime.fromisoformat(all_male_rems[0]["due_at"])
+    assert due_updated.hour == 20 and due_updated.minute == 30
+
+    # Cancel reminder cleanly inside chat
+    ai.mode = "cancel_existing"
+    r_cancel = client.post(
+        "/chat", json={"user_id": male_u["id"], "message": "ألغي التذكير ده"}
+    ).json()
+    assert len(r_cancel["deleted_reminder_ids"]) == 1
+    assert len(client.get(f"/users/{male_u['id']}/reminders").json()["reminders"]) == 0
+
+    # Scenario 7: Two active reminders -> both IDs provided in context & guard catches phantom edits
+    client.post(
+        "/reminders",
+        json={"user_id": male_u["id"], "title": "مذاكرة فيزياء", "due_at": "2026-12-14T18:00:00+02:00"},
+    )
+    client.post(
+        "/reminders",
+        json={"user_id": male_u["id"], "title": "مذاكرة أحياء", "due_at": "2026-12-14T20:00:00+02:00"},
+    )
+    ai.mode = "echo"
+    client.post("/chat", json={"user_id": male_u["id"], "message": "أجل تذكير المذاكرة"})
+    ambig_prompt = ai.calls[-1]["system_instruction"]
+    assert "مذاكرة فيزياء" in ambig_prompt
+    assert "مذاكرة أحياء" in ambig_prompt
+    assert "ask ONE short clarifying question" in ambig_prompt
+    phantom_upd = verify_reminder_truth(
+        "تم تعديل التذكير خلاص!", [], updated_reminders=[], deleted_reminder_ids=[]
+    )
+    assert "لم يتم تعديل أو إلغاء أي تذكير فعلياً" in phantom_upd
+
+    # Scenario 5: Database error on reminder write -> NEVER show fake confirmation
+    orig_create = db.create_reminder
+
+    def _boom_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("Simulated DB outage")
+
+    db.create_reminder = _boom_create  # type: ignore[method-assign]
+    ai.mode = "db_failure_overclaim"
+    try:
+        r5 = client.post(
+            "/chat", json={"user_id": female_u["id"], "message": "فكريني بالدواء"}
+        ).json()
+        assert "تم حفظ التذكير" not in r5["reply"]
+        assert "مشكلة" in r5["reply"]
+        assert any(o["status"] == "error" for o in r5["tool_outcomes"])
+    finally:
+        db.create_reminder = orig_create  # type: ignore[method-assign]
+
+    # Scenario 9: Multi-turn (>10 messages) preserves older goal/constraints via OLDER CONVERSATION SUMMARY
+    db.add_message(
+        female_u["id"],
+        "user",
+        "معايا امتحان كيمياء بكرة الصبح ومتاح قدامي ساعتين بس بالليل",
+    )
+    for i in range(12):
+        db.add_message(
+            female_u["id"],
+            "user" if i % 2 == 0 else "assistant",
+            f"رسالة متابعة رقم {i}",
+        )
+    ai.mode = "echo"
+    client.post("/chat", json={"user_id": female_u["id"], "message": "ابدأي الخطة"})
+    long_prompt = ai.calls[-1]["system_instruction"]
+    assert "OLDER CONVERSATION SUMMARY" in long_prompt
+    assert "ساعتين بس بالليل" in long_prompt
+
+
+
 
 
 
