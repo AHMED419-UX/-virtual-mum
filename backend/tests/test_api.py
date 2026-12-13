@@ -1677,7 +1677,7 @@ def test_notification_promise_truth_guard(tmp_path: Path) -> None:
     client = _AuthedClient(app)
     u = client.post(
         "/users",
-        json={"display_name": "أحمد", "age": 22, "terms_accepted": True},
+        json={"display_name": "أحمد", "age": 22, "user_gender": "male", "terms_accepted": True},
     ).json()["user"]
     uid = u["id"]
 
@@ -1693,6 +1693,21 @@ def test_notification_promise_truth_guard(tmp_path: Path) -> None:
     assert len(res_off["created_reminders"]) == 1
     assert "بالظبط" not in res_off["reply"]
     assert "فعّل الإشعارات عشان يوصلك التنبيه في موعده" in res_off["reply"]
+
+    # Female user receives feminine notification prompt
+    u_fem = client.post(
+        "/users",
+        json={"display_name": "سارة", "age": 22, "user_gender": "female", "terms_accepted": True},
+    ).json()["user"]
+    res_fem_off = client.post(
+        "/chat",
+        json={
+            "user_id": u_fem["id"],
+            "message": "فكريني أذاكر بعد 10 دقايق",
+            "notifications_ready": False,
+        },
+    ).json()
+    assert "حفظت لكِ التذكير. فعّلي الإشعارات عشان يوصلكِ التنبيه في موعده" in res_fem_off["reply"]
 
     # 2. When notifications_ready=True, original reply does NOT add warning note
     res_on = client.post(

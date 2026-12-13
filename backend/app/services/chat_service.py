@@ -46,7 +46,7 @@ _UNENABLED_NOTIF_PROMISE_RE = re.compile(
 )
 
 _ALREADY_MENTIONS_ENABLE_NOTIF_RE = re.compile(
-    r"(?:فع[ّ]?ل\s*الإشعارات|تفعيل\s*الإشعارات|إذن\s*الإشعارات|enable\s+notifications)",
+    r"(?:فع[ّ]?ل[ي]?\s*الإشعارات|تفعيل\s*الإشعارات|إذن\s*الإشعارات|enable\s+notifications)",
     re.IGNORECASE,
 )
 
@@ -89,6 +89,11 @@ _FEMALE_FIX_MASCULINE_2ND_PERSON: tuple[tuple[str, str], ...] = (
     (r"(?<!\w)لكَ(?=\s|$|[.،!؟])", "لكِ"),
     (r"(?<!\w)معكَ(?=\s|$|[.،!؟])", "معكِ"),
     (r"(?<!\w)عندكَ(?=\s|$|[.،!؟])", "عندكِ"),
+    (r"(?<!\w)فع[ّ]?ل\s+الإشعارات", "فعّلي الإشعارات"),
+    (r"(?<!\w)خل[ّ]?ي\s+بالك(?=\s|$|[.،!؟])", "خلّي بالكِ"),
+    (r"(?<!\w)حفظت\s+لك\s+التذكير", "حفظت لكِ التذكير"),
+    (r"(?<!\w)عد[ّ]?لت\s+لك\s+التذكير", "عدّلت لكِ التذكير"),
+    (r"(?<!\w)يوصلك\s+التنبيه", "يوصلكِ التنبيه"),
     (r"(?<!\w)يا\s+بطل(?=\s|$|[.،!؟])", ""),
 )
 
@@ -240,10 +245,13 @@ def verify_reminder_truth(
         if _UNENABLED_NOTIF_PROMISE_RE.search(cleaned) and not _ALREADY_MENTIONS_ENABLE_NOTIF_RE.search(cleaned):
             cleaned_no_exact = re.sub(r"\s*بال[ضظ]بط\b", "", cleaned)
             cleaned_no_exact = re.sub(r"\s+([.،!؟])", r"\1", cleaned_no_exact).rstrip()
-            return (
-                f"{cleaned_no_exact}\n\n"
-                "حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده 🔔."
-            )
+            if user_gender == "female":
+                notif_line = "حفظت لكِ التذكير. فعّلي الإشعارات عشان يوصلكِ التنبيه في موعده 🔔."
+            elif user_gender == "male":
+                notif_line = "حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده 🔔."
+            else:
+                notif_line = "تم حفظ التذكير. يُرجى تفعيل الإشعارات عشان التنبيه يوصل في موعده 🔔."
+            return f"{cleaned_no_exact}\n\n{notif_line}"
     return cleaned
 
 

@@ -437,13 +437,21 @@ def build_dynamic_system_prompt(
         if is_incognito
         else "Memory persistence enabled: save genuinely important long-term facts via save_memory only when stated by the user."
     )
+    user_gender = str(user.get("user_gender") or "unspecified")
+    if user_gender == "female":
+        notif_example = "حفظت لكِ التذكير. فعّلي الإشعارات عشان يوصلكِ التنبيه في موعده."
+    elif user_gender == "male":
+        notif_example = "حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده."
+    else:
+        notif_example = "تم حفظ التذكير. يُرجى تفعيل الإشعارات عشان التنبيه يوصل في موعده."
+
     notif_status_note = (
         "Notifications Ready: YES (device push or verified email notifications are enabled)."
         if notifications_ready
         else (
             "Notifications Ready: NO (notification permission is NOT enabled yet). "
             "After saving/updating a reminder, DO NOT say «هفكرك بالضبط» or guarantee an alert will ring; "
-            "instead include clearly: «حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده.»"
+            f"instead include clearly in the matching addressing form: «{notif_example}»"
         )
     )
 
