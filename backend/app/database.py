@@ -334,6 +334,19 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         UNIQUE(user_id, plan_date, zekr_key)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS prayer_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        city_name TEXT NOT NULL DEFAULT 'القاهرة',
+        latitude DOUBLE PRECISION NOT NULL DEFAULT 30.0444,
+        longitude DOUBLE PRECISION NOT NULL DEFAULT 31.2357,
+        method TEXT NOT NULL DEFAULT 'egypt',
+        notify_enabled INTEGER NOT NULL DEFAULT 0,
+        lead_minutes INTEGER NOT NULL DEFAULT 0,
+        enabled_prayers_json TEXT NOT NULL DEFAULT '["fajr","dhuhr","asr","maghrib","isha"]',
+        updated_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -399,6 +412,7 @@ class Database:
             ("users", "terms_accepted_at", "TEXT"),
             ("reminders", "email_sent_at", "TEXT"),
             ("reminders", "push_sent_at", "TEXT"),
+            ("reminders", "source_tag", "TEXT"),
         )
         if self._is_postgres:
             for table, column, ddl_type in migrations:
@@ -1199,6 +1213,7 @@ class Database:
                 "followup_sent": bool(r["followup_sent"]),
                 "email_sent_at": r.get("email_sent_at"),
                 "push_sent_at": r.get("push_sent_at"),
+                "source_tag": r.get("source_tag"),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -2455,6 +2470,207 @@ class Database:
                     ),
                 )
         return self.get_daily_azkar(user_id, plan_date)
+
+    # --- Prayer Times Settings & Notification Synchronization ---
+    def get_prayer_settings(self, user_id: str) -> dict[str, Any]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM prayer_settings WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            return {
+                "user_id": user_id,
+                "city_name": "القاهرة",
+                "latitude": 30.0444,
+                "longitude": 31.2357,
+                "method": "egypt",
+                "notify_enabled": False,
+                "lead_minutes": 0,
+                "enabled_prayers": ["fajr", "dhuhr", "asr", "maghrib", "isha"],
+            }
+        try:
+            prayers = json.loads(str(row.get("enabled_prayers_json") or "[]"))
+        except Exception:
+            prayers = ["fajr", "dhuhr", "asr", "maghrib", "isha"]
+        return {
+            "user_id": user_id,
+            "city_name": row.get("city_name") or "القاهرة",
+            "latitude": float(row.get("latitude", 30.0444)),
+            "longitude": float(row.get("longitude", 31.2357)),
+            "method": row.get("method") or "egypt",
+            "notify_enabled": bool(row.get("notify_enabled", 0)),
+            "lead_minutes": int(row.get("lead_minutes", 0)),
+            "enabled_prayers": [str(p) for p in prayers],
+        }
+
+    def save_prayer_settings(
+        self,
+        *,
+        user_id: str,
+        city_name: str,
+        latitude: float,
+        longitude: float,
+        method: str,
+        notify_enabled: bool,
+        lead_minutes: int,
+        enabled_prayers: list[str],
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        allowed = {"fajr", "dhuhr", "asr", "maghrib", "isha"}
+        clean_prayers = [p for p in enabled_prayers if p in allowed]
+        prayers_json = json.dumps(clean_prayers, ensure_ascii=False)
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT user_id FROM prayer_settings WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE prayer_settings
+                    SET city_name = ?, latitude = ?, longitude = ?, method = ?,
+                        notify_enabled = ?, lead_minutes = ?, enabled_prayers_json = ?, updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        city_name,
+                        latitude,
+                        longitude,
+                        method,
+                        1 if notify_enabled else 0,
+                        lead_minutes,
+                        prayers_json,
+                        now,
+                        user_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO prayer_settings (
+                        user_id, city_name, latitude, longitude, method,
+                        notify_enabled, lead_minutes, enabled_prayers_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        city_name,
+                        latitude,
+                        longitude,
+                        method,
+                        1 if notify_enabled else 0,
+                        lead_minutes,
+                        prayers_json,
+                        now,
+                    ),
+                )
+        return self.get_prayer_settings(user_id)
+
+    def sync_prayer_reminders(
+        self, user_id: str, now_utc: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Keep upcoming today + tomorrow prayer reminders synced cleanly with Push/Cron."""
+        from .services.prayer_service import calculate_prayer_times
+
+        user = self.get_user(user_id)
+        if not user:
+            return []
+        settings = self.get_prayer_settings(user_id)
+        now = now_utc or datetime.now(timezone.utc)
+
+        # Clear un-sent prayer reminders first so schedule reflects latest settings cleanly
+        with self._conn() as conn:
+            conn.execute(
+                """
+                DELETE FROM reminders
+                WHERE user_id = ? AND source_tag LIKE 'prayer:%'
+                  AND status IN ('pending', 'snoozed') AND push_sent_at IS NULL
+                """,
+                (user_id,),
+            )
+
+        if not settings["notify_enabled"]:
+            return []
+
+        offset = int(user.get("timezone_offset_minutes", 120) or 120)
+        tz_obj = timezone(timedelta(minutes=offset))
+        now_local = now.astimezone(tz_obj)
+        enabled_set = set(settings["enabled_prayers"])
+        lead_mins = int(settings["lead_minutes"])
+        city = settings["city_name"]
+
+        with self._conn() as conn:
+            existing_tags = {
+                str(r["source_tag"])
+                for r in conn.execute(
+                    "SELECT source_tag FROM reminders WHERE user_id = ? AND source_tag LIKE 'prayer:%'",
+                    (user_id,),
+                ).fetchall()
+                if r.get("source_tag")
+            }
+
+        created: list[dict[str, Any]] = []
+        for delta in (0, 1):
+            target_date = now_local.date() + timedelta(days=delta)
+            timings = calculate_prayer_times(
+                target_date=target_date,
+                latitude=settings["latitude"],
+                longitude=settings["longitude"],
+                timezone_offset_minutes=offset,
+                method=settings["method"],
+            )
+            for item in timings:
+                key = item["key"]
+                if not item["notifiable"] or key not in enabled_set:
+                    continue
+                tag = f"prayer:{target_date.isoformat()}:{key}"
+                if tag in existing_tags:
+                    continue
+                prayer_dt = datetime.fromisoformat(str(item["iso"]))
+                notify_dt = prayer_dt - timedelta(minutes=lead_mins)
+                if notify_dt <= now_local:
+                    continue
+                title = (
+                    f"🕌 بعد {lead_mins} د: أذان {item['name_ar']} ({item['time_12']})"
+                    if lead_mins > 0
+                    else f"🕌 حان الآن موعد صلاة {item['name_ar']} ({city})"
+                )
+                rem_id = str(uuid.uuid4())
+                now_iso = utc_now_iso()
+                with self._conn() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO reminders (
+                            id, user_id, title, due_at, notes, status,
+                            snooze_count, pass_count, followup_sent,
+                            source_tag, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, ?, ?)
+                        """,
+                        (
+                            rem_id,
+                            user_id,
+                            title,
+                            notify_dt.isoformat(),
+                            f"مواقيت الصلاة — {city} 🕌",
+                            tag,
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                created_rem = self.get_reminder(rem_id)
+                if created_rem:
+                    created.append(created_rem)
+        return created
+
+    def list_users_with_prayer_notifications(self) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT user_id FROM prayer_settings WHERE notify_enabled = 1"
+            ).fetchall()
+        return [str(r["user_id"]) for r in rows]
 
     def delete_user_account(self, user_id: str) -> bool:
         if not self.get_user(user_id):

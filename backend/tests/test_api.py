@@ -1509,6 +1509,124 @@ def test_daily_plan_list_auto_reminders_and_azkar(tmp_path: Path) -> None:
     assert "حل امتحان التفاضل" in prompt
 
 
+def test_prayer_times_calculation_and_notification_sync(tmp_path: Path) -> None:
+    """Verify Cairo prayer time math, AI prompt awareness, and reminder notification synchronization."""
+    from datetime import date, datetime, timezone
+    from app.services.prayer_service import calculate_prayer_times
+
+    # 1. Astronomical calculation sanity on winter solstice month in Cairo (2026-12-13)
+    cairo_times = calculate_prayer_times(
+        target_date=date(2026, 12, 13),
+        latitude=30.0444,
+        longitude=31.2357,
+        timezone_offset_minutes=120,
+        method="egypt",
+    )
+    assert len(cairo_times) == 6
+    hours_24 = [p["time_24"] for p in cairo_times]
+    assert hours_24 == sorted(hours_24)
+    assert hours_24[0].startswith("05:")  # Fajr ~05:09 Cairo Dec
+    assert hours_24[1].startswith("06:")  # Sunrise ~06:41
+    assert hours_24[2].startswith(("11:", "12:"))  # Dhuhr ~11:49
+    assert hours_24[3].startswith("14:")  # Asr ~14:38
+    assert hours_24[4].startswith("16:")  # Maghrib ~16:57
+    assert hours_24[5].startswith("18:")  # Isha ~18:20
+
+    # 2. API round-trip: GET /prayer-times + PUT /prayer-settings creates/updates synced reminders cleanly
+    db = Database(str(tmp_path / "prayer_sync.db"))
+    app = create_app(
+        db=db,
+        ai_client=FakeGeminiClient(),
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "prayer_sync.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+
+    u = client.post(
+        "/users",
+        json={
+            "display_name": "محمود",
+            "age": 23,
+            "baseline_role": "roasting_mum",
+            "terms_accepted": True,
+        },
+    ).json()["user"]
+    uid = u["id"]
+
+    # Manual reminder must NEVER be deleted when toggling prayer settings
+    client.post(
+        "/reminders",
+        json={"user_id": uid, "title": "تسليم واجب", "due_at": "2099-01-01T10:00:00+02:00"},
+    )
+
+    g0 = client.get(f"/users/{uid}/prayer-times")
+    assert g0.status_code == 200
+    g0_body = g0.json()
+    assert len(g0_body["prayers"]) == 6
+    assert g0_body["settings"]["city_name"] == "القاهرة"
+    assert g0_body["settings"]["notify_enabled"] is False
+    assert g0_body["next_prayer"] is not None
+
+    # Enable prayer notifications for fajr & maghrib with 10 min lead
+    put_on = client.put(
+        f"/users/{uid}/prayer-settings",
+        json={
+            "city_name": "القاهرة",
+            "latitude": 30.0444,
+            "longitude": 31.2357,
+            "method": "egypt",
+            "notify_enabled": True,
+            "lead_minutes": 10,
+            "enabled_prayers": ["fajr", "maghrib"],
+        },
+    )
+    assert put_on.status_code == 200
+    synced = put_on.json()["synced_reminders"]
+    assert len(synced) >= 2  # at least tomorrow's Fajr and Maghrib are in future
+    assert all("بعد 10 د" in r["title"] for r in synced)
+    assert all((r.get("source_tag") or "").startswith("prayer:") for r in synced)
+
+    # Disabling prayer notifications removes upcoming prayer reminders while keeping manual reminder intact
+    put_off = client.put(
+        f"/users/{uid}/prayer-settings",
+        json={
+            "city_name": "القاهرة",
+            "latitude": 30.0444,
+            "longitude": 31.2357,
+            "method": "egypt",
+            "notify_enabled": False,
+            "lead_minutes": 10,
+            "enabled_prayers": ["fajr", "maghrib"],
+        },
+    )
+    assert put_off.status_code == 200
+    rems_left = client.get(f"/users/{uid}/reminders").json()["reminders"]
+    assert len(rems_left) == 1
+    assert rems_left[0]["title"] == "تسليم واجب"
+
+    # Verify Chat AI receives TODAY'S PRAYER TIMES context automatically
+    fake_ai_calls = app.state if hasattr(app, "state") else None
+    _ = fake_ai_calls
+    from app.gemini_service import build_dynamic_system_prompt
+
+    p_prompt = build_dynamic_system_prompt(
+        user=u,
+        persona_traits={},
+        memories=[],
+        pending_reminders=[],
+        prayer_schedule=g0_body,
+        is_incognito=False,
+    )
+    assert "TODAY'S PRAYER TIMES" in p_prompt
+    assert "الفجر" in p_prompt
+    assert "المغرب" in p_prompt
+    _ = datetime.now(timezone.utc)
+
+
+
 
 
 

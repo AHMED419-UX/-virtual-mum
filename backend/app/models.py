@@ -244,6 +244,19 @@ class AzkarTapRequest(BaseModel):
     reset: bool = False
 
 
+class PrayerSettingsUpdateRequest(BaseModel):
+    city_name: str = Field(default="القاهرة", min_length=1, max_length=80)
+    latitude: float = Field(default=30.0444, ge=-90.0, le=90.0)
+    longitude: float = Field(default=31.2357, ge=-180.0, le=180.0)
+    method: Literal["egypt", "makkah", "mwl", "karachi"] = "egypt"
+    notify_enabled: bool = True
+    lead_minutes: int = Field(default=0, ge=0, le=45)
+    enabled_prayers: list[Literal["fajr", "dhuhr", "asr", "maghrib", "isha"]] = Field(
+        default_factory=lambda: ["fajr", "dhuhr", "asr", "maghrib", "isha"]
+    )
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+
+
 class ChatResponse(BaseModel):
     reply: str
     is_incognito: bool

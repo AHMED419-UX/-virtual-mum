@@ -16,6 +16,7 @@ from ..safety import (
     sanitize_memory_content,
 )
 from .email_service import EmailService
+from .prayer_service import get_prayer_schedule_for_user
 
 _FALSE_REMINDER_CLAIM_RE = re.compile(
     r"(?:"
@@ -118,6 +119,10 @@ class ChatService:
         ]
         today_str = self.db.user_local_date(req.user_id)
         daily_plan_items = self.db.list_daily_plan_items(req.user_id, today_str)
+        prayer_schedule = get_prayer_schedule_for_user(
+            settings=self.db.get_prayer_settings(req.user_id),
+            timezone_offset_minutes=int(user.get("timezone_offset_minutes", 120) or 120),
+        )
         recent_messages = self.db.list_recent_messages(req.user_id, limit=10)
 
         system_prompt = build_dynamic_system_prompt(
@@ -126,6 +131,7 @@ class ChatService:
             memories=retrieved_memories,
             pending_reminders=active_reminders,
             daily_plan_items=daily_plan_items,
+            prayer_schedule=prayer_schedule,
             is_incognito=is_incognito,
             client_time_iso=req.client_timezone_iso,
         )

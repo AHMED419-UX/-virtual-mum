@@ -251,6 +251,7 @@ def build_dynamic_system_prompt(
     memories: list[dict[str, Any]],
     pending_reminders: list[dict[str, Any]],
     daily_plan_items: list[dict[str, Any]] | None = None,
+    prayer_schedule: dict[str, Any] | None = None,
     is_incognito: bool,
     client_time_iso: str | None = None,
 ) -> str:
@@ -272,6 +273,20 @@ def build_dynamic_system_prompt(
         )
         for item in (daily_plan_items or [])[:12]
     ) or "- No daily list details set for today yet."
+    if prayer_schedule and prayer_schedule.get("prayers"):
+        city = (prayer_schedule.get("settings") or {}).get("city_name", "القاهرة")
+        next_p = prayer_schedule.get("next_prayer")
+        next_str = (
+            f"Next Prayer: {next_p['name_ar']} at {next_p['time_12']} ({next_p['remaining_label']})"
+            if next_p
+            else "All daily prayers passed; next is tomorrow's Fajr."
+        )
+        p_times = ", ".join(
+            f"{p['name_ar']}: {p['time_12']}" for p in prayer_schedule["prayers"]
+        )
+        prayer_lines = f"- City: {city}\n- {next_str}\n- Today's Times: {p_times}"
+    else:
+        prayer_lines = "- Prayer schedule not loaded."
 
     incognito_note = (
         "INCOGNITO MODE IS ACTIVE: Do NOT call save_memory during this turn."
@@ -324,6 +339,9 @@ UPCOMING & ACTIVE REMINDERS:
 
 TODAY'S DETAILED DAILY LIST (user-curated tasks & subjects):
 {daily_plan_lines}
+
+TODAY'S PRAYER TIMES:
+{prayer_lines}
 
 BEHAVIOR INSTRUCTIONS:
 - Reply naturally in the user's language/dialect (e.g. warm Egyptian Arabic when spoken to in Egyptian Arabic, or English when spoken to in English).

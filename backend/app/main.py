@@ -63,6 +63,7 @@ from .models import (
     MemoryUpdateRequest,
     MoodLogCreateRequest,
     PersonaBaselineUpdateRequest,
+    PrayerSettingsUpdateRequest,
     PushSubscribeRequest,
     RadarBlockRequest,
     RadarPresenceRequest,
@@ -79,6 +80,7 @@ from .models import (
 from .safety import sanitize_memory_content
 from .services.chat_service import ChatService
 from .services.email_service import EmailService, is_valid_email
+from .services.prayer_service import get_prayer_schedule_for_user
 from .services.google_auth_service import (
     GoogleOAuthClientProtocol,
     HttpxGoogleOAuthClient,
@@ -1206,11 +1208,13 @@ def create_app(
                 continue
             subs = database.list_push_subscriptions(user["id"])
             for s in subs:
-                title = (
-                    f"🔥 اصحى يا {user['display_name']}!"
-                    if user.get("baseline_role") == "roasting_mum"
-                    else f"⏰ تذكير من Virtual Mum"
-                )
+                is_prayer_rem = str(rem.get("source_tag") or "").startswith("prayer:")
+                if is_prayer_rem:
+                    title = "🕌 مواقيت الصلاة — Virtual Mum"
+                elif user.get("baseline_role") == "roasting_mum":
+                    title = f"🔥 اصحى يا {user['display_name']}!"
+                else:
+                    title = "⏰ تذكير من Virtual Mum"
                 res = svc.send_notification(
                     subscription=s,
                     title=title,
@@ -1244,6 +1248,11 @@ def create_app(
             if auth_header != f"Bearer {secret}" and query_secret != secret:
                 raise HTTPException(status_code=401, detail="Unauthorized cron trigger.")
         due_reminders = database.list_due_reminders()
+        for uid in database.list_users_with_prayer_notifications():
+            try:
+                database.sync_prayer_reminders(uid)
+            except Exception:
+                pass
         push_sent, email_sent, delivered = _deliver_due_reminders(request, due_reminders)
         return {
             "due_processed": len(delivered),
@@ -1256,6 +1265,11 @@ def create_app(
         _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
+        if database.get_prayer_settings(user_id).get("notify_enabled"):
+            try:
+                database.sync_prayer_reminders(user_id)
+            except Exception:
+                pass
         due_reminders = database.list_due_reminders(user_id=user_id)
         push_sent, email_sent, delivered = _deliver_due_reminders(request, due_reminders)
         return {
@@ -1417,6 +1431,69 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"plan_date": req.plan_date, "azkar": azkar}
+
+    # --- Prayer Times & Automatic Notifications ---
+    @app.get("/users/{user_id}/prayer-times")
+    def get_user_prayer_times(
+        user_id: str,
+        request: Request,
+        latitude: float | None = Query(default=None, ge=-90.0, le=90.0),
+        longitude: float | None = Query(default=None, ge=-180.0, le=180.0),
+        method: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        user = database.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        settings = database.get_prayer_settings(user_id)
+        if latitude is not None and longitude is not None:
+            settings = {**settings, "latitude": latitude, "longitude": longitude}
+        if method in {"egypt", "makkah", "mwl", "karachi"}:
+            settings = {**settings, "method": method}
+        tz_offset = int(user.get("timezone_offset_minutes", 120) or 120)
+        if settings.get("notify_enabled") and latitude is None:
+            database.sync_prayer_reminders(user_id)
+        return get_prayer_schedule_for_user(
+            settings=settings,
+            timezone_offset_minutes=tz_offset,
+        )
+
+    @app.put("/users/{user_id}/prayer-settings")
+    def update_user_prayer_settings(
+        user_id: str, req: PrayerSettingsUpdateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        user = database.get_user(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        if req.timezone_offset_minutes is not None:
+            user = (
+                database.update_user_consents(
+                    user_id,
+                    timezone_offset_minutes=req.timezone_offset_minutes,
+                )
+                or user
+            )
+        saved = database.save_prayer_settings(
+            user_id=user_id,
+            city_name=req.city_name.strip(),
+            latitude=req.latitude,
+            longitude=req.longitude,
+            method=req.method,
+            notify_enabled=req.notify_enabled,
+            lead_minutes=req.lead_minutes,
+            enabled_prayers=list(req.enabled_prayers),
+        )
+        synced = database.sync_prayer_reminders(user_id)
+        tz_offset = int(user.get("timezone_offset_minutes", 120) or 120)
+        schedule = get_prayer_schedule_for_user(
+            settings=saved,
+            timezone_offset_minutes=tz_offset,
+        )
+        return {
+            **schedule,
+            "synced_reminders": synced,
+        }
 
     @app.post("/tts")
     def synthesize_tts(req: TtsSynthesizeRequest, request: Request) -> dict[str, Any]:

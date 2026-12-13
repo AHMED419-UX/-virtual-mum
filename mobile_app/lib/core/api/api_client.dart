@@ -1056,4 +1056,37 @@ class VirtualMumApiClient {
         .map((e) => AzkarItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
   }
+
+  // --- Prayer Times & Automatic Notifications ---
+  Future<PrayerScheduleModel> getPrayerTimes(String userId) async {
+    final res = await _get('/users/$userId/prayer-times');
+    return PrayerScheduleModel.fromJson(_decode(res));
+  }
+
+  Future<PrayerScheduleModel> savePrayerSettings({
+    required String userId,
+    required String cityName,
+    required double latitude,
+    required double longitude,
+    required String method,
+    required bool notifyEnabled,
+    required int leadMinutes,
+    required List<String> enabledPrayers,
+    int? timezoneOffsetMinutes,
+  }) async {
+    final res = await _put(
+      '/users/$userId/prayer-settings',
+      body: {
+        'city_name': cityName,
+        'latitude': latitude,
+        'longitude': longitude,
+        'method': method,
+        'notify_enabled': notifyEnabled,
+        'lead_minutes': leadMinutes,
+        'enabled_prayers': enabledPrayers,
+        'timezone_offset_minutes': ?timezoneOffsetMinutes,
+      },
+    );
+    return PrayerScheduleModel.fromJson(_decode(res));
+  }
 }

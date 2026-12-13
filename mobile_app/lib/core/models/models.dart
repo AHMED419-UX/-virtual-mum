@@ -636,3 +636,144 @@ class DailyPlanDayModel {
     );
   }
 }
+
+class PrayerTimingItemModel {
+  final String key;
+  final String nameAr;
+  final bool notifiable;
+  final String time24;
+  final String time12;
+  final String iso;
+  final bool enabledForNotify;
+  final String? remainingLabel;
+
+  const PrayerTimingItemModel({
+    required this.key,
+    required this.nameAr,
+    required this.notifiable,
+    required this.time24,
+    required this.time12,
+    required this.iso,
+    this.enabledForNotify = true,
+    this.remainingLabel,
+  });
+
+  factory PrayerTimingItemModel.fromJson(Map<String, dynamic> json) {
+    return PrayerTimingItemModel(
+      key: (json['key'] as String?) ?? '',
+      nameAr: (json['name_ar'] as String?) ?? '',
+      notifiable: (json['notifiable'] as bool?) ?? true,
+      time24: (json['time_24'] as String?) ?? '',
+      time12: (json['time_12'] as String?) ?? '',
+      iso: (json['iso'] as String?) ?? '',
+      enabledForNotify: (json['enabled_for_notify'] as bool?) ?? true,
+      remainingLabel: json['remaining_label'] as String?,
+    );
+  }
+}
+
+class PrayerCityPresetModel {
+  final String name;
+  final double lat;
+  final double lon;
+  final int tz;
+  final String method;
+
+  const PrayerCityPresetModel({
+    required this.name,
+    required this.lat,
+    required this.lon,
+    required this.tz,
+    required this.method,
+  });
+
+  factory PrayerCityPresetModel.fromJson(Map<String, dynamic> json) {
+    return PrayerCityPresetModel(
+      name: (json['name'] as String?) ?? 'القاهرة',
+      lat: (json['lat'] as num?)?.toDouble() ?? 30.0444,
+      lon: (json['lon'] as num?)?.toDouble() ?? 31.2357,
+      tz: (json['tz'] as int?) ?? 120,
+      method: (json['method'] as String?) ?? 'egypt',
+    );
+  }
+}
+
+class PrayerSettingsModel {
+  final String cityName;
+  final double latitude;
+  final double longitude;
+  final String method;
+  final bool notifyEnabled;
+  final int leadMinutes;
+  final List<String> enabledPrayers;
+
+  const PrayerSettingsModel({
+    required this.cityName,
+    required this.latitude,
+    required this.longitude,
+    required this.method,
+    required this.notifyEnabled,
+    required this.leadMinutes,
+    required this.enabledPrayers,
+  });
+
+  factory PrayerSettingsModel.fromJson(Map<String, dynamic> json) {
+    return PrayerSettingsModel(
+      cityName: (json['city_name'] as String?) ?? 'القاهرة',
+      latitude: (json['latitude'] as num?)?.toDouble() ?? 30.0444,
+      longitude: (json['longitude'] as num?)?.toDouble() ?? 31.2357,
+      method: (json['method'] as String?) ?? 'egypt',
+      notifyEnabled: (json['notify_enabled'] as bool?) ?? false,
+      leadMinutes: (json['lead_minutes'] as int?) ?? 0,
+      enabledPrayers: ((json['enabled_prayers'] as List<dynamic>?) ??
+              const ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'])
+          .map((e) => e.toString())
+          .toList(),
+    );
+  }
+}
+
+class PrayerScheduleModel {
+  final String localDate;
+  final PrayerTimingItemModel? nextPrayer;
+  final List<PrayerTimingItemModel> prayers;
+  final PrayerSettingsModel settings;
+  final List<PrayerCityPresetModel> cities;
+  final List<ReminderModel> syncedReminders;
+
+  const PrayerScheduleModel({
+    required this.localDate,
+    this.nextPrayer,
+    required this.prayers,
+    required this.settings,
+    this.cities = const [],
+    this.syncedReminders = const [],
+  });
+
+  factory PrayerScheduleModel.fromJson(Map<String, dynamic> json) {
+    return PrayerScheduleModel(
+      localDate: (json['local_date'] as String?) ?? '',
+      nextPrayer: json['next_prayer'] != null
+          ? PrayerTimingItemModel.fromJson(
+              Map<String, dynamic>.from(json['next_prayer'] as Map),
+            )
+          : null,
+      prayers: ((json['prayers'] as List<dynamic>?) ?? const [])
+          .map((e) => PrayerTimingItemModel.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ))
+          .toList(),
+      settings: PrayerSettingsModel.fromJson(
+        Map<String, dynamic>.from((json['settings'] as Map?) ?? const {}),
+      ),
+      cities: ((json['cities'] as List<dynamic>?) ?? const [])
+          .map((e) => PrayerCityPresetModel.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ))
+          .toList(),
+      syncedReminders: ((json['synced_reminders'] as List<dynamic>?) ?? const [])
+          .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
+  }
+}

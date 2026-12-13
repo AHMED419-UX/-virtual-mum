@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 
@@ -13,6 +15,7 @@ class DailyHubScreen extends StatefulWidget {
   final UserProfile user;
   final Listenable? refreshTrigger;
   final VoidCallback? onRemindersUpdated;
+  final Future<bool> Function()? onEnableNotificationsRequested;
 
   const DailyHubScreen({
     super.key,
@@ -20,6 +23,7 @@ class DailyHubScreen extends StatefulWidget {
     required this.user,
     this.refreshTrigger,
     this.onRemindersUpdated,
+    this.onEnableNotificationsRequested,
   });
 
   @override
@@ -64,6 +68,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   bool _loadingPlan = false;
   bool _savingPlan = false;
   bool _planDirty = false;
+  PrayerScheduleModel? _prayerSchedule;
+  bool _savingPrayer = false;
+  bool _pushGranted = false;
 
   static const List<String> _presetCategories = [
     'مذاكرة',
@@ -410,6 +417,428 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     } catch (_) {}
   }
 
+  Future<void> _updatePrayerSettings({
+    String? cityName,
+    double? latitude,
+    double? longitude,
+    String? method,
+    bool? notifyEnabled,
+    int? leadMinutes,
+    List<String>? enabledPrayers,
+    int? tzOffset,
+  }) async {
+    final current = _prayerSchedule?.settings;
+    if (_savingPrayer) return;
+    setState(() => _savingPrayer = true);
+    try {
+      final updated = await widget.apiClient.savePrayerSettings(
+        userId: widget.user.id,
+        cityName: cityName ?? current?.cityName ?? 'القاهرة',
+        latitude: latitude ?? current?.latitude ?? 30.0444,
+        longitude: longitude ?? current?.longitude ?? 31.2357,
+        method: method ?? current?.method ?? 'egypt',
+        notifyEnabled: notifyEnabled ?? current?.notifyEnabled ?? false,
+        leadMinutes: leadMinutes ?? current?.leadMinutes ?? 0,
+        enabledPrayers: enabledPrayers ??
+            current?.enabledPrayers ??
+            const ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'],
+        timezoneOffsetMinutes:
+            tzOffset ?? DateTime.now().timeZoneOffset.inMinutes,
+      );
+      for (final rem in updated.syncedReminders) {
+        final dt = DateTime.tryParse(rem.dueAt);
+        if (dt != null && rem.status != 'done') {
+          await NotificationService.instance.scheduleReminder(
+            reminderId: rem.id,
+            title: rem.title,
+            dueAt: dt,
+            notes: rem.notes,
+          );
+        }
+      }
+      widget.onRemindersUpdated?.call();
+      if (mounted) {
+        setState(() => _prayerSchedule = updated);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(
+              updated.settings.notifyEnabled
+                  ? 'تم ضبط مواقيت الصلاة (${updated.settings.cityName}) وتفعيل ${updated.syncedReminders.length} تنبيه قادم 🕌🔔'
+                  : 'تم تحديث إعدادات مواقيت الصلاة (${updated.settings.cityName})',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حفظ إعدادات الصلاة: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingPrayer = false);
+    }
+  }
+
+  Future<void> _detectGpsForPrayer() async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.deniedForever ||
+          perm == LocationPermission.denied) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('يمكنك اختيار محافظتك أو مدينتك من القائمة مباشرة.'),
+            ),
+          );
+        }
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+          timeLimit: Duration(seconds: 6),
+        ),
+      );
+      await _updatePrayerSettings(
+        cityName: 'موقعي الحالي 📍',
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        tzOffset: DateTime.now().timeZoneOffset.inMinutes,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تعذر تحديد الموقع تلقائياً — اختر المدينة من القائمة.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildPrayerCard() {
+    final sched = _prayerSchedule;
+    if (sched == null) return const SizedBox.shrink();
+    final settings = sched.settings;
+    final nextP = sched.nextPrayer;
+    final cityItems = <String>{
+      ...sched.cities.map((c) => c.name),
+      settings.cityName,
+    }.toList();
+
+    return Card(
+      color: const Color(0xFF102333),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.34)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.mosque_rounded, color: AppTheme.teal, size: 22),
+                    SizedBox(width: 8),
+                    Text(
+                      'مواقيت الصلاة',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 155,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: settings.cityName,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                        ),
+                        items: cityItems
+                            .map(
+                              (city) => DropdownMenuItem(
+                                value: city,
+                                child: Text(
+                                  city,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: _savingPrayer
+                            ? null
+                            : (val) {
+                                if (val == null) return;
+                                final preset = sched.cities.where(
+                                  (c) => c.name == val,
+                                );
+                                if (preset.isNotEmpty) {
+                                  final c = preset.first;
+                                  _updatePrayerSettings(
+                                    cityName: c.name,
+                                    latitude: c.lat,
+                                    longitude: c.lon,
+                                    method: c.method,
+                                    tzOffset: c.tz,
+                                  );
+                                }
+                              },
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'تحديد موقعي تلقائياً',
+                      onPressed: _savingPrayer ? null : _detectGpsForPrayer,
+                      icon: const Icon(
+                        Icons.my_location_rounded,
+                        size: 20,
+                        color: AppTheme.teal,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            if (nextP != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppTheme.teal.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppTheme.teal.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.schedule_rounded,
+                        color: AppTheme.teal, size: 19),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'الصلاة القادمة: ${nextP.nameAr} — ${nextP.time12}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          color: AppTheme.cream,
+                        ),
+                      ),
+                    ),
+                    if (nextP.remainingLabel != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.teal,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          nextP.remainingLabel!,
+                          style: const TextStyle(
+                            color: AppTheme.deepSpace,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final cols = box.maxWidth >= 560 ? 3 : 2;
+                final cellW = (box.maxWidth - (cols - 1) * 8) / cols;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: sched.prayers.map((p) {
+                    final isNext = nextP != null && nextP.key == p.key;
+                    final notifyOn = settings.notifyEnabled &&
+                        p.notifiable &&
+                        settings.enabledPrayers.contains(p.key);
+                    return Container(
+                      width: cellW,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isNext
+                            ? AppTheme.teal.withValues(alpha: 0.12)
+                            : AppTheme.deepSpace.withValues(alpha: 0.48),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isNext
+                              ? AppTheme.teal
+                              : Colors.white.withValues(alpha: 0.10),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  p.nameAr,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: isNext
+                                        ? AppTheme.teal
+                                        : AppTheme.cream,
+                                  ),
+                                ),
+                                Text(
+                                  p.time12,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.cream,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (p.notifiable)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              tooltip: notifyOn
+                                  ? 'تنبيه ${p.nameAr} مفعّل'
+                                  : 'تفعيل تنبيه ${p.nameAr}',
+                              onPressed: _savingPrayer
+                                  ? null
+                                  : () {
+                                      final nextSet = settings.enabledPrayers
+                                          .toSet();
+                                      if (notifyOn) {
+                                        nextSet.remove(p.key);
+                                      } else {
+                                        nextSet.add(p.key);
+                                      }
+                                      _updatePrayerSettings(
+                                        notifyEnabled: true,
+                                        enabledPrayers: nextSet.toList(),
+                                      );
+                                    },
+                              icon: Icon(
+                                notifyOn
+                                    ? Icons.notifications_active_rounded
+                                    : Icons.notifications_none_rounded,
+                                size: 18,
+                                color: notifyOn
+                                    ? AppTheme.teal
+                                    : AppTheme.mutedText,
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: settings.notifyEnabled,
+              onChanged: _savingPrayer
+                  ? null
+                  : (val) => _updatePrayerSettings(notifyEnabled: val),
+              title: const Text(
+                'إشعارات أوقات الصلاة 🔔',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+              ),
+              subtitle: const Text(
+                'يُرسل تنبيه في ميعاد الصلاة وتُضاف تلقائياً للتذكيرات',
+                style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+              ),
+            ),
+            if (settings.notifyEnabled) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    'وقت التنبيه:',
+                    style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                  ),
+                  for (final mins in const [0, 5, 10, 15])
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        mins == 0 ? 'عند الأذان' : 'قبل بـ $mins د',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      selected: settings.leadMinutes == mins,
+                      onSelected: _savingPrayer
+                          ? null
+                          : (_) => _updatePrayerSettings(leadMinutes: mins),
+                    ),
+                ],
+              ),
+              if (kIsWeb &&
+                  !_pushGranted &&
+                  widget.onEnableNotificationsRequested != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final ok = await widget.onEnableNotificationsRequested!();
+                    if (mounted && ok) {
+                      setState(() => _pushGranted = true);
+                    }
+                  },
+                  icon: const Icon(Icons.notifications_active_outlined,
+                      size: 17),
+                  label: const Text(
+                    'فعّل إشعارات المتصفح ليصلك الأذان حتى لو التطبيق مقفول',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleSpeakBrief() async {
     if (_brief == null) return;
     if (_speakingBrief || _loadingBriefVoice) {
@@ -485,6 +914,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   Future<void> _loadAll() async {
     try {
       final dateStr = _formatDateIso(_selectedPlanDate);
+      final pushFuture =
+          kIsWeb ? getBrowserPushStatus() : Future.value(const <String, dynamic>{});
       final results = await Future.wait([
         widget.apiClient.getDailyBrief(widget.user.id),
         widget.apiClient.getWeeklyInsights(widget.user.id),
@@ -494,9 +925,15 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             .catchError(
               (_) => DailyPlanDayModel(planDate: dateStr, items: const [], azkar: const []),
             ),
+        widget.apiClient.getPrayerTimes(widget.user.id)
+            .then<PrayerScheduleModel?>((v) => v)
+            .catchError((_) => null),
+        pushFuture,
       ]);
       if (mounted) {
         final plan = results[4] as DailyPlanDayModel;
+        final prayer = results[5] as PrayerScheduleModel?;
+        final pushSt = results[6] as Map<String, dynamic>;
         setState(() {
           _brief = results[0] as DailyBriefModel;
           _insights = results[1] as WeeklyInsightsModel;
@@ -508,6 +945,12 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           }
           if (plan.azkar.isNotEmpty) {
             _azkar = plan.azkar;
+          }
+          if (prayer != null) {
+            _prayerSchedule = prayer;
+          }
+          if (kIsWeb && pushSt['permission'] == 'granted') {
+            _pushGranted = true;
           }
           _loading = false;
         });
@@ -1497,6 +1940,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               ),
               const SizedBox(height: 12),
               dailyPlanListWidget,
+              if (_prayerSchedule != null) ...[
+                const SizedBox(height: 12),
+                _buildPrayerCard(),
+              ],
               if (_azkar.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 azkarWidget,

@@ -677,6 +677,7 @@ class _HomeShellState extends State<_HomeShell> {
                       user: widget.user,
                       refreshTrigger: _dailyRefresh,
                       onRemindersUpdated: () => _remindersRefresh.value++,
+                      onEnableNotificationsRequested: _enablePushFromNudge,
                     )
                   : const SizedBox.shrink(),
               _loadedTabs.contains(3)

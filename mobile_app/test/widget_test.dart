@@ -26,6 +26,7 @@ void main() {
       var deleteReminderCalls = 0;
       var saveDailyPlanCalls = 0;
       var tapAzkarCalls = 0;
+      var savePrayerSettingsCalls = 0;
 
       final now = DateTime.now();
       final todayDueIso =
@@ -246,6 +247,98 @@ void main() {
                     'count': 1,
                     'target': 100,
                     'is_completed': false,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/prayer-times') && request.method == 'GET') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'local_date': todayDueIso.substring(0, 10),
+                'next_prayer': {
+                  'key': 'asr',
+                  'name_ar': 'العصر',
+                  'notifiable': true,
+                  'time_24': '14:38',
+                  'time_12': '2:38 م',
+                  'iso': upcomingDueIso,
+                  'remaining_label': 'بعد ساعة و12 دقيقة',
+                },
+                'prayers': [
+                  {'key': 'fajr', 'name_ar': 'الفجر', 'notifiable': true, 'time_24': '05:09', 'time_12': '5:09 ص', 'iso': todayDueIso},
+                  {'key': 'sunrise', 'name_ar': 'الشروق', 'notifiable': false, 'time_24': '06:41', 'time_12': '6:41 ص', 'iso': todayDueIso},
+                  {'key': 'dhuhr', 'name_ar': 'الظهر', 'notifiable': true, 'time_24': '11:49', 'time_12': '11:49 ص', 'iso': todayDueIso},
+                  {'key': 'asr', 'name_ar': 'العصر', 'notifiable': true, 'time_24': '14:38', 'time_12': '2:38 م', 'iso': upcomingDueIso},
+                  {'key': 'maghrib', 'name_ar': 'المغرب', 'notifiable': true, 'time_24': '16:57', 'time_12': '4:57 م', 'iso': upcomingDueIso},
+                  {'key': 'isha', 'name_ar': 'العشاء', 'notifiable': true, 'time_24': '18:20', 'time_12': '6:20 م', 'iso': upcomingDueIso},
+                ],
+                'settings': {
+                  'city_name': 'القاهرة',
+                  'latitude': 30.0444,
+                  'longitude': 31.2357,
+                  'method': 'egypt',
+                  'notify_enabled': false,
+                  'lead_minutes': 0,
+                  'enabled_prayers': ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'],
+                },
+                'cities': [
+                  {'name': 'القاهرة', 'lat': 30.0444, 'lon': 31.2357, 'tz': 120, 'method': 'egypt'},
+                  {'name': 'الإسكندرية', 'lat': 31.2001, 'lon': 29.9187, 'tz': 120, 'method': 'egypt'},
+                ],
+                'synced_reminders': [],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/prayer-settings') && request.method == 'PUT') {
+          savePrayerSettingsCalls++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'local_date': todayDueIso.substring(0, 10),
+                'next_prayer': {
+                  'key': 'asr',
+                  'name_ar': 'العصر',
+                  'notifiable': true,
+                  'time_24': '14:38',
+                  'time_12': '2:38 م',
+                  'iso': upcomingDueIso,
+                  'remaining_label': 'بعد ساعة و12 دقيقة',
+                },
+                'prayers': [
+                  {'key': 'fajr', 'name_ar': 'الفجر', 'notifiable': true, 'time_24': '05:09', 'time_12': '5:09 ص', 'iso': todayDueIso},
+                  {'key': 'sunrise', 'name_ar': 'الشروق', 'notifiable': false, 'time_24': '06:41', 'time_12': '6:41 ص', 'iso': todayDueIso},
+                  {'key': 'dhuhr', 'name_ar': 'الظهر', 'notifiable': true, 'time_24': '11:49', 'time_12': '11:49 ص', 'iso': todayDueIso},
+                  {'key': 'asr', 'name_ar': 'العصر', 'notifiable': true, 'time_24': '14:38', 'time_12': '2:38 م', 'iso': upcomingDueIso},
+                  {'key': 'maghrib', 'name_ar': 'المغرب', 'notifiable': true, 'time_24': '16:57', 'time_12': '4:57 م', 'iso': upcomingDueIso},
+                  {'key': 'isha', 'name_ar': 'العشاء', 'notifiable': true, 'time_24': '18:20', 'time_12': '6:20 م', 'iso': upcomingDueIso},
+                ],
+                'settings': {
+                  'city_name': body['city_name'] ?? 'القاهرة',
+                  'latitude': body['latitude'] ?? 30.0444,
+                  'longitude': body['longitude'] ?? 31.2357,
+                  'method': body['method'] ?? 'egypt',
+                  'notify_enabled': body['notify_enabled'] ?? true,
+                  'lead_minutes': body['lead_minutes'] ?? 0,
+                  'enabled_prayers': body['enabled_prayers'] ?? ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'],
+                },
+                'cities': [
+                  {'name': 'القاهرة', 'lat': 30.0444, 'lon': 31.2357, 'tz': 120, 'method': 'egypt'},
+                ],
+                'synced_reminders': [
+                  {
+                    'id': 'rem-prayer-asr',
+                    'title': '🕌 حان الآن موعد صلاة العصر (القاهرة)',
+                    'due_at': upcomingDueIso,
+                    'status': 'pending',
+                    'snooze_count': 0,
+                    'pass_count': 0,
                   },
                 ],
               }),
@@ -576,8 +669,8 @@ void main() {
         matching: find.byType(Scrollable),
       ).first;
       await tester.scrollUntilVisible(
-        find.text('أذكاري'),
-        180,
+        find.text('حفظ وتفعيل التذكيرات'),
+        120,
         scrollable: dailyScroll,
       );
       await tester.ensureVisible(find.text('حفظ وتفعيل التذكيرات'));
@@ -585,6 +678,33 @@ void main() {
       await tester.tap(find.text('حفظ وتفعيل التذكيرات'));
       await tester.pumpAndSettle();
       expect(saveDailyPlanCalls, 1);
+
+      // Verify Prayer Times card + next prayer countdown + notification toggle
+      await tester.scrollUntilVisible(
+        find.text('مواقيت الصلاة'),
+        120,
+        scrollable: dailyScroll,
+      );
+      await tester.scrollUntilVisible(
+        find.text('5:09 ص'),
+        120,
+        scrollable: dailyScroll,
+      );
+      expect(find.textContaining('الصلاة القادمة: العصر'), findsOneWidget);
+      expect(find.text('بعد ساعة و12 دقيقة'), findsOneWidget);
+      expect(find.text('5:09 ص'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('إشعارات أوقات الصلاة 🔔'),
+        120,
+        scrollable: dailyScroll,
+      );
+      await tester.ensureVisible(find.text('إشعارات أوقات الصلاة 🔔'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('إشعارات أوقات الصلاة 🔔'));
+      await tester.pumpAndSettle();
+      expect(savePrayerSettingsCalls, 1);
+      expect(find.text('قبل بـ 10 د'), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('تصفير العداد'),
