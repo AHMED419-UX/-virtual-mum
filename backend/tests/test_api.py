@@ -1977,6 +1977,491 @@ def test_all_ten_language_context_and_tool_scenarios(tmp_path: Path) -> None:
     assert "ساعتين بس بالليل" in long_prompt
 
 
+def test_stage1_help_start_focus_sessions_snooze_and_idempotency(tmp_path: Path) -> None:
+    """Verify Core idempotency + Stage 1 (Help Start, Timestamp Focus Sessions, Snooze & Follow-up guards)."""
+    from datetime import datetime, timedelta, timezone
+
+    class _Stage1AI:
+        def __init__(self) -> None:
+            self.turn_count = 0
+
+        def embed_text(self, text: str) -> list[float] | None:
+            return None
+
+        def run_chat_turn(
+            self,
+            *,
+            system_instruction: str,
+            user_text: str,
+            recent_messages: list[dict[str, Any]],
+            image_base64: str | None,
+            image_mime_type: str | None,
+            audio_base64: str | None,
+            audio_mime_type: str | None,
+            tool_executor: Any,
+        ) -> str:
+            self.turn_count += 1
+            if "فكرني" in user_text:
+                tool_executor(
+                    "create_reminder",
+                    {"title": "مذاكرة فيزياء", "due_at_iso": "2026-12-15T20:00:00+02:00"},
+                )
+                return "حفظت لك التذكير."
+            tool_executor(
+                "suggest_start_step",
+                {
+                    "task_title": "مذاكرة فيزياء",
+                    "step_text": "افتح أول صفحة واقرأ العناوين لمدة 5 دقايق.",
+                    "duration_minutes": 5,
+                },
+            )
+            return "تقدر تبدأ بخطوة صغيرة مدتها 5 دقايق."
+
+        def evolve_persona_and_memories(
+            self,
+            *,
+            current_traits: dict[str, Any],
+            user_text: str,
+            assistant_reply: str,
+            reminder_stats: dict[str, int],
+        ) -> dict[str, Any]:
+            return {}
+
+    db = Database(str(tmp_path / "stage1.db"))
+    ai = _Stage1AI()
+    app = create_app(
+        db=db,
+        ai_client=ai,
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "stage1.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+
+    # 1. Unknown task -> Help Start asks ONE focused question & saves nothing
+    u_fresh = client.post(
+        "/users",
+        json={"display_name": "ندى", "user_gender": "female", "terms_accepted": True},
+    ).json()["user"]
+    hs_unknown = client.post(
+        f"/users/{u_fresh['id']}/help-start",
+        json={"user_id": u_fresh["id"]},
+    ).json()
+    assert hs_unknown["needs_task"] is True
+    assert hs_unknown["auto_saved"] is False
+    assert "تحبي تبدأي" in hs_unknown["question"]
+    assert client.get(f"/users/{u_fresh['id']}/reminders").json()["reminders"] == []
+
+    # 2. Known task from conversation -> uses it without asking & keeps auto_saved=False
+    db.add_message(u_fresh["id"], "user", "ورايا مذاكرة أحياء ومتكسلة")
+    hs_known = client.post(
+        f"/users/{u_fresh['id']}/help-start",
+        json={"user_id": u_fresh["id"]},
+    ).json()
+    assert hs_known["needs_task"] is False
+    assert "مذاكرة أحياء" in hs_known["task_title"]
+    assert hs_known["suggested_minutes"] == 5
+    assert hs_known["auto_saved"] is False
+    assert client.get(f"/users/{u_fresh['id']}/reminders").json()["reminders"] == []
+
+    # Shrinking step yields smaller ~2-min step cleanly
+    hs_shrunk = client.post(
+        f"/users/{u_fresh['id']}/help-start",
+        json={
+            "user_id": u_fresh["id"],
+            "task_title": hs_known["task_title"],
+            "current_step": hs_known["step_text"],
+            "shrink": True,
+        },
+    ).json()
+    assert hs_shrunk["suggested_minutes"] == 2
+    assert len(hs_shrunk["step_text"]) > 10
+
+    # 3. Chat client_request_id idempotency prevents duplicate reminders/messages on retry
+    u_male = client.post(
+        "/users",
+        json={"display_name": "رامي", "user_gender": "male", "terms_accepted": True},
+    ).json()["user"]
+    c1 = client.post(
+        "/chat",
+        json={
+            "user_id": u_male["id"],
+            "message": "فكرني أذاكر فيزياء",
+            "client_request_id": "req-idem-1",
+        },
+    ).json()
+    c2 = client.post(
+        "/chat",
+        json={
+            "user_id": u_male["id"],
+            "message": "فكرني أذاكر فيزياء",
+            "client_request_id": "req-idem-1",
+        },
+    ).json()
+    assert ai.turn_count == 1
+    assert c1["reply"] == c2["reply"]
+    rems_male = client.get(f"/users/{u_male['id']}/reminders").json()["reminders"]
+    assert len(rems_male) == 1
+    rem_id = rems_male[0]["id"]
+
+    # Chat suggest_start_step produces interactive suggestion without saving a second reminder
+    c_start = client.post(
+        "/chat",
+        json={"user_id": u_male["id"], "message": "ساعدني أبدأ"},
+    ).json()
+    assert c_start["start_suggestion"] is not None
+    assert c_start["start_suggestion"]["auto_saved"] is False
+    assert len(client.get(f"/users/{u_male['id']}/reminders").json()["reminders"]) == 1
+
+    # 4. Timestamp Focus Sessions: single active enforcement + exact pause/resume math + no auto-complete
+    t0 = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+    sess = db.create_focus_session(
+        user_id=u_male["id"],
+        task_title="مذاكرة فيزياء",
+        source_type="reminder",
+        source_id=rem_id,
+        duration_minutes=10,
+        started_at_utc=t0,
+    )
+    assert sess["status"] == "active"
+    assert sess["remaining_seconds"] == 600
+
+    # Attempting second concurrent active session via API returns 409 Conflict
+    dup_sess = client.post(
+        "/focus-sessions",
+        json={"user_id": u_male["id"], "task_title": "مهمة تانية", "duration_minutes": 5},
+    )
+    assert dup_sess.status_code == 409
+
+    # Pause at t0 + 2 min -> remaining MUST be 480s
+    paused = db.pause_focus_session(sess["id"], now_utc=t0 + timedelta(minutes=2))
+    assert paused is not None
+    assert paused["status"] == "paused"
+    assert paused["remaining_seconds"] == 480
+
+    # Resume 10 minutes later (at t0 + 12 min) -> paused duration must NOT drain work time (still 480s remaining!)
+    resumed = db.resume_focus_session(sess["id"], now_utc=t0 + timedelta(minutes=12))
+    assert resumed is not None
+    assert resumed["status"] == "active"
+    assert resumed["remaining_seconds"] == 480
+    assert resumed["paused_total_seconds"] == 600
+
+    # Check expiry while away -> expired_while_away=True, remaining=0, linked reminder NOT auto-completed!
+    restored = db.get_focus_session(sess["id"], now_utc=t0 + timedelta(minutes=25))
+    assert restored is not None
+    assert restored["expired_while_away"] is True
+    assert restored["remaining_seconds"] == 0
+    assert db.get_reminder(rem_id)["status"] == "pending"  # type: ignore[index]
+
+    # Finish session cleanly (still does NOT mutate reminder automatically until explicit user confirmation)
+    fin = client.patch(
+        f"/focus-sessions/{sess['id']}",
+        json={"action": "finish", "outcome": "need_more_time"},
+    ).json()["session"]
+    assert fin["status"] == "completed"
+    assert fin["outcome"] == "need_more_time"
+    assert db.get_reminder(rem_id)["status"] == "pending"  # type: ignore[index]
+
+    # 5. Reminder Snooze (quick + custom) updates same reminder without duplication + Follow-up gating
+    sn1 = client.post(
+        f"/reminders/{rem_id}/action",
+        json={
+            "action": "snooze",
+            "custom_due_at_iso": "2026-12-16T10:30:00+02:00",
+            "notifications_ready": False,
+        },
+    ).json()
+    assert sn1["reminder"]["id"] == rem_id
+    assert sn1["reminder"]["due_at"] == "2026-12-16T10:30:00+02:00"
+    assert "فعّل الإشعارات" in sn1["notification_note"]
+    assert len(client.get(f"/users/{u_male['id']}/reminders").json()["reminders"]) == 1
+
+    # Proactive follow-ups respect opt-in + daily limit + quiet hours (disabled by default)
+    fu_off = client.get(f"/users/{u_male['id']}/reminders/followups").json()
+    assert fu_off["allowed"] is False
+    assert fu_off["followups"] == []
+    # Trigger second snooze so task qualifies for follow-up, then enable opt-in with limit=1
+    client.post(f"/reminders/{rem_id}/action", json={"action": "snooze", "snooze_minutes": 15})
+    client.patch(
+        f"/users/{u_male['id']}/preferences",
+        json={"proactive_followup_enabled": True, "followup_daily_limit": 1},
+    )
+    fu_on = client.get(f"/users/{u_male['id']}/reminders/followups").json()
+    assert fu_on["allowed"] is True
+    assert len(fu_on["followups"]) == 1
+    db.record_followup_dispatch(u_male["id"], rem_id)
+    fu_capped = client.get(f"/users/{u_male['id']}/reminders/followups").json()
+    assert fu_capped["allowed"] is False
+    assert fu_capped["reason"] == "daily_limit_reached"
+
+
+def test_stage2_stage3_plan_recurrence_preferences_and_weekly_review(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "stage23.db"))
+    from app.services.chat_service import ChatService
+
+    class Stage2ScriptedAI:
+        def embed_text(self, text: str):
+            return None
+
+        def run_chat_turn(
+            self,
+            *,
+            system_instruction: str,
+            user_text: str,
+            recent_messages: list[dict[str, Any]],
+            image_base64: str | None,
+            image_mime_type: str | None,
+            audio_base64: str | None,
+            audio_mime_type: str | None,
+            tool_executor: Any,
+        ) -> str:
+            if "خطة يوم" in user_text:
+                tool_executor(
+                    "propose_daily_plan_draft",
+                    {
+                        "plan_date": "2026-12-16",
+                        "items": [
+                            {"category": "مذاكرة", "details": "مراجعة شابتر 1", "remind_enabled": False},
+                            {"category": "شغل", "details": "تسليم التقرير", "remind_at_time": "17:00", "remind_enabled": True},
+                        ],
+                        "summary_note": "أولويتين واضحتين حسب مهامك.",
+                    },
+                )
+                return "جهزت لك مسودة الخطة للمراجعة قبل الحفظ."
+            if "أيام الشغل" in user_text:
+                out = tool_executor(
+                    "create_recurring_reminder",
+                    {"title": "مراجعة الشغل", "freq": "workdays", "time_hhmm": "09:00", "confirmed": False},
+                )
+                return out.get("question_ar", "حدد أيام الشغل")
+            if "كل أحد" in user_text:
+                tool_executor(
+                    "create_recurring_reminder",
+                    {"title": "رياضة", "freq": "weekly", "days": ["sun", "tue"], "time_hhmm": "19:00", "confirmed": False},
+                )
+                return "راجعت قاعدة التكرار: كل الأحد والثلاثاء الساعة 7:00 م. نأكدها؟"
+            if "بحب الردود المختصرة" in user_text:
+                out = tool_executor(
+                    "propose_preference_update",
+                    {
+                        "preference_key": "response_length_pref",
+                        "preference_value": "concise",
+                        "display_label_ar": "ردود قصيرة ومختصرة",
+                        "explicit_user_request": False,
+                    },
+                )
+                return out["question_ar"]
+            if "اكتئاب" in user_text:
+                out1 = tool_executor("save_memory", {"category": "wellbeing", "content": "عنده اكتئاب وبياخد دواء", "importance": 4})
+                assert out1["status"] == "rejected_sensitive"
+                return "أنا هنا أسمعك لو تحب تتكلم مع متخصص."
+            return "تمام."
+
+        def evolve_persona_and_memories(self, **kwargs):
+            return {
+                "humor_delta": 0,
+                "formality_delta": 0,
+                "extracted_memories": [
+                    {"category": "wellbeing", "content": "تم تشخيصه بمرض اكتئاب حاد", "importance": 4},
+                    {"category": "preference", "content": "يفضل التذكير مساء", "importance": 3},
+                ],
+            }
+
+        def transcribe_audio(self, *, audio_base64: str, mime_type: str):
+            return ""
+
+        def synthesize_speech(self, **kwargs):
+            return {"audio_base64": "", "mime_type": "audio/wav", "voice_name": "Puck"}
+
+    ai = Stage2ScriptedAI()
+    app = create_app(
+        db=db,
+        ai_client=ai,
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "stage23.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+    u = client.post(
+        "/users",
+        json={
+            "display_name": "نور",
+            "locale": "ar_eg",
+            "baseline_role": "calm_organizer",
+            "user_gender": "male",
+            "voice_gender": "female",
+            "terms_accepted": True,
+        },
+    ).json()["user"]
+    uid = u["id"]
+
+    # 1. Stage 3 initial state: sparse data -> insufficient_data=True & no fake suggestion
+    init_insights = client.get(f"/users/{uid}/insights/weekly").json()["insights"]
+    assert init_insights["insufficient_data"] is True
+    assert init_insights["gentle_suggestion"] is None
+    assert init_insights["weekly_review_enabled"] is True
+
+    # 2. Stage 2A: Chat Daily Plan draft does NOT auto-save before user confirmation
+    svc = ChatService(db, ai)
+    from app.models import ChatRequest
+
+    draft_turn = svc.handle_chat(ChatRequest(user_id=uid, message="اعمل لي خطة يوم"))
+    assert draft_turn.plan_draft is not None
+    assert draft_turn.plan_draft["auto_saved"] is False
+    assert len(draft_turn.plan_draft["items"]) == 2
+    # Must NOT exist in DB before user saves explicitly!
+    assert db.list_daily_plan_items(uid, "2026-12-16") == []
+
+    # Save plan explicitly -> unscheduled task creates NO reminder, scheduled creates 1
+    saved_plan = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": "2026-12-16",
+            "timezone_offset_minutes": 120,
+            "items": [
+                {"category": "مذاكرة", "details": "مراجعة شابتر 1", "remind_enabled": False},
+                {"category": "شغل", "details": "تسليم التقرير", "remind_at_time": "17:00", "remind_enabled": True},
+            ],
+        },
+    ).json()
+    assert len(saved_plan["items"]) == 2
+    assert saved_plan["items"][0]["item_status"] == "unscheduled"
+    assert saved_plan["items"][1]["item_status"] == "scheduled"
+    assert len(saved_plan["synced_reminders"]) == 1
+
+    # Rollover unscheduled task to next day without failure stigma
+    unscheduled_id = saved_plan["items"][0]["id"]
+    rolled = client.post(
+        f"/users/{uid}/daily-plan/items/{unscheduled_id}/rollover",
+        json={"target_date": "2026-12-17", "timezone_offset_minutes": 120},
+    ).json()["item"]
+    assert rolled["plan_date"] == "2026-12-17"
+    assert rolled["item_status"] == "unscheduled"
+    assert len(client.get(f"/users/{uid}/daily-plan?plan_date=2026-12-16").json()["items"]) == 1
+
+    # 3. Stage 2B: Recurring Reminders
+    # Asking for workdays before work_days are known -> asks user instead of guessing
+    wd_turn = svc.handle_chat(ChatRequest(user_id=uid, message="ذكرني أيام الشغل"))
+    assert "أيام الشغل" in wd_turn.reply
+    bad_wd = client.post(
+        "/reminders/recurring",
+        json={"user_id": uid, "title": "قراءة", "freq": "workdays", "time_hhmm": "09:00"},
+    )
+    assert bad_wd.status_code == 400
+
+    # Chat preview shows clear rule before saving
+    prev_turn = svc.handle_chat(ChatRequest(user_id=uid, message="ذكرني كل أحد وثلاثاء"))
+    assert prev_turn.recurrence_draft is not None
+    assert prev_turn.recurrence_draft["auto_saved"] is False
+    assert "الأحد" in prev_turn.recurrence_draft["recurrence_description"]
+
+    # Create confirmed recurring daily reminder + idempotent dedup
+    rec1_res = client.post(
+        "/reminders/recurring",
+        json={"user_id": uid, "title": "شرب ماء", "freq": "daily", "time_hhmm": "07:00"},
+    ).json()
+    rem_rec = rec1_res["reminder"]
+    assert rem_rec["recurrence_rule"]["freq"] == "daily"
+    assert "كل يوم" in rec1_res["recurrence_description"]
+
+    dup_res = client.post(
+        "/reminders/recurring",
+        json={"user_id": uid, "title": "شرب ماء", "freq": "daily", "time_hhmm": "07:00"},
+    ).json()
+    assert dup_res["deduplicated"] is True
+    assert dup_res["reminder"]["id"] == rem_rec["id"]
+
+    # Completing occurrence #1 spawns occurrence #2 in same series without cancelling series
+    done_res = client.post(
+        f"/reminders/{rem_rec['id']}/action", json={"action": "done"}
+    ).json()
+    assert done_res["reminder"]["status"] == "done"
+    next_occ = done_res["next_occurrence"]
+    assert next_occ is not None
+    assert next_occ["id"] != rem_rec["id"]
+    assert next_occ["recurrence_series_id"] == rem_rec["recurrence_series_id"]
+    assert next_occ["status"] == "pending"
+
+    # Editing this_only modifies only next_occ title without touching series rule
+    client.patch(
+        f"/reminders/{next_occ['id']}/series",
+        json={"scope": "this_only", "title": "شرب ماء بالليمون (مرة واحدة)"},
+    )
+    after_this = db.get_reminder(next_occ["id"])
+    assert after_this is not None
+    assert "بالليمون" in after_this["title"]
+    assert after_this["recurrence_rule"]["freq"] == "daily"
+
+    # Pause series -> completing next_occ does NOT spawn another until resumed
+    paused_series = client.patch(
+        f"/reminders/{next_occ['id']}/series",
+        json={"scope": "all_future", "paused": True},
+    ).json()
+    assert paused_series["reminder"]["recurrence_paused"] is True
+    done_paused = client.post(
+        f"/reminders/{next_occ['id']}/action", json={"action": "done"}
+    ).json()
+    assert done_paused["next_occurrence"] is None
+
+    # 4. Stage 2C: Preferences consent & health guard
+    pref_q = svc.handle_chat(ChatRequest(user_id=uid, message="بحب الردود المختصرة"))
+    assert pref_q.preference_suggestion is not None
+    assert pref_q.preference_suggestion["auto_saved"] is False
+    assert "تحب أحفظ التفضيل ده" in pref_q.reply
+
+    # Sensitive health facts blocked from both tool & passive evolution
+    health_turn = svc.handle_chat(ChatRequest(user_id=uid, message="أنا تعبان وعندي اكتئاب"))
+    assert all("اكتئاب" not in m["content"] for m in db.list_memories(uid))
+
+    # Direct preference update reflects immediately and supports clear operations
+    upd_u = client.patch(
+        f"/users/{uid}/preferences",
+        json={
+            "user_gender": "male",
+            "voice_gender": "female",
+            "allow_nicknames": False,
+            "response_length_pref": "concise",
+            "quiet_hours_start": "23:00",
+            "quiet_hours_end": "07:00",
+            "work_days": ["sun", "mon", "tue", "wed", "thu"],
+            "weekly_review_enabled": True,
+        },
+    ).json()["user"]
+    assert upd_u["user_gender"] == "male"
+    assert upd_u["voice_gender"] == "female"
+    assert upd_u["work_days"] == ["sun", "mon", "tue", "wed", "thu"]
+    cleared_u = client.patch(
+        f"/users/{uid}/preferences",
+        json={"clear_quiet_hours": True, "weekly_review_enabled": False},
+    ).json()["user"]
+    assert cleared_u["quiet_hours_start"] is None
+    assert cleared_u["weekly_review_enabled"] is False
+
+    # 5. Stage 3: Weekly Review uses real snooze/focus/completion data + respects opt-out
+    plan_rem_id = saved_plan["synced_reminders"][0]["id"]
+    client.post(f"/reminders/{plan_rem_id}/action", json={"action": "snooze", "snooze_minutes": 15})
+    client.post(f"/reminders/{plan_rem_id}/action", json={"action": "snooze", "snooze_minutes": 20})
+    fs = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "تركيز", "duration_minutes": 10},
+    ).json()["session"]
+    client.patch(f"/focus-sessions/{fs['id']}", json={"action": "finish", "outcome": "need_more_time"})
+
+    real_insights = client.get(f"/users/{uid}/insights/weekly").json()["insights"]
+    assert real_insights["weekly_review_enabled"] is False
+    assert real_insights["insufficient_data"] is False
+    assert real_insights["completed_reminders_7d"] >= 2
+    assert real_insights["total_snoozes_7d"] >= 2
+    assert real_insights["focus_sessions_7d"] >= 1
+    assert "المهام الطويلة اتأجلت" in (real_insights["gentle_suggestion"] or "")
+
+
+
+
 
 
 

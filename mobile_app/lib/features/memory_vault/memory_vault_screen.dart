@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/preferences_sheet.dart';
 
 class MemoryVaultScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
+  final ValueChanged<UserProfile>? onUserUpdated;
   final Listenable? refreshTrigger;
   final VoidCallback? onConversationCleared;
 
@@ -14,6 +16,7 @@ class MemoryVaultScreen extends StatefulWidget {
     super.key,
     required this.apiClient,
     required this.user,
+    this.onUserUpdated,
     this.refreshTrigger,
     this.onConversationCleared,
   });
@@ -426,11 +429,13 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                           Icon(Icons.shield_outlined,
                               color: AppTheme.teal, size: 19),
                           SizedBox(width: 8),
-                          Text(
-                            'شفافية الخصوصية: ما يُحفظ و ما لا يُحفظ',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14,
+                          Expanded(
+                            child: Text(
+                              'شفافية الخصوصية: ما يُحفظ و ما لا يُحفظ',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
                             ),
                           ),
                         ],
@@ -505,11 +510,13 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                             children: [
                               Icon(Icons.auto_awesome, color: AppTheme.teal),
                               SizedBox(width: 8),
-                              Text(
-                                'أسلوب المساعد وتفضيلات الرد',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
+                              Flexible(
+                                child: Text(
+                                  'أسلوب المساعد وتفضيلات الرد',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ],
@@ -596,6 +603,46 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         ],
                       ),
                     ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.tune_rounded, color: AppTheme.teal, size: 19),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'تفضيلاتك وإعدادات الرد والمتابعة',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'كل تفضيل مستقل ويمكنك تعديله أو حذفه في أي وقت، وينعكس مباشرة على الردود التالية.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  PreferencesControlSection(
+                    apiClient: widget.apiClient,
+                    user: widget.user,
+                    onUserUpdated: widget.onUserUpdated,
                   ),
                 ],
               ),

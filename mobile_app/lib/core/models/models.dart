@@ -21,6 +21,15 @@ class UserProfile {
   final String voiceGender;
   final bool guardianConsent;
   final String? termsAcceptedAt;
+  final bool proactiveFollowupEnabled;
+  final int followupDailyLimit;
+  final String? quietHoursStart;
+  final String? quietHoursEnd;
+  final bool allowNicknames;
+  final String responseLengthPref;
+  final String? preferredFocusWindows;
+  final List<String>? workDays;
+  final bool weeklyReviewEnabled;
 
   const UserProfile({
     required this.id,
@@ -43,6 +52,15 @@ class UserProfile {
     this.voiceGender = 'female',
     this.guardianConsent = false,
     this.termsAcceptedAt,
+    this.proactiveFollowupEnabled = false,
+    this.followupDailyLimit = 2,
+    this.quietHoursStart,
+    this.quietHoursEnd,
+    this.allowNicknames = false,
+    this.responseLengthPref = 'concise',
+    this.preferredFocusWindows,
+    this.workDays,
+    this.weeklyReviewEnabled = true,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -67,6 +85,19 @@ class UserProfile {
       voiceGender: (json['voice_gender'] as String?) ?? 'female',
       guardianConsent: (json['guardian_consent'] as bool?) ?? false,
       termsAcceptedAt: json['terms_accepted_at'] as String?,
+      proactiveFollowupEnabled:
+          (json['proactive_followup_enabled'] as bool?) ?? false,
+      followupDailyLimit: (json['followup_daily_limit'] as int?) ?? 2,
+      quietHoursStart: json['quiet_hours_start'] as String?,
+      quietHoursEnd: json['quiet_hours_end'] as String?,
+      allowNicknames: (json['allow_nicknames'] as bool?) ?? false,
+      responseLengthPref:
+          (json['response_length_pref'] as String?) ?? 'concise',
+      preferredFocusWindows: json['preferred_focus_windows'] as String?,
+      workDays: (json['work_days'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
+      weeklyReviewEnabled: (json['weekly_review_enabled'] as bool?) ?? true,
     );
   }
 
@@ -82,6 +113,15 @@ class UserProfile {
     String? voiceGender,
     bool? guardianConsent,
     String? termsAcceptedAt,
+    bool? proactiveFollowupEnabled,
+    int? followupDailyLimit,
+    String? quietHoursStart,
+    String? quietHoursEnd,
+    bool? allowNicknames,
+    String? responseLengthPref,
+    String? preferredFocusWindows,
+    List<String>? workDays,
+    bool? weeklyReviewEnabled,
   }) {
     return UserProfile(
       id: id,
@@ -104,6 +144,17 @@ class UserProfile {
       voiceGender: voiceGender ?? this.voiceGender,
       guardianConsent: guardianConsent ?? this.guardianConsent,
       termsAcceptedAt: termsAcceptedAt ?? this.termsAcceptedAt,
+      proactiveFollowupEnabled:
+          proactiveFollowupEnabled ?? this.proactiveFollowupEnabled,
+      followupDailyLimit: followupDailyLimit ?? this.followupDailyLimit,
+      quietHoursStart: quietHoursStart ?? this.quietHoursStart,
+      quietHoursEnd: quietHoursEnd ?? this.quietHoursEnd,
+      allowNicknames: allowNicknames ?? this.allowNicknames,
+      responseLengthPref: responseLengthPref ?? this.responseLengthPref,
+      preferredFocusWindows:
+          preferredFocusWindows ?? this.preferredFocusWindows,
+      workDays: workDays ?? this.workDays,
+      weeklyReviewEnabled: weeklyReviewEnabled ?? this.weeklyReviewEnabled,
     );
   }
 }
@@ -168,6 +219,13 @@ class ChatMessageModel {
   final CrisisSupportCard? crisisSupport;
   final Uint8List? localImageBytes;
   final List<ReminderModel> createdReminders;
+  final StartSuggestionModel? startSuggestion;
+  final PlanDraftModel? planDraft;
+  final RecurrenceDraftModel? recurrenceDraft;
+  final PreferenceSuggestionModel? preferenceSuggestion;
+  final bool sendFailed;
+  final String? failedDraftText;
+  final String? clientRequestId;
 
   const ChatMessageModel({
     required this.id,
@@ -179,6 +237,13 @@ class ChatMessageModel {
     this.crisisSupport,
     this.localImageBytes,
     this.createdReminders = const [],
+    this.startSuggestion,
+    this.planDraft,
+    this.recurrenceDraft,
+    this.preferenceSuggestion,
+    this.sendFailed = false,
+    this.failedDraftText,
+    this.clientRequestId,
   });
 
   factory ChatMessageModel.fromJson(Map<String, dynamic> json) {
@@ -202,6 +267,10 @@ class ReminderModel {
   final int snoozeCount;
   final int passCount;
   final String? emailSentAt;
+  final Map<String, dynamic>? recurrenceRule;
+  final String? recurrenceDescription;
+  final String? recurrenceSeriesId;
+  final bool recurrencePaused;
 
   const ReminderModel({
     required this.id,
@@ -212,6 +281,10 @@ class ReminderModel {
     required this.snoozeCount,
     required this.passCount,
     this.emailSentAt,
+    this.recurrenceRule,
+    this.recurrenceDescription,
+    this.recurrenceSeriesId,
+    this.recurrencePaused = false,
   });
 
   factory ReminderModel.fromJson(Map<String, dynamic> json) {
@@ -224,6 +297,12 @@ class ReminderModel {
       snoozeCount: (json['snooze_count'] as int?) ?? 0,
       passCount: (json['pass_count'] as int?) ?? 0,
       emailSentAt: json['email_sent_at'] as String?,
+      recurrenceRule: json['recurrence_rule'] is Map
+          ? Map<String, dynamic>.from(json['recurrence_rule'] as Map)
+          : null,
+      recurrenceDescription: json['recurrence_description'] as String?,
+      recurrenceSeriesId: json['recurrence_series_id'] as String?,
+      recurrencePaused: (json['recurrence_paused'] as bool?) ?? false,
     );
   }
 }
@@ -496,7 +575,13 @@ class DailyBriefModel {
 }
 
 class WeeklyInsightsModel {
+  final bool weeklyReviewEnabled;
   final int completedReminders7d;
+  final int completedPlanItems7d;
+  final int snoozedReminders7d;
+  final int totalSnoozes7d;
+  final int focusSessions7d;
+  final int focusMinutes7d;
   final int pendingRemindersTotal;
   final String? mostProductiveDay;
   final int moodCheckins7d;
@@ -504,9 +589,17 @@ class WeeklyInsightsModel {
   final double? averageEnergy7d;
   final int bestHabitStreak;
   final int activeHabitsCount;
+  final bool insufficientData;
+  final String? gentleSuggestion;
 
   const WeeklyInsightsModel({
+    this.weeklyReviewEnabled = true,
     required this.completedReminders7d,
+    this.completedPlanItems7d = 0,
+    this.snoozedReminders7d = 0,
+    this.totalSnoozes7d = 0,
+    this.focusSessions7d = 0,
+    this.focusMinutes7d = 0,
     required this.pendingRemindersTotal,
     this.mostProductiveDay,
     required this.moodCheckins7d,
@@ -514,20 +607,38 @@ class WeeklyInsightsModel {
     this.averageEnergy7d,
     required this.bestHabitStreak,
     required this.activeHabitsCount,
+    this.insufficientData = false,
+    this.gentleSuggestion,
   });
 
   factory WeeklyInsightsModel.fromJson(Map<String, dynamic> json) {
+    final compRem = (json['completed_reminders_7d'] as int?) ?? 0;
+    final compPlan = (json['completed_plan_items_7d'] as int?) ?? 0;
+    final snoozed = (json['snoozed_reminders_7d'] as int?) ?? 0;
+    final focusCnt = (json['focus_sessions_7d'] as int?) ?? 0;
+    final moodCnt = (json['mood_checkins_7d'] as int?) ?? 0;
+    final inferredInsufficient =
+        (compRem + compPlan + snoozed + focusCnt + moodCnt) < 2;
     return WeeklyInsightsModel(
-      completedReminders7d: (json['completed_reminders_7d'] as int?) ?? 0,
+      weeklyReviewEnabled: (json['weekly_review_enabled'] as bool?) ?? true,
+      completedReminders7d: compRem,
+      completedPlanItems7d: compPlan,
+      snoozedReminders7d: snoozed,
+      totalSnoozes7d: (json['total_snoozes_7d'] as int?) ?? 0,
+      focusSessions7d: focusCnt,
+      focusMinutes7d: (json['focus_minutes_7d'] as int?) ?? 0,
       pendingRemindersTotal: (json['pending_reminders_total'] as int?) ?? 0,
       mostProductiveDay: json['most_productive_day'] as String?,
-      moodCheckins7d: (json['mood_checkins_7d'] as int?) ?? 0,
+      moodCheckins7d: moodCnt,
       moodBreakdown: Map<String, dynamic>.from(
         (json['mood_breakdown'] as Map<dynamic, dynamic>?) ?? const {},
       ),
       averageEnergy7d: (json['average_energy_7d'] as num?)?.toDouble(),
       bestHabitStreak: (json['best_habit_streak'] as int?) ?? 0,
       activeHabitsCount: (json['active_habits_count'] as int?) ?? 0,
+      insufficientData:
+          (json['insufficient_data'] as bool?) ?? inferredInsufficient,
+      gentleSuggestion: json['gentle_suggestion'] as String?,
     );
   }
 }
@@ -541,6 +652,7 @@ class DailyPlanItemModel {
   final bool remindEnabled;
   final String? reminderId;
   final bool isDone;
+  final String itemStatus; // unscheduled | scheduled | done
   final int position;
 
   const DailyPlanItemModel({
@@ -549,22 +661,37 @@ class DailyPlanItemModel {
     required this.category,
     required this.details,
     this.remindAtTime,
-    this.remindEnabled = true,
+    this.remindEnabled = false,
     this.reminderId,
     this.isDone = false,
+    String? itemStatus,
     this.position = 0,
-  });
+  }) : itemStatus = itemStatus ??
+            (isDone
+                ? 'done'
+                : ((remindEnabled && remindAtTime != null)
+                    ? 'scheduled'
+                    : 'unscheduled'));
 
   factory DailyPlanItemModel.fromJson(Map<String, dynamic> json) {
+    final isDoneVal = (json['is_done'] as bool?) ?? false;
+    final remEnabled = (json['remind_enabled'] as bool?) ?? false;
+    final remTime = json['remind_at_time'] as String?;
     return DailyPlanItemModel(
       id: json['id'] as String?,
       planDate: (json['plan_date'] as String?) ?? '',
       category: (json['category'] as String?) ?? 'مذاكرة',
       details: (json['details'] as String?) ?? '',
-      remindAtTime: json['remind_at_time'] as String?,
-      remindEnabled: (json['remind_enabled'] as bool?) ?? true,
+      remindAtTime: remTime,
+      remindEnabled: remEnabled,
       reminderId: json['reminder_id'] as String?,
-      isDone: (json['is_done'] as bool?) ?? false,
+      isDone: isDoneVal,
+      itemStatus: (json['item_status'] as String?) ??
+          (isDoneVal
+              ? 'done'
+              : ((remEnabled && remTime != null && remTime.isNotEmpty)
+                  ? 'scheduled'
+                  : 'unscheduled')),
       position: (json['position'] as int?) ?? 0,
     );
   }
@@ -575,6 +702,7 @@ class DailyPlanItemModel {
         'details': details,
         'remind_at_time': remindAtTime,
         'remind_enabled': remindEnabled,
+        'item_status': itemStatus,
         'is_done': isDone,
       };
 }
@@ -774,6 +902,250 @@ class PrayerScheduleModel {
       syncedReminders: ((json['synced_reminders'] as List<dynamic>?) ?? const [])
           .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
+    );
+  }
+}
+
+class HelpStartCandidate {
+  final String taskTitle;
+  final String sourceType;
+  final String? sourceId;
+
+  const HelpStartCandidate({
+    required this.taskTitle,
+    required this.sourceType,
+    this.sourceId,
+  });
+
+  factory HelpStartCandidate.fromJson(Map<String, dynamic> json) {
+    return HelpStartCandidate(
+      taskTitle: (json['task_title'] as String?) ?? '',
+      sourceType: (json['source_type'] as String?) ?? 'chat',
+      sourceId: json['source_id'] as String?,
+    );
+  }
+}
+
+class StartSuggestionModel {
+  final bool needsTask;
+  final String? question;
+  final String taskTitle;
+  final String stepText;
+  final int suggestedMinutes;
+  final String sourceType;
+  final String? sourceId;
+  final int shrinkLevel;
+  final List<HelpStartCandidate> candidates;
+
+  const StartSuggestionModel({
+    this.needsTask = false,
+    this.question,
+    this.taskTitle = '',
+    this.stepText = '',
+    this.suggestedMinutes = 5,
+    this.sourceType = 'chat',
+    this.sourceId,
+    this.shrinkLevel = 0,
+    this.candidates = const [],
+  });
+
+  factory StartSuggestionModel.fromJson(Map<String, dynamic> json) {
+    return StartSuggestionModel(
+      needsTask: (json['needs_task'] as bool?) ?? false,
+      question: json['question'] as String?,
+      taskTitle: (json['task_title'] as String?) ?? '',
+      stepText: (json['step_text'] as String?) ?? '',
+      suggestedMinutes: (json['suggested_minutes'] as int?) ?? 5,
+      sourceType: (json['source_type'] as String?) ?? 'chat',
+      sourceId: json['source_id'] as String?,
+      shrinkLevel: (json['shrink_level'] as int?) ?? 0,
+      candidates: ((json['candidates'] as List<dynamic>?) ?? const [])
+          .map((e) =>
+              HelpStartCandidate.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
+  }
+}
+
+class FocusSessionModel {
+  final String id;
+  final String userId;
+  final String taskTitle;
+  final String sourceType;
+  final String? sourceId;
+  final String? stepText;
+  final int durationMinutes;
+  final String status; // active | paused | completed | abandoned
+  final String? outcome;
+  final String startedAt;
+  final String targetEndsAt;
+  final String? pausedAt;
+  final int pausedTotalSeconds;
+  final String? endedAt;
+  final int remainingSeconds;
+  final bool expiredWhileAway;
+
+  const FocusSessionModel({
+    required this.id,
+    required this.userId,
+    required this.taskTitle,
+    required this.sourceType,
+    this.sourceId,
+    this.stepText,
+    required this.durationMinutes,
+    required this.status,
+    this.outcome,
+    required this.startedAt,
+    required this.targetEndsAt,
+    this.pausedAt,
+    this.pausedTotalSeconds = 0,
+    this.endedAt,
+    required this.remainingSeconds,
+    this.expiredWhileAway = false,
+  });
+
+  factory FocusSessionModel.fromJson(Map<String, dynamic> json) {
+    return FocusSessionModel(
+      id: (json['id'] as String?) ?? '',
+      userId: (json['user_id'] as String?) ?? '',
+      taskTitle: (json['task_title'] as String?) ?? '',
+      sourceType: (json['source_type'] as String?) ?? 'chat',
+      sourceId: json['source_id'] as String?,
+      stepText: json['step_text'] as String?,
+      durationMinutes: (json['duration_minutes'] as int?) ?? 5,
+      status: (json['status'] as String?) ?? 'active',
+      outcome: json['outcome'] as String?,
+      startedAt: (json['started_at'] as String?) ?? '',
+      targetEndsAt: (json['target_ends_at'] as String?) ?? '',
+      pausedAt: json['paused_at'] as String?,
+      pausedTotalSeconds: (json['paused_total_seconds'] as int?) ?? 0,
+      endedAt: json['ended_at'] as String?,
+      remainingSeconds: (json['remaining_seconds'] as int?) ?? 0,
+      expiredWhileAway: (json['expired_while_away'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'user_id': userId,
+        'task_title': taskTitle,
+        'source_type': sourceType,
+        'source_id': sourceId,
+        'step_text': stepText,
+        'duration_minutes': durationMinutes,
+        'status': status,
+        'outcome': outcome,
+        'started_at': startedAt,
+        'target_ends_at': targetEndsAt,
+        'paused_at': pausedAt,
+        'paused_total_seconds': pausedTotalSeconds,
+        'ended_at': endedAt,
+        'remaining_seconds': remainingSeconds,
+        'expired_while_away': expiredWhileAway,
+      };
+
+  /// Computes true wall-clock remaining seconds using UTC timestamps even across background throttling.
+  int computeLiveRemainingSeconds({DateTime? nowUtc}) {
+    if (status == 'completed' || status == 'abandoned') return 0;
+    final totalCap = durationMinutes * 60;
+    final target = DateTime.tryParse(targetEndsAt)?.toUtc();
+    if (target == null) return remainingSeconds.clamp(0, totalCap);
+    if (status == 'paused') {
+      final paused = pausedAt != null ? DateTime.tryParse(pausedAt!)?.toUtc() : null;
+      if (paused != null) {
+        return target.difference(paused).inSeconds.clamp(0, totalCap);
+      }
+      return remainingSeconds.clamp(0, totalCap);
+    }
+    final now = (nowUtc ?? DateTime.now()).toUtc();
+    return target.difference(now).inSeconds.clamp(0, totalCap);
+  }
+
+  bool isExpiredNow({DateTime? nowUtc}) {
+    if (status != 'active') return false;
+    final target = DateTime.tryParse(targetEndsAt)?.toUtc();
+    if (target == null) return expiredWhileAway;
+    final now = (nowUtc ?? DateTime.now()).toUtc();
+    return !now.isBefore(target);
+  }
+}
+
+class PlanDraftModel {
+  final String planDate;
+  final List<DailyPlanItemModel> items;
+  final String summaryNote;
+  final bool saved;
+
+  const PlanDraftModel({
+    required this.planDate,
+    required this.items,
+    this.summaryNote = '',
+    this.saved = false,
+  });
+
+  factory PlanDraftModel.fromJson(Map<String, dynamic> json) {
+    final pDate = (json['plan_date'] as String?) ?? '';
+    return PlanDraftModel(
+      planDate: pDate,
+      items: ((json['items'] as List<dynamic>?) ?? const []).map((raw) {
+        final m = Map<String, dynamic>.from(raw as Map);
+        m['plan_date'] = (m['plan_date'] as String?) ?? pDate;
+        return DailyPlanItemModel.fromJson(m);
+      }).toList(),
+      summaryNote: (json['summary_note'] as String?) ?? '',
+      saved: (json['auto_saved'] as bool?) ?? false,
+    );
+  }
+}
+
+class RecurrenceDraftModel {
+  final String title;
+  final Map<String, dynamic> rule;
+  final String recurrenceDescription;
+  final String nextDueAt;
+  final String? notes;
+  final String? limitationNote;
+
+  const RecurrenceDraftModel({
+    required this.title,
+    required this.rule,
+    required this.recurrenceDescription,
+    required this.nextDueAt,
+    this.notes,
+    this.limitationNote,
+  });
+
+  factory RecurrenceDraftModel.fromJson(Map<String, dynamic> json) {
+    return RecurrenceDraftModel(
+      title: (json['title'] as String?) ?? '',
+      rule: Map<String, dynamic>.from((json['rule'] as Map?) ?? const {}),
+      recurrenceDescription: (json['recurrence_description'] as String?) ?? '',
+      nextDueAt: (json['next_due_at'] as String?) ?? '',
+      notes: json['notes'] as String?,
+      limitationNote: json['limitation_note'] as String?,
+    );
+  }
+}
+
+class PreferenceSuggestionModel {
+  final String preferenceKey;
+  final String preferenceValue;
+  final String displayLabelAr;
+  final String questionAr;
+
+  const PreferenceSuggestionModel({
+    required this.preferenceKey,
+    required this.preferenceValue,
+    required this.displayLabelAr,
+    this.questionAr = 'تحب أحفظ التفضيل ده؟',
+  });
+
+  factory PreferenceSuggestionModel.fromJson(Map<String, dynamic> json) {
+    return PreferenceSuggestionModel(
+      preferenceKey: (json['preference_key'] as String?) ?? '',
+      preferenceValue: (json['preference_value'] as String?) ?? '',
+      displayLabelAr: (json['display_label_ar'] as String?) ?? '',
+      questionAr: (json['question_ar'] as String?) ?? 'تحب أحفظ التفضيل ده؟',
     );
   }
 }

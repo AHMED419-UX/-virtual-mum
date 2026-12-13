@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,12 +10,17 @@ import '../../core/utils/arabic_date.dart';
 import '../../core/utils/google_oauth_helper.dart';
 import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
+import '../../core/widgets/focus_start_sheet.dart';
+import '../../core/widgets/preferences_sheet.dart';
 
 class RemindersScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
   final void Function(UserProfile updated)? onUserUpdated;
   final Listenable? refreshTrigger;
+  final FocusSessionController? focusController;
+  final bool notificationsEnabled;
+  final Future<bool> Function()? onEnableNotificationsRequested;
 
   const RemindersScreen({
     super.key,
@@ -24,6 +28,9 @@ class RemindersScreen extends StatefulWidget {
     required this.user,
     this.onUserUpdated,
     this.refreshTrigger,
+    this.focusController,
+    this.notificationsEnabled = false,
+    this.onEnableNotificationsRequested,
   });
 
   @override
@@ -44,6 +51,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
   String? _followupBanner;
   late TextEditingController _emailCtrl;
   late bool _emailEnabled;
+  FocusSessionController? _ownedFocus;
+
+  FocusSessionController get _effectiveFocus =>
+      widget.focusController ??
+      (_ownedFocus ??= FocusSessionController(
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+      ));
+
+  bool get _notifChannelReady =>
+      _pushSubscribed ||
+      widget.notificationsEnabled ||
+      (widget.user.emailNotifications &&
+          ((widget.user.notificationEmail ?? widget.user.email ?? '')
+              .trim()
+              .isNotEmpty));
 
   @override
   void initState() {
@@ -76,6 +99,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   @override
   void dispose() {
     widget.refreshTrigger?.removeListener(_onExternalRefresh);
+    _ownedFocus?.dispose();
     _emailCtrl.dispose();
     super.dispose();
   }
@@ -163,40 +187,164 @@ class _RemindersScreenState extends State<RemindersScreen> {
     final titleCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     int minutesFromNow = 30;
+    bool isRecurring = false;
+    String freq = 'daily'; // daily | weekly | workdays
+    final selectedDays = <String>{...?widget.user.workDays};
+    TimeOfDay pickedTime = const TimeOfDay(hour: 19, minute: 0);
+    final reqId = 'rem-${DateTime.now().microsecondsSinceEpoch}';
+
+    String previewRuleAr() {
+      final hh = pickedTime.hour;
+      final mm = pickedTime.minute.toString().padLeft(2, '0');
+      final p = hh >= 12 ? 'م' : 'ص';
+      final h12 = (hh % 12 == 0) ? 12 : (hh % 12);
+      final timeStr = '$h12:$mm $p';
+      if (freq == 'daily') return 'كل يوم الساعة $timeStr';
+      final dayMap = {for (final d in kArabicWeekdays) d.$1: d.$2};
+      final daysList = selectedDays.map((d) => dayMap[d] ?? d).toList();
+      final daysStr = daysList.isEmpty ? 'اختر الأيام أولاً' : daysList.join(' و');
+      if (freq == 'workdays') return 'أيام الشغل ($daysStr) الساعة $timeStr';
+      return 'كل $daysStr الساعة $timeStr';
+    }
 
     final created = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('إضافة تذكير جديد'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'عنوان المهمة'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: notesCtrl,
-                decoration: const InputDecoration(labelText: 'ملاحظات (اختياري)'),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<int>(
-                initialValue: minutesFromNow,
-                decoration: const InputDecoration(labelText: 'الموعد'),
-                items: const [
-                  DropdownMenuItem(value: 1, child: Text('بعد دقيقة (للتجربة)')),
-                  DropdownMenuItem(value: 15, child: Text('بعد 15 دقيقة')),
-                  DropdownMenuItem(value: 30, child: Text('بعد 30 دقيقة')),
-                  DropdownMenuItem(value: 60, child: Text('بعد ساعة')),
-                  DropdownMenuItem(value: 1440, child: Text('غدًا في نفس الوقت')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(labelText: 'عنوان المهمة'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(labelText: 'ملاحظات (اختياري)'),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: isRecurring,
+                  onChanged: (v) => setDialogState(() => isRecurring = v),
+                  title: const Text('تذكير متكرر 🔁',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                ),
+                if (!isRecurring)
+                  DropdownButtonFormField<int>(
+                    initialValue: minutesFromNow,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'الموعد'),
+                    items: const [
+                      DropdownMenuItem(value: 1, child: Text('بعد دقيقة (للتجربة)')),
+                      DropdownMenuItem(value: 15, child: Text('بعد 15 دقيقة')),
+                      DropdownMenuItem(value: 30, child: Text('بعد 30 دقيقة')),
+                      DropdownMenuItem(value: 60, child: Text('بعد ساعة')),
+                      DropdownMenuItem(value: 1440, child: Text('غدًا في نفس الوقت')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => minutesFromNow = v);
+                    },
+                  )
+                else ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('كل يوم'),
+                        selected: freq == 'daily',
+                        onSelected: (_) => setDialogState(() => freq = 'daily'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('أيام محددة'),
+                        selected: freq == 'weekly',
+                        onSelected: (_) => setDialogState(() => freq = 'weekly'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('أيام الشغل'),
+                        selected: freq == 'workdays',
+                        onSelected: (_) => setDialogState(() => freq = 'workdays'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (freq == 'weekly' || freq == 'workdays') ...[
+                    Text(
+                      freq == 'workdays' && (widget.user.workDays == null || widget.user.workDays!.isEmpty)
+                          ? 'حدد أيام الشغل الخاصة بك (غير محفوظة بعد):'
+                          : 'الأيام:',
+                      style: const TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: kArabicWeekdays.map((d) {
+                        final on = selectedDays.contains(d.$1);
+                        return FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(d.$2, style: const TextStyle(fontSize: 11.5)),
+                          selected: on,
+                          onSelected: (v) => setDialogState(() {
+                            if (v) {
+                              selectedDays.add(d.$1);
+                            } else {
+                              selectedDays.remove(d.$1);
+                            }
+                          }),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final p = await showTimePicker(
+                        context: ctx,
+                        initialTime: pickedTime,
+                      );
+                      if (p != null) setDialogState(() => pickedTime = p);
+                    },
+                    icon: const Icon(Icons.access_time_rounded, size: 17),
+                    label: Text(
+                      'الساعة: ${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.teal.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.teal.withValues(alpha: 0.35)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'معاينة القاعدة: ${previewRuleAr()}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.teal,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        const Text(
+                          'تنتج الحلقة التالية بعد إتمام الحالية؛ جدولة الخلفية التلقائية تعتمد على تفعيل الإشعارات ودورة الخادم اليومية.',
+                          style: TextStyle(fontSize: 10.5, color: AppTheme.mutedText),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setDialogState(() => minutesFromNow = v);
-                },
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -204,8 +352,10 @@ class _RemindersScreenState extends State<RemindersScreen> {
               child: const Text('إلغاء'),
             ),
             ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('حفظ'),
+              onPressed: (isRecurring && freq != 'daily' && selectedDays.isEmpty)
+                  ? null
+                  : () => Navigator.pop(ctx, true),
+              child: Text(isRecurring ? 'تأكيد وحفظ التكرار' : 'حفظ'),
             ),
           ],
         ),
@@ -213,6 +363,55 @@ class _RemindersScreenState extends State<RemindersScreen> {
     );
 
     if (created == true && titleCtrl.text.trim().isNotEmpty) {
+      if (isRecurring) {
+        if (freq == 'workdays' &&
+            selectedDays.isNotEmpty &&
+            (widget.user.workDays == null || widget.user.workDays!.isEmpty)) {
+          try {
+            final upd = await widget.apiClient.updateUserPreferences(
+              widget.user.id,
+              workDays: selectedDays.toList(),
+            );
+            widget.onUserUpdated?.call(upd);
+          } catch (_) {}
+        }
+        final hhmm =
+            '${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}';
+        final res = await widget.apiClient.createRecurringReminder(
+          userId: widget.user.id,
+          title: titleCtrl.text.trim(),
+          freq: freq,
+          days: freq == 'daily' ? null : selectedDays.toList(),
+          timeHhmm: hhmm,
+          notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+          timezoneOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+          clientRequestId: reqId,
+        );
+        final rem = ReminderModel.fromJson(
+          Map<String, dynamic>.from(res['reminder'] as Map),
+        );
+        final dt = DateTime.tryParse(rem.dueAt);
+        if (dt != null) {
+          await NotificationService.instance.scheduleReminder(
+            reminderId: rem.id,
+            title: rem.title,
+            dueAt: dt,
+            notes: rem.notes,
+          );
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'تم حفظ التذكير المتكرر (${res['recurrence_description'] ?? ''}) ✅',
+              ),
+            ),
+          );
+        }
+        await _loadReminders();
+        return;
+      }
+
       final dueAt = DateTime.now().add(Duration(minutes: minutesFromNow));
       final res = await widget.apiClient.createReminderWithStatus(
         userId: widget.user.id,
@@ -237,6 +436,122 @@ class _RemindersScreenState extends State<RemindersScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
       await _loadReminders();
+    }
+  }
+
+  Future<void> _toggleSeriesPause(ReminderModel rem) async {
+    final nextPaused = !rem.recurrencePaused;
+    try {
+      await widget.apiClient.manageRecurringSeries(
+        reminderId: rem.id,
+        scope: 'all_future',
+        paused: nextPaused,
+      );
+      await _loadReminders();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              nextPaused
+                  ? 'تم إيقاف السلسلة المتكررة مؤقتًا ⏸'
+                  : 'تم استئناف السلسلة المتكررة ▶️',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث حالة السلسلة: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _editSeriesScopeDialog(ReminderModel rem, String scope) async {
+    final titleCtrl = TextEditingController(text: rem.title);
+    final notesCtrl = TextEditingController(text: rem.notes ?? '');
+    TimeOfDay pickedTime = TimeOfDay.fromDateTime(
+      DateTime.tryParse(rem.dueAt)?.toLocal() ?? DateTime.now(),
+    );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(
+            scope == 'this_only'
+                ? 'تعديل هذه المرة فقط'
+                : 'تعديل السلسلة كلها',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(labelText: 'عنوان المهمة'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: notesCtrl,
+                decoration: const InputDecoration(labelText: 'ملاحظات'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final p = await showTimePicker(
+                    context: ctx,
+                    initialTime: pickedTime,
+                  );
+                  if (p != null) setD(() => pickedTime = p);
+                },
+                icon: const Icon(Icons.access_time_rounded, size: 17),
+                label: Text(
+                  'الساعة: ${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حفظ التعديل'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      try {
+        final origLocal = DateTime.tryParse(rem.dueAt)?.toLocal() ?? DateTime.now();
+        final nextDt = DateTime(
+          origLocal.year,
+          origLocal.month,
+          origLocal.day,
+          pickedTime.hour,
+          pickedTime.minute,
+        );
+        final hhmm =
+            '${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}';
+        await widget.apiClient.manageRecurringSeries(
+          reminderId: rem.id,
+          scope: scope,
+          title: titleCtrl.text.trim(),
+          notes: notesCtrl.text.trim(),
+          dueAtIso: formatLocalIsoWithOffset(nextDt),
+          timeHhmm: scope == 'all_future' ? hhmm : null,
+        );
+        await _loadReminders();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تعذر تعديل التذكير: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -399,14 +714,32 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _openFocusTimer(ReminderModel rem) async {
-    final completed = await showDialog<bool>(
+    await showFocusSessionSheet(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _FocusTimerDialog(title: rem.title),
+      focusController: _effectiveFocus,
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      initialTaskTitle: rem.title,
+      sourceType: 'reminder',
+      sourceId: rem.id,
+      initialMinutes: 10,
+      notificationsEnabled: _notifChannelReady,
+      onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
     );
-    if (completed == true) {
-      await _handleAction(rem, 'done');
-    }
+  }
+
+  Future<void> _openHelpStartForReminder(ReminderModel rem) async {
+    await showHelpMeStartSheet(
+      context: context,
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      focusController: _effectiveFocus,
+      initialTaskTitle: rem.title,
+      sourceType: 'reminder',
+      sourceId: rem.id,
+      notificationsEnabled: _notifChannelReady,
+      onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
+    );
   }
 
   Future<void> _sendReminderEmailNow(ReminderModel rem) async {
@@ -434,21 +767,67 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }
   }
 
-  Future<void> _handleAction(ReminderModel rem, String action) async {
+  Future<void> _handleAction(
+    ReminderModel rem,
+    String action, {
+    int snoozeMinutes = 15,
+    String? customDueAtIso,
+  }) async {
     try {
       final res = await widget.apiClient.reminderAction(
         reminderId: rem.id,
         action: action,
+        snoozeMinutes: snoozeMinutes,
+        customDueAtIso: customDueAtIso,
+        notificationsReady: _notifChannelReady,
       );
-      final followup = res['followup_suggestion'] as String?;
-      if (followup != null) {
-        await NotificationService.instance.showFriendlyFollowup(
-          'Virtual Mum تتابع معك',
-          followup,
-        );
+      final updatedMap = res['reminder'] as Map<String, dynamic>?;
+      if (updatedMap != null && action == 'snooze') {
+        final updatedRem = ReminderModel.fromJson(updatedMap);
+        final dt = DateTime.tryParse(updatedRem.dueAt);
+        if (dt != null) {
+          await NotificationService.instance.scheduleReminder(
+            reminderId: updatedRem.id,
+            title: updatedRem.title,
+            dueAt: dt,
+            notes: updatedRem.notes,
+          );
+        }
+      } else if (action == 'done') {
+        await NotificationService.instance.cancelReminder(rem.id);
+        final nextMap = res['next_occurrence'] as Map<String, dynamic>?;
+        if (nextMap != null) {
+          final nextRem = ReminderModel.fromJson(nextMap);
+          final dt = DateTime.tryParse(nextRem.dueAt);
+          if (dt != null) {
+            await NotificationService.instance.scheduleReminder(
+              reminderId: nextRem.id,
+              title: nextRem.title,
+              dueAt: dt,
+              notes: nextRem.notes,
+            );
+          }
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'تمت ✅ وتمت جدولة الحلقة القادمة: ${formatReminderCardTime(nextRem.dueAt)}',
+                ),
+              ),
+            );
+          }
+        }
       }
+
+      final followup = res['followup_suggestion'] as String?;
+      final notifNote = res['notification_note'] as String?;
       if (mounted) {
         setState(() => _followupBanner = followup);
+        if (notifNote != null && action == 'snooze') {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(notifNote)),
+          );
+        }
       }
       await _loadReminders();
     } catch (e) {
@@ -458,6 +837,112 @@ class _RemindersScreenState extends State<RemindersScreen> {
         );
       }
     }
+  }
+
+  Future<void> _openSnoozeSheet(ReminderModel rem) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.midnight,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'تأجيل: ${rem.title}',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'التأجيل بيحدّث نفس التذكير بدون إنشاء نسخة مكررة.',
+                style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ActionChip(
+                    label: const Text('+10 دقايق'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _handleAction(rem, 'snooze', snoozeMinutes: 10);
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('+30 دقيقة'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _handleAction(rem, 'snooze', snoozeMinutes: 30);
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('+ساعة'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _handleAction(rem, 'snooze', snoozeMinutes: 60);
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('بكرة 9 ص'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      final tmr = DateTime.now().add(const Duration(days: 1));
+                      final target = DateTime(tmr.year, tmr.month, tmr.day, 9, 0);
+                      _handleAction(
+                        rem,
+                        'snooze',
+                        customDueAtIso: formatLocalIsoWithOffset(target),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  final now = DateTime.now();
+                  final base = DateTime.tryParse(rem.dueAt)?.toLocal() ??
+                      now.add(const Duration(minutes: 30));
+                  final pickedDate = await showDatePicker(
+                    context: context,
+                    initialDate: base.isBefore(now) ? now : base,
+                    firstDate: now.subtract(const Duration(days: 1)),
+                    lastDate: now.add(const Duration(days: 365)),
+                  );
+                  if (pickedDate == null || !mounted) return;
+                  final pickedTime = await showTimePicker(
+                    context: context,
+                    initialTime: TimeOfDay.fromDateTime(base),
+                  );
+                  if (pickedTime == null || !mounted) return;
+                  final target = DateTime(
+                    pickedDate.year,
+                    pickedDate.month,
+                    pickedDate.day,
+                    pickedTime.hour,
+                    pickedTime.minute,
+                  );
+                  await _handleAction(
+                    rem,
+                    'snooze',
+                    customDueAtIso: formatLocalIsoWithOffset(target),
+                  );
+                },
+                icon: const Icon(Icons.event_rounded, size: 18),
+                label: const Text('اختار موعد مخصص (تاريخ ووقت)'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _editReminderDialog(ReminderModel rem) async {
@@ -943,6 +1428,37 @@ class _RemindersScreenState extends State<RemindersScreen> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        if (rem.recurrenceDescription != null) ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: (rem.recurrencePaused
+                                          ? AppTheme.amberGlow
+                                          : AppTheme.teal)
+                                      .withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  rem.recurrencePaused
+                                      ? '⏸ متوقف مؤقتًا • ${rem.recurrenceDescription}'
+                                      : '🔁 ${rem.recurrenceDescription}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: rem.recurrencePaused
+                                        ? AppTheme.amberGlow
+                                        : AppTheme.teal,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -965,7 +1481,24 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 ),
               ],
               const SizedBox(height: 12),
-              Row(
+              if (!isDone && (rem.snoozeCount + rem.passCount >= 2)) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ActionChip(
+                    avatar: const Icon(Icons.compress_rounded,
+                        size: 16, color: AppTheme.amberGlow),
+                    label: Text(
+                      'اتأجل ${rem.snoozeCount + rem.passCount} مرات — نصغّره لـ 5 دقايق؟',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    onPressed: () => _openHelpStartForReminder(rem),
+                  ),
+                ),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (!isDone) ...[
                     ElevatedButton.icon(
@@ -980,9 +1513,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       icon: const Icon(Icons.check_rounded, size: 17),
                       label: const Text('تمت'),
                     ),
-                    const SizedBox(width: 8),
                     OutlinedButton.icon(
-                      onPressed: () => _handleAction(rem, 'snooze'),
+                      onPressed: () => _openSnoozeSheet(rem),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.cream,
                         side: BorderSide(
@@ -1001,6 +1533,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
                             : 'تأجيل',
                       ),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: () => _openHelpStartForReminder(rem),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.teal,
+                        side: BorderSide(
+                          color: AppTheme.teal.withValues(alpha: 0.45),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.bolt_rounded, size: 16),
+                      label: const Text('ساعدني أبدأ'),
+                    ),
                   ] else
                     const Text(
                       'مهمة مكتملة',
@@ -1010,12 +1558,17 @@ class _RemindersScreenState extends State<RemindersScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                  const Spacer(),
                   PopupMenuButton<String>(
                     tooltip: 'المزيد',
                     onSelected: (choice) {
                       if (choice == 'edit') {
                         _editReminderDialog(rem);
+                      } else if (choice == 'edit_this_only') {
+                        _editSeriesScopeDialog(rem, 'this_only');
+                      } else if (choice == 'edit_series_all') {
+                        _editSeriesScopeDialog(rem, 'all_future');
+                      } else if (choice == 'toggle_series_pause') {
+                        _toggleSeriesPause(rem);
                       } else if (choice == 'pass') {
                         _handleAction(rem, 'pass');
                       } else if (choice == 'focus') {
@@ -1036,6 +1589,44 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       }
                     },
                     itemBuilder: (ctx) => [
+                      if (!isDone && rem.recurrenceRule != null) ...[
+                        const PopupMenuItem(
+                          value: 'edit_this_only',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.looks_one_outlined, size: 18),
+                            title: Text('تعديل هذه المرة فقط'),
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'edit_series_all',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.repeat_rounded, size: 18),
+                            title: Text('تعديل السلسلة كلها'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'toggle_series_pause',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              rem.recurrencePaused
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.pause_circle_outline_rounded,
+                              size: 18,
+                            ),
+                            title: Text(
+                              rem.recurrencePaused
+                                  ? 'استئناف السلسلة'
+                                  : 'إيقاف السلسلة مؤقتًا',
+                            ),
+                          ),
+                        ),
+                      ],
                       if (!isDone) ...[
                         const PopupMenuItem(
                           value: 'edit',
@@ -1062,7 +1653,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(Icons.timer_outlined, size: 18),
-                            title: Text('تركيز 10 دقايق'),
+                            title: Text('ابدأ جلسة تركيز'),
                           ),
                         ),
                       ],
@@ -1357,107 +1948,6 @@ class _StatusBadge extends StatelessWidget {
           fontWeight: FontWeight.w700,
         ),
       ),
-    );
-  }
-}
-
-class _FocusTimerDialog extends StatefulWidget {
-  final String title;
-
-  const _FocusTimerDialog({required this.title});
-
-  @override
-  State<_FocusTimerDialog> createState() => _FocusTimerDialogState();
-}
-
-class _FocusTimerDialogState extends State<_FocusTimerDialog> {
-  static const int _initialSeconds = 600;
-  int _remainingSeconds = _initialSeconds;
-  bool _running = true;
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _startTimer();
-  }
-
-  void _startTimer() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !_running) return;
-      if (_remainingSeconds <= 1) {
-        _timer?.cancel();
-        setState(() {
-          _remainingSeconds = 0;
-          _running = false;
-        });
-      } else {
-        setState(() => _remainingSeconds -= 1);
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final mins = (_remainingSeconds ~/ 60).toString().padLeft(2, '0');
-    final secs = (_remainingSeconds % 60).toString().padLeft(2, '0');
-    return AlertDialog(
-      title: Text('وضع التركيز: ${widget.title}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            '10 دقايق تركيز كاملة — خطوة صغيرة تخلص نص المهمة!',
-            style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '$mins:$secs',
-            style: const TextStyle(
-              fontSize: 42,
-              fontWeight: FontWeight.w800,
-              color: AppTheme.teal,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => setState(() => _running = !_running),
-                icon: Icon(_running ? Icons.pause : Icons.play_arrow),
-                label: Text(_running ? 'إيقاف مؤقت' : 'متابعة'),
-              ),
-              const SizedBox(width: 8),
-              TextButton(
-                onPressed: () => setState(() {
-                  _remainingSeconds = _initialSeconds;
-                  _running = true;
-                }),
-                child: const Text('إعادة 10:00'),
-              ),
-            ],
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('إغلاق'),
-        ),
-        FilledButton.icon(
-          onPressed: () => Navigator.pop(context, true),
-          icon: const Icon(Icons.check_circle_outline),
-          label: const Text('أنجزت المهمة ✅'),
-        ),
-      ],
     );
   }
 }

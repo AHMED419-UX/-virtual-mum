@@ -4,7 +4,14 @@ from datetime import datetime, timedelta, timezone
 import re
 from typing import Any, Callable, Iterator
 
-from ..database import Database
+from ..database import (
+    Database,
+    compute_next_occurrence_iso,
+    describe_recurrence_ar,
+    is_sensitive_health_memory,
+    normalize_day_codes,
+    normalize_recurrence_rule,
+)
 from ..gemini_service import (
     AIClientProtocol,
     apply_bounded_persona_update,
@@ -98,7 +105,12 @@ _FEMALE_FIX_MASCULINE_2ND_PERSON: tuple[tuple[str, str], ...] = (
 )
 
 
-def polish_reply_consistency(reply_text: str, user_gender: str = "unspecified") -> str:
+def polish_reply_consistency(
+    reply_text: str,
+    user_gender: str = "unspecified",
+    *,
+    allow_nicknames: bool = False,
+) -> str:
     """Strip leaked meta-tags and enforce strict user-gender consistency in second-person grammar."""
     if not reply_text:
         return reply_text
@@ -109,6 +121,9 @@ def polish_reply_consistency(reply_text: str, user_gender: str = "unspecified") 
         flags=re.DOTALL | re.IGNORECASE,
     ).strip()
     cleaned = re.sub(r"^\s*\[مراجعة داخلية[^\]]*\]:?\s*", "", cleaned).strip()
+
+    if not allow_nicknames:
+        cleaned = re.sub(r"(?<!\w)يا\s+(?:بطل|بطلة|حبيبي|حبيبتي)[،,]?\s*", "", cleaned)
 
     if user_gender == "male":
         cleaned = re.sub(r"(?<!\w)يا\s+بطلة[،,]?\s*", "", cleaned)
@@ -190,9 +205,12 @@ def verify_reminder_truth(
     deleted_reminder_ids: list[str] | None = None,
     tool_outcomes: list[dict[str, Any]] | None = None,
     user_gender: str = "unspecified",
+    allow_nicknames: bool = False,
 ) -> str:
     """Ensure replies match real database execution, failure states, notifications, and gender."""
-    cleaned = polish_reply_consistency(reply_text, user_gender=user_gender)
+    cleaned = polish_reply_consistency(
+        reply_text, user_gender=user_gender, allow_nicknames=allow_nicknames
+    )
     if not cleaned:
         return cleaned
 
@@ -202,7 +220,14 @@ def verify_reminder_truth(
     reminder_errors = [
         o
         for o in outcomes
-        if o.get("tool") in {"create_reminder", "update_reminder", "cancel_reminder"}
+        if o.get("tool")
+        in {
+            "create_reminder",
+            "update_reminder",
+            "cancel_reminder",
+            "create_recurring_reminder",
+            "manage_recurring_series",
+        }
         and o.get("status") == "error"
     ]
     any_reminder_success = bool(created_reminders or updated_list or deleted_list)
@@ -261,7 +286,7 @@ class ChatService:
     def __init__(
         self,
         db: Database,
-        ai_client: AIClientProtocol,
+        ai_client: AIClientProtocol | None = None,
         email_service: EmailService | None = None,
         app_url: str = "https://virtual-mum.vercel.app",
     ) -> None:
@@ -374,6 +399,10 @@ class ChatService:
         updated_reminders: list[dict[str, Any]] = []
         deleted_reminder_ids: list[str] = []
         tool_outcomes: list[dict[str, Any]] = []
+        start_suggestion_holder: list[dict[str, Any]] = []
+        plan_draft_holder: list[dict[str, Any]] = []
+        recurrence_draft_holder: list[dict[str, Any]] = []
+        preference_suggestion_holder: list[dict[str, Any]] = []
         saved_memories: list[dict[str, Any]] = []
         email_notifications: list[dict[str, Any]] = []
 
@@ -585,13 +614,249 @@ class ChatService:
                     tool_outcomes.append({"tool": name, **err})
                     return err
 
+            if name == "suggest_start_step":
+                t_title = str(args.get("task_title") or "").strip() or "مهمتك الحالية"
+                s_text = str(args.get("step_text") or "").strip()
+                dur = max(2, min(15, int(args.get("duration_minutes") or 5)))
+                if not s_text:
+                    s_text = f"ابدأ بجزء واحد صغير جدًا من «{t_title}» لمدة {dur} دقايق بس."
+                suggestion = {
+                    "needs_task": False,
+                    "task_title": t_title,
+                    "step_text": s_text,
+                    "suggested_minutes": dur,
+                    "source_type": "chat",
+                    "source_id": None,
+                    "shrink_level": 0,
+                    "auto_saved": False,
+                }
+                start_suggestion_holder.clear()
+                start_suggestion_holder.append(suggestion)
+                tool_outcomes.append({"tool": name, "status": "suggested", **suggestion})
+                return {"status": "suggested", **suggestion}
+
+            if name == "propose_daily_plan_draft":
+                raw_date = str(args.get("plan_date") or "").strip()
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+                    raw_date = base_dt.date().isoformat()
+                raw_items = args.get("items") or []
+                clean_items: list[dict[str, Any]] = []
+                for idx, item in enumerate(raw_items[:5]):
+                    if not isinstance(item, dict):
+                        continue
+                    details = str(item.get("details") or "").strip()
+                    if not details:
+                        continue
+                    category = str(item.get("category") or "مهمة").strip() or "مهمة"
+                    r_time = str(item.get("remind_at_time") or "").strip() or None
+                    if r_time and not re.fullmatch(r"\d{1,2}:\d{2}", r_time):
+                        r_time = None
+                    r_enabled = bool(item.get("remind_enabled", False)) and bool(r_time)
+                    clean_items.append(
+                        {
+                            "category": category,
+                            "details": details,
+                            "remind_at_time": r_time,
+                            "remind_enabled": r_enabled,
+                            "item_status": "scheduled" if r_enabled else "unscheduled",
+                            "position": idx,
+                        }
+                    )
+                if not clean_items:
+                    err = {"status": "error", "error": "No valid tasks to draft."}
+                    tool_outcomes.append({"tool": name, **err})
+                    return err
+                draft = {
+                    "plan_date": raw_date,
+                    "items": clean_items,
+                    "summary_note": str(args.get("summary_note") or "").strip(),
+                    "auto_saved": False,
+                }
+                plan_draft_holder.clear()
+                plan_draft_holder.append(draft)
+                tool_outcomes.append({"tool": name, "status": "draft_ready", "count": len(clean_items)})
+                return {"status": "draft_ready", "plan_draft": draft}
+
+            if name == "create_recurring_reminder":
+                raw_title = str(args.get("title") or "").strip()
+                if not raw_title:
+                    err = {"status": "error", "error": "Reminder title is required."}
+                    tool_outcomes.append({"tool": name, **err})
+                    return err
+                tz_offset = int(base_dt.utcoffset().total_seconds() // 60) if base_dt.utcoffset() else int(user.get("timezone_offset_minutes", 120) or 120)
+                rule, err_code = normalize_recurrence_rule(
+                    {
+                        "freq": args.get("freq") or "daily",
+                        "days": args.get("days"),
+                        "time_hhmm": args.get("time_hhmm") or "",
+                        "tz_offset_minutes": tz_offset,
+                    },
+                    user_work_days=user.get("work_days"),
+                    default_offset_minutes=tz_offset,
+                )
+                if err_code == "missing_work_days":
+                    out = {
+                        "status": "needs_work_days",
+                        "question_ar": "أيام الشغل عندك إيه عشان أضبط عليها التكرار؟ (مثلاً من الأحد للخميس ولا أيام تانية؟)",
+                    }
+                    tool_outcomes.append({"tool": name, **out})
+                    return out
+                if err_code or rule is None:
+                    err = {"status": "error", "error": f"Invalid recurrence parameters: {err_code}"}
+                    tool_outcomes.append({"tool": name, **err})
+                    return err
+                desc = describe_recurrence_ar(rule) or "تذكير متكرر"
+                next_due = compute_next_occurrence_iso(rule, after_utc=base_dt, fallback_offset_minutes=tz_offset)
+                confirmed = bool(args.get("confirmed", False))
+                notes_val = str(args.get("notes") or "").strip() or None
+                if not confirmed:
+                    preview = {
+                        "title": raw_title,
+                        "rule": rule,
+                        "recurrence_description": desc,
+                        "next_due_at": next_due,
+                        "notes": notes_val,
+                        "auto_saved": False,
+                        "limitation_note": "ملاحظة: الجدولة التلقائية تتحدث عند فتح التطبيق، بينما منبهات الخلفية عبر الخادم تعتمد على دورة الخادم اليومية." if not notifications_ready else None,
+                    }
+                    recurrence_draft_holder.clear()
+                    recurrence_draft_holder.append(preview)
+                    tool_outcomes.append({"tool": name, "status": "preview", **preview})
+                    return {"status": "preview", "recurrence_draft": preview}
+
+                dup = self.db.find_duplicate_pending_reminder(req.user_id, raw_title, next_due)
+                if dup is not None:
+                    if all(r["id"] != dup["id"] for r in created_reminders):
+                        created_reminders.append(dup)
+                    tool_outcomes.append({"tool": name, "status": "deduplicated", "reminder_id": dup["id"], "title": dup["title"], "due_at": dup["due_at"]})
+                    return {"status": "deduplicated", "reminder": dup, "recurrence_description": desc}
+                rem = self.db.create_reminder(
+                    user_id=req.user_id,
+                    title=raw_title,
+                    due_at=next_due,
+                    notes=notes_val,
+                    recurrence_rule=rule,
+                )
+                created_reminders.append(rem)
+                tool_outcomes.append({"tool": name, "status": "created", "reminder_id": rem["id"], "title": rem["title"], "due_at": rem["due_at"], "recurrence_description": desc})
+                return {"status": "created", "reminder": rem, "recurrence_description": desc}
+
+            if name == "manage_recurring_series":
+                rem_id = str(args.get("reminder_id") or "").strip()
+                scope = str(args.get("scope") or "all_future").strip()
+                if scope not in {"this_only", "all_future"}:
+                    scope = "all_future"
+                existing = self.db.get_reminder(rem_id) if rem_id else None
+                if not existing or existing.get("user_id") != req.user_id:
+                    pending = [
+                        {"id": r["id"], "title": r["title"], "due_at": r["due_at"], "recurrence_description": r.get("recurrence_description")}
+                        for r in self.db.list_reminders(req.user_id, status="pending")[:8]
+                    ]
+                    err = {"status": "error", "error": "Recurring reminder not found.", "candidates": pending}
+                    tool_outcomes.append({"tool": name, **err})
+                    return err
+                due_iso = None
+                if args.get("due_at_iso"):
+                    try:
+                        due_iso = normalize_due_iso(str(args["due_at_iso"]), base_dt)
+                    except Exception as exc:
+                        err = {"status": "error", "error": f"Invalid due_at_iso: {exc}"}
+                        tool_outcomes.append({"tool": name, **err})
+                        return err
+                next_rule = None
+                if args.get("time_hhmm") and isinstance(existing.get("recurrence_rule"), dict):
+                    merged_rule = dict(existing["recurrence_rule"])
+                    merged_rule["time_hhmm"] = str(args["time_hhmm"]).strip()
+                    next_rule, _ = normalize_recurrence_rule(merged_rule, user_work_days=user.get("work_days"))
+                res = self.db.manage_recurring_series(
+                    user_id=req.user_id,
+                    reminder_id=rem_id,
+                    scope=scope,
+                    paused=args.get("paused"),
+                    title=str(args["title"]) if args.get("title") is not None else None,
+                    due_at=due_iso,
+                    notes=str(args["notes"]) if args.get("notes") is not None else None,
+                    recurrence_rule=next_rule,
+                )
+                upd = res.get("reminder")
+                if upd:
+                    updated_reminders.append(upd)
+                    tool_outcomes.append({"tool": name, "status": "updated", "reminder_id": upd["id"], "scope": scope, "affected_count": res.get("affected_count", 1)})
+                    return {"status": "updated", "reminder": upd, "scope": scope, "affected_count": res.get("affected_count", 1)}
+                err = {"status": "error", "error": "Failed to update recurring series."}
+                tool_outcomes.append({"tool": name, **err})
+                return err
+
+            if name == "propose_preference_update":
+                pref_key = str(args.get("preference_key") or "").strip()
+                pref_val = str(args.get("preference_value") or "").strip()
+                label_ar = str(args.get("display_label_ar") or pref_val).strip()
+                explicit = bool(args.get("explicit_user_request", False))
+                if is_sensitive_health_memory(f"{pref_val} {label_ar}"):
+                    return {
+                        "status": "rejected_sensitive",
+                        "reason": "Health or diagnostic information cannot be auto-saved.",
+                    }
+                if not explicit:
+                    cand = {
+                        "preference_key": pref_key,
+                        "preference_value": pref_val,
+                        "display_label_ar": label_ar,
+                        "auto_saved": False,
+                        "question_ar": "تحب أحفظ التفضيل ده؟",
+                    }
+                    preference_suggestion_holder.clear()
+                    preference_suggestion_holder.append(cand)
+                    tool_outcomes.append({"tool": name, "status": "needs_confirmation", **cand})
+                    return {"status": "needs_confirmation", "question_ar": "تحب أحفظ التفضيل ده؟", "suggestion": cand}
+
+                # Explicit request -> save directly without unnecessary confirmation
+                kwargs: dict[str, Any] = {}
+                low = pref_val.lower()
+                if pref_key == "response_length_pref" and low in {"concise", "balanced", "detailed"}:
+                    kwargs["response_length_pref"] = low
+                elif pref_key == "user_gender" and low in {"male", "female", "unspecified"}:
+                    kwargs["user_gender"] = low
+                elif pref_key == "allow_nicknames":
+                    kwargs["allow_nicknames"] = low in {"true", "1", "yes", "نعم"}
+                elif pref_key == "preferred_focus_windows":
+                    kwargs["preferred_focus_windows"] = pref_val
+                elif pref_key == "proactive_followup_enabled":
+                    kwargs["proactive_followup_enabled"] = low in {"true", "1", "yes", "نعم"}
+                elif pref_key == "followup_daily_limit":
+                    try:
+                        kwargs["followup_daily_limit"] = max(0, min(10, int(pref_val)))
+                    except ValueError:
+                        pass
+                elif pref_key == "quiet_hours" and "-" in pref_val:
+                    qs, qe = [p.strip() for p in pref_val.split("-", 1)]
+                    if re.fullmatch(r"\d{2}:\d{2}", qs) and re.fullmatch(r"\d{2}:\d{2}", qe):
+                        kwargs["quiet_hours_start"] = qs
+                        kwargs["quiet_hours_end"] = qe
+                elif pref_key == "work_days":
+                    days_norm = normalize_day_codes(pref_val.replace("،", ",").split(","))
+                    if days_norm:
+                        kwargs["work_days"] = days_norm
+                if not kwargs:
+                    return {"status": "error", "error": "Unsupported preference key or format."}
+                if not is_incognito:
+                    self.db.update_user_preferences(req.user_id, **kwargs)
+                tool_outcomes.append({"tool": name, "status": "saved", "preference_key": pref_key, "display_label_ar": label_ar})
+                return {"status": "saved", "preference_key": pref_key, "display_label_ar": label_ar}
+
             if name == "save_memory":
                 if is_incognito:
                     return {
                         "status": "skipped",
                         "reason": "Incognito mode is active; memory was not persisted.",
                     }
-                content, rejected = sanitize_memory_content(str(args.get("content", "")))
+                raw_mem = str(args.get("content", ""))
+                if is_sensitive_health_memory(raw_mem):
+                    return {
+                        "status": "rejected_sensitive",
+                        "reason": "Sensitive health/diagnostic information cannot be auto-saved without manual entry.",
+                    }
+                content, rejected = sanitize_memory_content(raw_mem)
                 if rejected or not content:
                     return {
                         "status": "ignored",
@@ -626,6 +891,10 @@ class ChatService:
             "updated_reminders": updated_reminders,
             "deleted_reminder_ids": deleted_reminder_ids,
             "tool_outcomes": tool_outcomes,
+            "start_suggestion_holder": start_suggestion_holder,
+            "plan_draft_holder": plan_draft_holder,
+            "recurrence_draft_holder": recurrence_draft_holder,
+            "preference_suggestion_holder": preference_suggestion_holder,
             "saved_memories": saved_memories,
             "email_notifications": email_notifications,
             "execute_tool": execute_tool,
@@ -687,6 +956,10 @@ class ChatService:
             updated_reminders=ctx["updated_reminders"],
             deleted_reminder_ids=ctx["deleted_reminder_ids"],
             tool_outcomes=ctx["tool_outcomes"],
+            start_suggestion=(ctx.get("start_suggestion_holder") or [None])[0],
+            plan_draft=(ctx.get("plan_draft_holder") or [None])[0],
+            recurrence_draft=(ctx.get("recurrence_draft_holder") or [None])[0],
+            preference_suggestion=(ctx.get("preference_suggestion_holder") or [None])[0],
             saved_memories=saved_memories,
             persona_traits=updated_traits,
             retrieved_memory_count=len(ctx["retrieved_memories"]),
@@ -696,9 +969,17 @@ class ChatService:
     def handle_chat(
         self, req: ChatRequest, *, defer_evolution: bool = False
     ) -> ChatResponse:
+        cached = self.db.get_idempotent_chat_response(req.user_id, req.client_request_id)
+        if cached is not None:
+            return ChatResponse(**cached)
+
         ctx = self._prepare_context(req)
         if "crisis_response" in ctx:
-            return ctx["crisis_response"]
+            resp = ctx["crisis_response"]
+            self.db.save_idempotent_chat_response(
+                req.user_id, req.client_request_id, resp.model_dump()
+            )
+            return resp
 
         reply_text = self.ai_client.run_chat_turn(
             system_instruction=ctx["system_prompt"],
@@ -710,7 +991,7 @@ class ChatService:
             audio_mime_type=req.audio_mime_type,
             tool_executor=ctx["execute_tool"],
         )
-        return self._finalize_turn(
+        resp = self._finalize_turn(
             req=req,
             ctx=ctx,
             reply_text=verify_reminder_truth(
@@ -721,15 +1002,31 @@ class ChatService:
                 deleted_reminder_ids=ctx["deleted_reminder_ids"],
                 tool_outcomes=ctx["tool_outcomes"],
                 user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
+                allow_nicknames=bool(ctx["user"].get("allow_nicknames", False)),
             ),
             defer_evolution=defer_evolution,
         )
+        self.db.save_idempotent_chat_response(
+            req.user_id, req.client_request_id, resp.model_dump()
+        )
+        return resp
 
     def handle_chat_stream(self, req: ChatRequest) -> Iterator[dict[str, Any]]:
         """Yield incremental text deltas immediately, then persist turn and yield done frame."""
+        cached = self.db.get_idempotent_chat_response(req.user_id, req.client_request_id)
+        if cached is not None:
+            cached_resp = ChatResponse(**cached)
+            if cached_resp.reply:
+                yield {"type": "delta", "text": cached_resp.reply}
+            yield {"type": "done", "response": cached_resp.model_dump()}
+            return
+
         ctx = self._prepare_context(req)
         if "crisis_response" in ctx:
             crisis: ChatResponse = ctx["crisis_response"]
+            self.db.save_idempotent_chat_response(
+                req.user_id, req.client_request_id, crisis.model_dump()
+            )
             yield {"type": "delta", "text": crisis.reply}
             yield {"type": "done", "response": crisis.model_dump()}
             return
@@ -775,6 +1072,7 @@ class ChatService:
             deleted_reminder_ids=ctx["deleted_reminder_ids"],
             tool_outcomes=ctx["tool_outcomes"],
             user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
+            allow_nicknames=bool(ctx["user"].get("allow_nicknames", False)),
         )
         if verified_reply != reply_text:
             if verified_reply.startswith(reply_text):
@@ -788,6 +1086,9 @@ class ChatService:
             ctx=ctx,
             reply_text=reply_text,
             defer_evolution=True,
+        )
+        self.db.save_idempotent_chat_response(
+            req.user_id, req.client_request_id, response.model_dump()
         )
         yield {"type": "done", "response": response.model_dump()}
 
@@ -845,10 +1146,16 @@ class ChatService:
             }
             for item in evolution.get("extracted_memories", [])[:2]:
                 fact = str(item.get("content", "")).strip()
-                if fact and fact.lower() not in existing_contents:
+                cat = str(item.get("category", "general"))
+                if (
+                    fact
+                    and fact.lower() not in existing_contents
+                    and not is_sensitive_health_memory(fact)
+                    and cat != "preference"
+                ):
                     mem = self.db.add_memory(
                         user_id=user_id,
-                        category=str(item.get("category", "general")),
+                        category=cat,
                         content=fact,
                         importance=int(item.get("importance", 3)),
                         embedding=None,
@@ -860,3 +1167,167 @@ class ChatService:
         except Exception:
             self.db.update_persona(user_id, current_traits, increment_interactions=True)
             return current_traits, added
+
+    def suggest_help_start(
+        self,
+        *,
+        user_id: str,
+        task_title: str | None = None,
+        source_type: str = "chat",
+        source_id: str | None = None,
+        current_step: str | None = None,
+        shrink: bool = False,
+        change_task: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve an existing task from context or ask one focused question, proposing one 5-min step."""
+        user = self.db.get_user(user_id)
+        if not user:
+            raise KeyError("User not found.")
+        gender = str(user.get("user_gender") or "unspecified")
+        today_str = self.db.user_local_date(user_id)
+        daily_items = self.db.list_daily_plan_items(user_id, today_str)
+        reminders = self.db.list_reminders(user_id)
+        active_rems = [r for r in reminders if r["status"] in {"pending", "snoozed"}]
+
+        candidates: list[dict[str, Any]] = []
+        seen_titles: set[str] = set()
+        for item in daily_items:
+            if item.get("is_done"):
+                continue
+            label = f"{item.get('category', 'مهمة')}: {item.get('details', '')}".strip(": ")
+            if label and label.lower() not in seen_titles:
+                seen_titles.add(label.lower())
+                candidates.append(
+                    {
+                        "task_title": label,
+                        "source_type": "daily_plan",
+                        "source_id": item.get("id"),
+                    }
+                )
+        for rem in active_rems:
+            t = str(rem.get("title") or "").strip()
+            if t and t.lower() not in seen_titles:
+                seen_titles.add(t.lower())
+                candidates.append(
+                    {
+                        "task_title": t,
+                        "source_type": "reminder",
+                        "source_id": rem.get("id"),
+                    }
+                )
+
+        resolved_title = (task_title or "").strip()
+        resolved_source = source_type
+        resolved_id = source_id
+
+        if not change_task and not resolved_title:
+            # 1. Check recent user chat messages for an explicit active task before falling back to lists
+            recent_msgs = self.db.list_recent_messages(user_id, limit=8)
+            task_cue_re = re.compile(
+                r"(?:عايز(?:ة)?\s+(?:أبدأ|أذاكر|أعمل|أخلص)|عندي\s+|ورايا\s+|بذاكر\s+|بحضر\s+|مهمة\s+|مضغوط(?:ة)?\s+من\s+|متكسل(?:ة)?\s+(?:من|عن)\s+)([^\n.!؟]{3,90})"
+            )
+            for m in reversed(recent_msgs):
+                if m.get("role") != "user":
+                    continue
+                txt = str(m.get("content") or "").strip()
+                match = task_cue_re.search(txt)
+                if match:
+                    extracted = match.group(1).strip(" .،:!؟")
+                    extracted = re.sub(r"^(?:في|على|عن|بـ?)\s+", "", extracted).strip()
+                    if extracted and len(extracted) >= 3 and "عارف أبدأ" not in extracted and "عارفة أبدأ" not in extracted:
+                        resolved_title = extracted
+                        resolved_source = "chat"
+                        resolved_id = None
+                        break
+            # 2. Otherwise reuse unfinished daily plan or pending reminder
+            if not resolved_title and candidates:
+                resolved_title = str(candidates[0]["task_title"])
+                resolved_source = str(candidates[0]["source_type"])
+                resolved_id = candidates[0].get("source_id")
+
+        if change_task or not resolved_title:
+            if gender == "female":
+                q = "إيه المهمة الواحدة اللي تحبي تبدأي فيها دلوقتي؟"
+            elif gender == "male":
+                q = "إيه المهمة الواحدة اللي تحب تبدأ فيها دلوقتي؟"
+            else:
+                q = "إيه المهمة الواحدة اللي عايزين نبدأ فيها دلوقتي؟"
+            return {
+                "needs_task": True,
+                "question": q,
+                "candidates": candidates[:6],
+                "auto_saved": False,
+            }
+
+        step_text, minutes = _craft_micro_start_step(
+            task_title=resolved_title,
+            user_gender=gender,
+            shrink=shrink,
+            current_step=current_step,
+        )
+        return {
+            "needs_task": False,
+            "task_title": resolved_title,
+            "step_text": step_text,
+            "suggested_minutes": minutes,
+            "source_type": resolved_source,
+            "source_id": resolved_id,
+            "shrink_level": 1 if shrink else 0,
+            "candidates": candidates[:6],
+            "auto_saved": False,
+        }
+
+
+def _craft_micro_start_step(
+    *,
+    task_title: str,
+    user_gender: str,
+    shrink: bool = False,
+    current_step: str | None = None,
+) -> tuple[str, int]:
+    """Build ONE realistic ~5-min (or ~2-min shrunk) step tied directly to task_title."""
+    lower = task_title.lower()
+    is_fem = user_gender == "female"
+    is_male = user_gender == "male"
+
+    def addr(m: str, f: str, n: str) -> str:
+        return f if is_fem else (m if is_male else n)
+
+    if shrink:
+        minutes = 2
+        if any(k in lower for k in ("مذاكر", "درس", "كتاب", "unit", "فصل", "محاضر", "قراء", "امتحان", "فيزياء", "كيمياء", "تاريخ", "إنجليز", "رياض")):
+            step = (
+                f"{addr('افتح', 'افتحي', 'خلّينا نفتح')} «{task_title}» قدامك، "
+                f"{addr('واقرأ', 'واقرأي', 'ونقرأ')} أول 3 سطور أو العنوان الرئيسي بس لمدة دقيقتين — من غير أي التزام بالتكملة بعديهم."
+            )
+        elif any(k in lower for k in ("كود", "برمج", "تقرير", "مشروع", "شغل", "بحث", "مقال", "إيميل", "عرض")):
+            step = (
+                f"{addr('افتح', 'افتحي', 'خلّينا نفتح')} ملف «{task_title}» "
+                f"{addr('واكتب', 'واكتبي', 'ونكتب')} عنوان واحد أو سطرين تمهيد بس في دقيقتين."
+            )
+        else:
+            step = (
+                f"{addr('جهّز', 'جهّزي', 'خلّينا نجهّز')} الحاجات المطلوبة لـ«{task_title}» قدامك في دقيقتين بس، ولو الخطوة السابقة كانت تقيلة نوقف هنا: "
+                f"{addr('اعمل', 'اعملي', 'نعمل')} أول 30 ثانية بس."
+            )
+        return step, minutes
+
+    minutes = 5
+    if any(k in lower for k in ("مذاكر", "درس", "كتاب", "unit", "فصل", "محاضر", "قراء", "امتحان", "فيزياء", "كيمياء", "تاريخ", "إنجليز", "رياض")):
+        step = (
+            f"{addr('افتح', 'افتحي', 'نفتح')} «{task_title}» على أول صفحة أو عنوان واضح، "
+            f"{addr('اقرأها', 'اقرأيها', 'نقرأها')} بهدوء {addr('ولخّص', 'ولخّصي', 'ونلخّص')} نقطة واحدة مهمة لمدة 5 دقايق."
+        )
+    elif any(k in lower for k in ("كود", "برمج", "تقرير", "مشروع", "شغل", "بحث", "مقال", "إيميل", "عرض")):
+        step = (
+            f"{addr('ابدأ', 'ابدأي', 'نبدأ')} في «{task_title}» بتحديد نقطة واحدة أو كتابة أول فقرة/دالة صغيرة لمدة 5 دقايق من غير تجميل أو مثالية."
+        )
+    elif any(k in lower for k in ("ترتيب", "تنظيف", "أوض", "بيت", "رياض")):
+        step = (
+            f"{addr('اشتغل', 'اشتغلي', 'نبدأ')} على ركن واحد صغير أو أول 5 دقايق فقط من «{task_title}»، وبعدين نشوف لو حابب نكمل."
+        ).replace("حابب نكمل", addr("حابب تكمل", "حابة تكملي", "نكمل"))
+    else:
+        step = (
+            f"{addr('اختار', 'اختاري', 'نختار')} أصغر جزء في «{task_title}» {addr('وابدأ', 'وابدأي', 'ونبدأ')} فيه لمدة 5 دقايق بس، والباقي يستنى لبعدين."
+        )
+    return step, minutes

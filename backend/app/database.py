@@ -4,16 +4,181 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import re
 import sqlite3
 import ssl
 from typing import Any, Iterator, Mapping, Sequence
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
+try:
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment,misc]
 
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
+
+
+_WEEKDAY_CODES: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_AR_DAY_LABELS: dict[str, str] = {
+    "sun": "الأحد",
+    "mon": "الإثنين",
+    "tue": "الثلاثاء",
+    "wed": "الأربعاء",
+    "thu": "الخميس",
+    "fri": "الجمعة",
+    "sat": "السبت",
+}
+_DAY_ALIASES: dict[str, str] = {
+    "mon": "mon", "monday": "mon", "الاثنين": "mon", "الإثنين": "mon", "اتنين": "mon",
+    "tue": "tue", "tuesday": "tue", "الثلاثاء": "tue", "التلات": "tue", "تلات": "tue",
+    "wed": "wed", "wednesday": "wed", "الاربعاء": "wed", "الأربعاء": "wed", "اربع": "wed", "أربع": "wed",
+    "thu": "thu", "thursday": "thu", "الخميس": "thu", "خميس": "thu",
+    "fri": "fri", "friday": "fri", "الجمعة": "fri", "جمعة": "fri", "جمعه": "fri",
+    "sat": "sat", "saturday": "sat", "السبت": "sat", "سبت": "sat",
+    "sun": "sun", "sunday": "sun", "الاحد": "sun", "الأحد": "sun", "احد": "sun", "حد": "sun",
+}
+_SENSITIVE_HEALTH_RE = re.compile(
+    r"(اكتئاب|اضطراب\s+نفسي|ثنائي\s+القطب|فصام|تشخيص\s+طبي|علاج\s+نفسي|دواء|حبوب|جرعة|"
+    r"ضغط\s+الدم|السكري|مرض\s+مزمن|diagnos|medication|antidepressant|disorder|therapy\s+notes|prescription)",
+    re.IGNORECASE,
+)
+
+
+def is_sensitive_health_memory(text: str) -> bool:
+    """Block unprompted extraction of sensitive health, medication, or diagnostic claims."""
+    return bool(_SENSITIVE_HEALTH_RE.search(text or ""))
+
+
+def _format_hhmm_12h_ar(hhmm: str) -> str:
+    try:
+        hh_s, mm_s = (hhmm.strip().split(":") + ["00"])[:2]
+        h = max(0, min(23, int(hh_s)))
+        m = max(0, min(59, int(mm_s)))
+    except Exception:
+        return hhmm
+    period = "م" if h >= 12 else "ص"
+    h12 = 12 if (h % 12 == 0) else (h % 12)
+    return f"{h12}:{m:02d} {period}"
+
+
+def normalize_day_codes(raw_days: Sequence[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for d in raw_days or []:
+        key = _DAY_ALIASES.get(str(d).strip().lower())
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def normalize_recurrence_rule(
+    raw_rule: dict[str, Any],
+    *,
+    user_work_days: list[str] | None = None,
+    default_offset_minutes: int = 120,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate and normalize a recurrence rule; returns (rule, error_code)."""
+    freq = str(raw_rule.get("freq") or "daily").strip().lower()
+    if freq not in {"daily", "weekly", "workdays"}:
+        return None, "invalid_freq"
+    time_raw = str(raw_rule.get("time_hhmm") or "").strip()
+    if ":" not in time_raw:
+        return None, "invalid_time"
+    try:
+        hh_s, mm_s = (time_raw.split(":") + ["00"])[:2]
+        hh = int(hh_s)
+        mm = int(mm_s)
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return None, "invalid_time"
+        norm_time = f"{hh:02d}:{mm:02d}"
+    except Exception:
+        return None, "invalid_time"
+
+    days = normalize_day_codes(raw_rule.get("days"))
+    if freq == "daily":
+        days = ["sat", "sun", "mon", "tue", "wed", "thu", "fri"]
+    elif freq == "workdays":
+        if not days:
+            days = normalize_day_codes(user_work_days)
+        if not days:
+            return None, "missing_work_days"
+    elif freq == "weekly" and not days:
+        return None, "missing_days"
+
+    tz_name = str(raw_rule.get("tz_name") or "").strip() or None
+    if tz_name and ZoneInfo is not None:
+        try:
+            ZoneInfo(tz_name)
+        except Exception:
+            tz_name = None
+    tz_offset = int(raw_rule.get("tz_offset_minutes") or default_offset_minutes)
+    rule: dict[str, Any] = {
+        "freq": freq,
+        "days": days,
+        "time_hhmm": norm_time,
+        "tz_offset_minutes": tz_offset,
+    }
+    if tz_name:
+        rule["tz_name"] = tz_name
+    return rule, None
+
+
+def describe_recurrence_ar(rule: dict[str, Any] | None) -> str | None:
+    if not rule:
+        return None
+    freq = str(rule.get("freq") or "daily")
+    time_label = _format_hhmm_12h_ar(str(rule.get("time_hhmm") or "09:00"))
+    days = [d for d in (rule.get("days") or []) if d in _AR_DAY_LABELS]
+    if freq == "daily":
+        return f"كل يوم الساعة {time_label}"
+    days_str = " و".join(_AR_DAY_LABELS[d] for d in days) if days else "أيام محددة"
+    if freq == "workdays":
+        return f"أيام الشغل ({days_str}) الساعة {time_label}"
+    return f"كل {days_str} الساعة {time_label}"
+
+
+def compute_next_occurrence_iso(
+    rule: dict[str, Any],
+    *,
+    after_utc: datetime | None = None,
+    fallback_offset_minutes: int = 120,
+) -> str:
+    """Compute the next local wall-clock occurrence respecting optional IANA DST timezone."""
+    now_ref = after_utc or datetime.now(timezone.utc)
+    if now_ref.tzinfo is None:
+        now_ref = now_ref.replace(tzinfo=timezone.utc)
+    hh, mm = (int(p) for p in str(rule.get("time_hhmm") or "09:00").split(":")[:2])
+    allowed_days = set(rule.get("days") or _WEEKDAY_CODES)
+    tz_obj: Any = timezone(timedelta(minutes=int(rule.get("tz_offset_minutes", fallback_offset_minutes))))
+    tz_name = rule.get("tz_name")
+    if tz_name and ZoneInfo is not None:
+        try:
+            tz_obj = ZoneInfo(str(tz_name))
+        except Exception:
+            pass
+    local_now = now_ref.astimezone(tz_obj)
+    for delta in range(0, 15):
+        cand_date = local_now.date() + timedelta(days=delta)
+        code = _WEEKDAY_CODES[cand_date.weekday()]
+        if code not in allowed_days:
+            continue
+        cand_local = datetime(cand_date.year, cand_date.month, cand_date.day, hh, mm, 0, tzinfo=tz_obj)
+        if cand_local.astimezone(timezone.utc) > now_ref.astimezone(timezone.utc) + timedelta(seconds=30):
+            return cand_local.isoformat()
+    cand_local = datetime(
+        (local_now.date() + timedelta(days=1)).year,
+        (local_now.date() + timedelta(days=1)).month,
+        (local_now.date() + timedelta(days=1)).day,
+        hh,
+        mm,
+        0,
+        tzinfo=tz_obj,
+    )
+    return cand_local.isoformat()
 
 
 def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
@@ -347,6 +512,42 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_idempotency (
+        request_key TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS focus_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        task_title TEXT NOT NULL,
+        source_type TEXT NOT NULL DEFAULT 'chat',
+        source_id TEXT,
+        step_text TEXT,
+        duration_minutes INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        outcome TEXT,
+        started_at TEXT NOT NULL,
+        target_ends_at TEXT NOT NULL,
+        paused_at TEXT,
+        paused_total_seconds INTEGER NOT NULL DEFAULT 0,
+        ended_at TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS followup_dispatch_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reminder_id TEXT,
+        local_date TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -410,9 +611,22 @@ class Database:
             ("users", "voice_gender", "TEXT NOT NULL DEFAULT 'female'"),
             ("users", "guardian_consent", "INTEGER NOT NULL DEFAULT 0"),
             ("users", "terms_accepted_at", "TEXT"),
+            ("users", "proactive_followup_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "followup_daily_limit", "INTEGER NOT NULL DEFAULT 2"),
+            ("users", "quiet_hours_start", "TEXT"),
+            ("users", "quiet_hours_end", "TEXT"),
+            ("users", "allow_nicknames", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "response_length_pref", "TEXT NOT NULL DEFAULT 'concise'"),
+            ("users", "preferred_focus_windows", "TEXT"),
+            ("users", "work_days_json", "TEXT"),
+            ("users", "weekly_review_enabled", "INTEGER NOT NULL DEFAULT 1"),
             ("reminders", "email_sent_at", "TEXT"),
             ("reminders", "push_sent_at", "TEXT"),
             ("reminders", "source_tag", "TEXT"),
+            ("reminders", "recurrence_rule", "TEXT"),
+            ("reminders", "recurrence_series_id", "TEXT"),
+            ("reminders", "recurrence_paused", "INTEGER NOT NULL DEFAULT 0"),
+            ("daily_plan_items", "item_status", "TEXT NOT NULL DEFAULT 'unscheduled'"),
         )
         if self._is_postgres:
             for table, column, ddl_type in migrations:
@@ -510,6 +724,23 @@ class Database:
             "voice_gender": row.get("voice_gender") or "female",
             "guardian_consent": bool(row.get("guardian_consent")),
             "terms_accepted_at": row.get("terms_accepted_at"),
+            "proactive_followup_enabled": bool(row.get("proactive_followup_enabled")),
+            "followup_daily_limit": int(
+                2 if row.get("followup_daily_limit") is None else row.get("followup_daily_limit")
+            ),
+            "quiet_hours_start": row.get("quiet_hours_start"),
+            "quiet_hours_end": row.get("quiet_hours_end"),
+            "allow_nicknames": bool(row.get("allow_nicknames")),
+            "response_length_pref": row.get("response_length_pref") or "concise",
+            "preferred_focus_windows": row.get("preferred_focus_windows"),
+            "work_days": (
+                json.loads(str(row["work_days_json"]))
+                if row.get("work_days_json")
+                else None
+            ),
+            "weekly_review_enabled": bool(
+                1 if row.get("weekly_review_enabled") is None else row.get("weekly_review_enabled")
+            ),
             "created_at": row["created_at"],
         }
 
@@ -1246,17 +1477,43 @@ class Database:
                     pass
         return None
     def create_reminder(
-        self, user_id: str, title: str, due_at: str, notes: str | None = None
+        self,
+        user_id: str,
+        title: str,
+        due_at: str,
+        notes: str | None = None,
+        *,
+        recurrence_rule: dict[str, Any] | None = None,
+        recurrence_series_id: str | None = None,
+        recurrence_paused: bool = False,
     ) -> dict[str, Any]:
         rem_id = str(uuid.uuid4())
         now = utc_now_iso()
+        rule_json = json.dumps(recurrence_rule, ensure_ascii=False) if recurrence_rule else None
+        series_id = recurrence_series_id or (str(uuid.uuid4()) if recurrence_rule else None)
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO reminders (id, user_id, title, notes, due_at, status, snooze_count, pass_count, followup_sent, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, ?)
+                INSERT INTO reminders (
+                    id, user_id, title, notes, due_at, status,
+                    snooze_count, pass_count, followup_sent,
+                    recurrence_rule, recurrence_series_id, recurrence_paused,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, ?, ?, ?, ?)
                 """,
-                (rem_id, user_id, title.strip(), notes, due_at, now, now),
+                (
+                    rem_id,
+                    user_id,
+                    title.strip(),
+                    notes,
+                    due_at,
+                    rule_json,
+                    series_id,
+                    1 if recurrence_paused else 0,
+                    now,
+                    now,
+                ),
             )
         return self.get_reminder(rem_id)  # type: ignore[return-value]
 
@@ -1265,6 +1522,15 @@ class Database:
             r = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
             if not r:
                 return None
+            raw_rule = r.get("recurrence_rule")
+            parsed_rule: dict[str, Any] | None = None
+            if raw_rule:
+                try:
+                    loaded = json.loads(str(raw_rule))
+                    if isinstance(loaded, dict):
+                        parsed_rule = loaded
+                except Exception:
+                    parsed_rule = None
             return {
                 "id": r["id"],
                 "user_id": r["user_id"],
@@ -1278,6 +1544,10 @@ class Database:
                 "email_sent_at": r.get("email_sent_at"),
                 "push_sent_at": r.get("push_sent_at"),
                 "source_tag": r.get("source_tag"),
+                "recurrence_rule": parsed_rule,
+                "recurrence_description": describe_recurrence_ar(parsed_rule),
+                "recurrence_series_id": r.get("recurrence_series_id"),
+                "recurrence_paused": bool(r.get("recurrence_paused", 0)),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -1367,7 +1637,7 @@ class Database:
                 conn.execute(
                     """
                     UPDATE reminders
-                    SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, push_sent_at = NULL, updated_at = ?
+                    SET status = ?, snooze_count = ?, pass_count = ?, due_at = ?, push_sent_at = NULL, email_sent_at = NULL, updated_at = ?
                     WHERE id = ?
                     """,
                     (status, snooze_count, pass_count, due_at, now, reminder_id),
@@ -1381,7 +1651,138 @@ class Database:
                     """,
                     (status, snooze_count, pass_count, due_at, now, reminder_id),
                 )
-        return self.get_reminder(reminder_id)
+        updated_rem = self.get_reminder(reminder_id)
+        if (
+            updated_rem
+            and action == "done"
+            and updated_rem.get("recurrence_rule")
+            and not updated_rem.get("recurrence_paused")
+            and updated_rem.get("recurrence_series_id")
+        ):
+            self._spawn_next_recurring_if_needed(updated_rem)
+        return updated_rem
+
+    def get_series_next_pending(
+        self, user_id: str, series_id: str, *, exclude_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM reminders
+                WHERE user_id = ? AND recurrence_series_id = ? AND status IN ('pending', 'snoozed')
+                ORDER BY due_at ASC
+                """,
+                (user_id, series_id),
+            ).fetchall()
+        for row in rows:
+            if exclude_id and row["id"] == exclude_id:
+                continue
+            rem = self.get_reminder(row["id"])
+            if rem:
+                return rem
+        return None
+
+    def _spawn_next_recurring_if_needed(
+        self, completed_rem: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        user_id = str(completed_rem["user_id"])
+        series_id = str(completed_rem.get("recurrence_series_id") or "")
+        rule = completed_rem.get("recurrence_rule")
+        if not series_id or not isinstance(rule, dict):
+            return None
+        existing_next = self.get_series_next_pending(
+            user_id, series_id, exclude_id=completed_rem["id"]
+        )
+        if existing_next is not None:
+            return existing_next
+        user = self.get_user(user_id)
+        offset = int((user or {}).get("timezone_offset_minutes", 120) or 120)
+        try:
+            orig_due = datetime.fromisoformat(
+                str(completed_rem["due_at"]).replace("Z", "+00:00")
+            )
+            if orig_due.tzinfo is None:
+                orig_due = orig_due.replace(tzinfo=timezone.utc)
+        except Exception:
+            orig_due = datetime.now(timezone.utc)
+        ref_utc = max(datetime.now(timezone.utc), orig_due)
+        next_due = compute_next_occurrence_iso(
+            rule, after_utc=ref_utc, fallback_offset_minutes=offset
+        )
+        return self.create_reminder(
+            user_id=user_id,
+            title=completed_rem["title"],
+            due_at=next_due,
+            notes=completed_rem.get("notes"),
+            recurrence_rule=rule,
+            recurrence_series_id=series_id,
+            recurrence_paused=False,
+        )
+
+    def manage_recurring_series(
+        self,
+        *,
+        user_id: str,
+        reminder_id: str,
+        scope: str = "all_future",
+        paused: bool | None = None,
+        title: str | None = None,
+        due_at: str | None = None,
+        notes: str | None = None,
+        recurrence_rule: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        target = self.get_reminder(reminder_id)
+        if not target or target["user_id"] != user_id:
+            return {"reminder": None, "affected_count": 0}
+        series_id = target.get("recurrence_series_id")
+        if scope == "this_only" or not series_id:
+            updated = self.update_reminder(
+                reminder_id,
+                title=title,
+                due_at=due_at,
+                notes=notes,
+            )
+            return {"reminder": updated, "affected_count": 1 if updated else 0}
+
+        now = utc_now_iso()
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM reminders
+                WHERE user_id = ? AND recurrence_series_id = ? AND status IN ('pending', 'snoozed')
+                """,
+                (user_id, series_id),
+            ).fetchall()
+        affected = 0
+        for row in rows:
+            rid = row["id"]
+            if title is not None or notes is not None or due_at is not None:
+                self.update_reminder(
+                    rid,
+                    title=title,
+                    due_at=due_at if rid == reminder_id else None,
+                    notes=notes,
+                )
+            with self._conn() as conn:
+                if recurrence_rule is not None:
+                    conn.execute(
+                        "UPDATE reminders SET recurrence_rule = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(recurrence_rule, ensure_ascii=False), now, rid),
+                    )
+                if paused is not None:
+                    conn.execute(
+                        "UPDATE reminders SET recurrence_paused = ?, updated_at = ? WHERE id = ?",
+                        (1 if paused else 0, now, rid),
+                    )
+            affected += 1
+        if paused is not None and not affected:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE reminders SET recurrence_paused = ?, updated_at = ? WHERE id = ?",
+                    (1 if paused else 0, now, reminder_id),
+                )
+            affected = 1
+        return {"reminder": self.get_reminder(reminder_id), "affected_count": affected}
 
     def mark_reminder_followup_sent(self, reminder_id: str) -> None:
         with self._conn() as conn:
@@ -1993,13 +2394,19 @@ class Database:
             return cur.rowcount > 0
 
     def get_weekly_insights(self, user_id: str) -> dict[str, Any]:
-        """Compute non-diagnostic productivity, streak, and mood summary over the last 7 days."""
+        """Compute non-judgmental weekly review strictly from real logged activity."""
+        user = self.get_user(user_id)
+        weekly_enabled = bool(user.get("weekly_review_enabled", True)) if user else True
         cutoff = datetime.now(timezone.utc) - timedelta(days=7)
         reminders = self.list_reminders(user_id)
         moods = self.list_mood_logs(user_id, limit=60)
         habits = self.list_habits(user_id)
+        sessions = self.list_focus_sessions(user_id, limit=50)
+        plan_items = self.list_all_daily_plan_items(user_id)
 
         done_last_7d = 0
+        snoozed_reminders_7d = 0
+        total_snoozes_7d = 0
         day_counts: dict[str, int] = {}
         day_names_ar = {
             "Monday": "الإثنين",
@@ -2011,17 +2418,55 @@ class Database:
             "Sunday": "الأحد",
         }
         for r in reminders:
-            if r["status"] == "done":
-                try:
-                    dt = datetime.fromisoformat(str(r["updated_at"]).replace("Z", "+00:00"))
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
-                    if dt >= cutoff:
-                        done_last_7d += 1
-                        day_key = day_names_ar.get(dt.strftime("%A"), dt.strftime("%A"))
-                        day_counts[day_key] = day_counts.get(day_key, 0) + 1
-                except Exception:
+            try:
+                dt = datetime.fromisoformat(str(r["updated_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+            except Exception:
+                dt = None
+            if r["status"] == "done" and dt is not None and dt >= cutoff:
+                done_last_7d += 1
+                day_key = day_names_ar.get(dt.strftime("%A"), dt.strftime("%A"))
+                day_counts[day_key] = day_counts.get(day_key, 0) + 1
+            if int(r.get("snooze_count") or 0) > 0 and dt is not None and dt >= cutoff:
+                snoozed_reminders_7d += 1
+                total_snoozes_7d += int(r.get("snooze_count") or 0)
+
+        done_plan_7d = 0
+        for p in plan_items:
+            if not p.get("is_done"):
+                continue
+            try:
+                dt = datetime.fromisoformat(str(p["updated_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff:
+                    done_plan_7d += 1
+            except Exception:
+                continue
+
+        focus_sessions_7d = 0
+        focus_seconds_7d = 0
+        for s in sessions:
+            if s.get("status") not in {"completed", "abandoned"}:
+                continue
+            try:
+                start_dt = datetime.fromisoformat(str(s.get("started_at", "")).replace("Z", "+00:00"))
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=timezone.utc)
+                if start_dt < cutoff:
                     continue
+                focus_sessions_7d += 1
+                end_raw = s.get("ended_at") or s.get("updated_at")
+                if end_raw:
+                    end_dt = datetime.fromisoformat(str(end_raw).replace("Z", "+00:00"))
+                    if end_dt.tzinfo is None:
+                        end_dt = end_dt.replace(tzinfo=timezone.utc)
+                    raw_elapsed = int((end_dt - start_dt).total_seconds()) - int(s.get("paused_total_seconds") or 0)
+                    cap = int(s.get("duration_minutes") or 5) * 60
+                    focus_seconds_7d += max(0, min(cap, raw_elapsed))
+            except Exception:
+                continue
 
         top_day = max(day_counts.items(), key=lambda kv: kv[1])[0] if day_counts else None
         mood_counts: dict[str, int] = {}
@@ -2039,8 +2484,33 @@ class Database:
             except Exception:
                 continue
 
+        total_logged_signals = (
+            done_last_7d + done_plan_7d + snoozed_reminders_7d + focus_sessions_7d + mood_7d
+        )
+        insufficient_data = total_logged_signals < 2
+        gentle_suggestion: str | None = None
+        if not insufficient_data:
+            if total_snoozes_7d >= 2 and total_snoozes_7d >= done_last_7d:
+                gentle_suggestion = (
+                    "المهام الطويلة اتأجلت أكتر الأسبوع ده؛ تحب نجرب تقسيمها لخطوات أصغر؟"
+                )
+            elif focus_sessions_7d >= 2:
+                gentle_suggestion = (
+                    "جلسات التركيز ساعدتك تمشي خطوة واضحة الأسبوع ده؛ كمل بمدد قصيرة ومريحة."
+                )
+            elif (done_last_7d + done_plan_7d) >= 2:
+                gentle_suggestion = (
+                    "إنجازك الأسبوع ده خطوة كويسة؛ حافظ على 3 أولويات واضحة يوميًا بدون ضغط."
+                )
+
         return {
+            "weekly_review_enabled": weekly_enabled,
             "completed_reminders_7d": done_last_7d,
+            "completed_plan_items_7d": done_plan_7d,
+            "snoozed_reminders_7d": snoozed_reminders_7d,
+            "total_snoozes_7d": total_snoozes_7d,
+            "focus_sessions_7d": focus_sessions_7d,
+            "focus_minutes_7d": round(focus_seconds_7d / 60),
             "pending_reminders_total": sum(
                 1 for r in reminders if r["status"] in {"pending", "snoozed"}
             ),
@@ -2052,6 +2522,8 @@ class Database:
                 (int(h["best_streak"]) for h in habits), default=0
             ),
             "active_habits_count": len(habits),
+            "insufficient_data": insufficient_data,
+            "gentle_suggestion": gentle_suggestion,
         }
 
     # --- Analytics, GDPR Export & Account Deletion ---
@@ -2236,10 +2708,19 @@ class Database:
 
     @staticmethod
     def _format_plan_row(row: dict[str, Any]) -> dict[str, Any]:
+        is_done = bool(row.get("is_done", 0))
+        remind_enabled = bool(row.get("remind_enabled", 0))
+        has_time = bool(row.get("remind_at_time"))
+        derived_status = (
+            "done"
+            if is_done
+            else ("scheduled" if (remind_enabled and has_time) else "unscheduled")
+        )
         return {
             **row,
-            "remind_enabled": bool(row.get("remind_enabled", 0)),
-            "is_done": bool(row.get("is_done", 0)),
+            "remind_enabled": remind_enabled,
+            "is_done": is_done,
+            "item_status": row.get("item_status") or derived_status,
         }
 
     def list_all_daily_plan_items(self, user_id: str) -> list[dict[str, Any]]:
@@ -2317,10 +2798,15 @@ class Database:
                 if raw.get("remind_at_time")
                 else None
             )
-            remind_enabled = bool(raw.get("remind_enabled", True)) and bool(
+            remind_enabled = bool(raw.get("remind_enabled", False)) and bool(
                 remind_at
             )
             is_done = bool(raw.get("is_done", False))
+            item_status = (
+                "done"
+                if is_done
+                else ("scheduled" if (remind_enabled and remind_at) else "unscheduled")
+            )
             item_id = str(raw.get("id") or "").strip() or str(uuid.uuid4())
             existing = existing_by_id.get(item_id)
             reminder_id = existing.get("reminder_id") if existing else None
@@ -2367,7 +2853,7 @@ class Database:
                         UPDATE daily_plan_items
                         SET category = ?, details = ?, remind_at_time = ?,
                             remind_enabled = ?, reminder_id = ?, is_done = ?,
-                            position = ?, updated_at = ?
+                            item_status = ?, position = ?, updated_at = ?
                         WHERE id = ? AND user_id = ?
                         """,
                         (
@@ -2377,6 +2863,7 @@ class Database:
                             1 if remind_enabled else 0,
                             reminder_id,
                             1 if is_done else 0,
+                            item_status,
                             idx,
                             now,
                             item_id,
@@ -2389,9 +2876,9 @@ class Database:
                         INSERT INTO daily_plan_items (
                             id, user_id, plan_date, category, details,
                             remind_at_time, remind_enabled, reminder_id,
-                            is_done, position, created_at, updated_at
+                            is_done, item_status, position, created_at, updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item_id,
@@ -2403,6 +2890,7 @@ class Database:
                             1 if remind_enabled else 0,
                             reminder_id,
                             1 if is_done else 0,
+                            item_status,
                             idx,
                             created_at,
                             now,
@@ -2420,6 +2908,7 @@ class Database:
                     "remind_enabled": remind_enabled,
                     "reminder_id": reminder_id,
                     "is_done": is_done,
+                    "item_status": item_status,
                     "position": idx,
                     "created_at": created_at,
                     "updated_at": now,
@@ -2443,9 +2932,18 @@ class Database:
             if not row:
                 return None
             now = utc_now_iso()
+            next_status = (
+                "done"
+                if is_done
+                else (
+                    "scheduled"
+                    if (bool(row.get("remind_enabled")) and row.get("remind_at_time"))
+                    else "unscheduled"
+                )
+            )
             conn.execute(
-                "UPDATE daily_plan_items SET is_done = ?, updated_at = ? WHERE id = ?",
-                (1 if is_done else 0, now, item_id),
+                "UPDATE daily_plan_items SET is_done = ?, item_status = ?, updated_at = ? WHERE id = ?",
+                (1 if is_done else 0, next_status, now, item_id),
             )
             rem_id = row.get("reminder_id")
         if rem_id and is_done:
@@ -2454,6 +2952,58 @@ class Database:
             updated = conn.execute(
                 "SELECT * FROM daily_plan_items WHERE id = ?",
                 (item_id,),
+            ).fetchone()
+        return self._format_plan_row(updated) if updated else None
+
+    def rollover_daily_plan_item(
+        self,
+        *,
+        user_id: str,
+        item_id: str,
+        target_date: str,
+        timezone_offset_minutes: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Move an incomplete plan item cleanly to another date without marking failure."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            ).fetchone()
+            if not row or bool(row.get("is_done")):
+                return None
+            max_pos_row = conn.execute(
+                "SELECT MAX(position) AS mx FROM daily_plan_items WHERE user_id = ? AND plan_date = ?",
+                (user_id, target_date),
+            ).fetchone()
+            next_pos = int((max_pos_row or {}).get("mx") or -1) + 1
+        now = utc_now_iso()
+        remind_enabled = bool(row.get("remind_enabled"))
+        remind_at = row.get("remind_at_time")
+        rem_id = row.get("reminder_id")
+        if remind_enabled and remind_at and rem_id:
+            user = self.get_user(user_id)
+            offset = (
+                timezone_offset_minutes
+                if timezone_offset_minutes is not None
+                else int((user or {}).get("timezone_offset_minutes", 120) or 120)
+            )
+            due_iso = self._combine_date_time_iso(target_date, str(remind_at), offset)
+            self.update_reminder(str(rem_id), due_at=due_iso)
+        elif rem_id:
+            self.delete_reminder(str(rem_id))
+            rem_id = None
+        next_status = "scheduled" if (remind_enabled and remind_at) else "unscheduled"
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE daily_plan_items
+                SET plan_date = ?, position = ?, reminder_id = ?, item_status = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (target_date, next_pos, rem_id, next_status, now, item_id, user_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ?", (item_id,)
             ).fetchone()
         return self._format_plan_row(updated) if updated else None
 
@@ -2758,3 +3308,439 @@ class Database:
             )
             cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             return cur.rowcount > 0
+
+    # --- Chat Idempotency ---
+    def get_idempotent_chat_response(
+        self, user_id: str, client_request_id: str | None
+    ) -> dict[str, Any] | None:
+        clean_id = (client_request_id or "").strip()
+        if not clean_id:
+            return None
+        key = f"{user_id}:{clean_id}"
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT response_json FROM chat_idempotency WHERE request_key = ? AND user_id = ?",
+                (key, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            return dict(json.loads(str(row["response_json"])))
+        except Exception:
+            return None
+
+    def save_idempotent_chat_response(
+        self, user_id: str, client_request_id: str | None, response_dict: dict[str, Any]
+    ) -> None:
+        clean_id = (client_request_id or "").strip()
+        if not clean_id:
+            return
+        key = f"{user_id}:{clean_id}"
+        now = utc_now_iso()
+        payload = json.dumps(response_dict, ensure_ascii=False)
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT request_key FROM chat_idempotency WHERE request_key = ?",
+                (key,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE chat_idempotency SET response_json = ? WHERE request_key = ?",
+                    (payload, key),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO chat_idempotency (request_key, user_id, response_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (key, user_id, payload, now),
+                )
+
+    # --- User Control Preferences & Proactive Follow-up Guards ---
+    def update_user_preferences(
+        self,
+        user_id: str,
+        *,
+        user_gender: str | None = None,
+        voice_gender: str | None = None,
+        response_length_pref: str | None = None,
+        allow_nicknames: bool | None = None,
+        preferred_focus_windows: str | None = None,
+        clear_focus_windows: bool = False,
+        proactive_followup_enabled: bool | None = None,
+        followup_daily_limit: int | None = None,
+        quiet_hours_start: str | None = None,
+        quiet_hours_end: str | None = None,
+        clear_quiet_hours: bool = False,
+        work_days: list[str] | None = None,
+        clear_work_days: bool = False,
+        weekly_review_enabled: bool | None = None,
+    ) -> dict[str, Any] | None:
+        user = self.get_user(user_id)
+        if not user:
+            return None
+        next_gender = (
+            user_gender
+            if user_gender in {"male", "female", "unspecified"}
+            else user["user_gender"]
+        )
+        next_voice = (
+            voice_gender
+            if voice_gender in {"male", "female"}
+            else user["voice_gender"]
+        )
+        next_len = (
+            response_length_pref
+            if response_length_pref in {"concise", "balanced", "detailed"}
+            else user["response_length_pref"]
+        )
+        next_nick = (
+            bool(allow_nicknames)
+            if allow_nicknames is not None
+            else bool(user.get("allow_nicknames", False))
+        )
+        if clear_focus_windows:
+            next_focus = None
+        elif preferred_focus_windows is not None:
+            next_focus = preferred_focus_windows.strip() or None
+        else:
+            next_focus = user.get("preferred_focus_windows")
+
+        next_proactive = (
+            bool(proactive_followup_enabled)
+            if proactive_followup_enabled is not None
+            else bool(user.get("proactive_followup_enabled", False))
+        )
+        next_limit = (
+            max(0, min(10, int(followup_daily_limit)))
+            if followup_daily_limit is not None
+            else int(user.get("followup_daily_limit", 2))
+        )
+        if clear_quiet_hours:
+            next_qs, next_qe = None, None
+        else:
+            next_qs = (
+                quiet_hours_start.strip() or None
+                if quiet_hours_start is not None
+                else user.get("quiet_hours_start")
+            )
+            next_qe = (
+                quiet_hours_end.strip() or None
+                if quiet_hours_end is not None
+                else user.get("quiet_hours_end")
+            )
+        if clear_work_days:
+            next_wd = None
+        elif work_days is not None:
+            next_wd = json.dumps(work_days, ensure_ascii=False)
+        elif user.get("work_days") is not None:
+            next_wd = json.dumps(user["work_days"], ensure_ascii=False)
+        else:
+            next_wd = None
+
+        next_weekly = (
+            bool(weekly_review_enabled)
+            if weekly_review_enabled is not None
+            else bool(user.get("weekly_review_enabled", True))
+        )
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET user_gender = ?, voice_gender = ?, response_length_pref = ?,
+                    allow_nicknames = ?, preferred_focus_windows = ?,
+                    proactive_followup_enabled = ?, followup_daily_limit = ?,
+                    quiet_hours_start = ?, quiet_hours_end = ?,
+                    work_days_json = ?, weekly_review_enabled = ?
+                WHERE id = ?
+                """,
+                (
+                    next_gender,
+                    next_voice,
+                    next_len,
+                    int(next_nick),
+                    next_focus,
+                    int(next_proactive),
+                    next_limit,
+                    next_qs,
+                    next_qe,
+                    next_wd,
+                    int(next_weekly),
+                    user_id,
+                ),
+            )
+        # Keep adaptive persona response_length aligned when user explicitly edits preference
+        persona = self.get_persona(user_id)
+        if persona:
+            traits = dict(persona["traits"])
+            traits["response_length"] = next_len
+            self.update_persona(user_id, traits, increment_interactions=False)
+        return self.get_user(user_id)
+
+    def is_within_quiet_hours(
+        self, user: dict[str, Any], now_utc: datetime | None = None
+    ) -> bool:
+        qs = (user.get("quiet_hours_start") or "").strip()
+        qe = (user.get("quiet_hours_end") or "").strip()
+        if not qs or not qe or ":" not in qs or ":" not in qe:
+            return False
+        try:
+            sh, sm = (int(p) for p in qs.split(":", 1))
+            eh, em = (int(p) for p in qe.split(":", 1))
+            offset = int(user.get("timezone_offset_minutes", 120) or 120)
+            local_dt = (now_utc or datetime.now(timezone.utc)) + timedelta(minutes=offset)
+            cur_min = local_dt.hour * 60 + local_dt.minute
+            start_min = sh * 60 + sm
+            end_min = eh * 60 + em
+            if start_min == end_min:
+                return False
+            if start_min < end_min:
+                return start_min <= cur_min < end_min
+            return cur_min >= start_min or cur_min < end_min
+        except Exception:
+            return False
+
+    def count_followups_today(self, user_id: str) -> int:
+        today = self.user_local_date(user_id)
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM followup_dispatch_logs WHERE user_id = ? AND local_date = ?",
+                (user_id, today),
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def can_send_proactive_followup(
+        self, user_id: str, now_utc: datetime | None = None
+    ) -> tuple[bool, str]:
+        user = self.get_user(user_id)
+        if not user:
+            return False, "user_not_found"
+        if not user.get("proactive_followup_enabled"):
+            return False, "disabled"
+        limit = int(user.get("followup_daily_limit", 2) or 0)
+        if limit <= 0 or self.count_followups_today(user_id) >= limit:
+            return False, "daily_limit_reached"
+        if self.is_within_quiet_hours(user, now_utc=now_utc):
+            return False, "quiet_hours"
+        return True, "ok"
+
+    def record_followup_dispatch(self, user_id: str, reminder_id: str | None = None) -> None:
+        today = self.user_local_date(user_id)
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO followup_dispatch_logs (id, user_id, reminder_id, local_date, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (str(uuid.uuid4()), user_id, reminder_id, today, utc_now_iso()),
+            )
+
+    # --- Timestamp-Based Focus Sessions ---
+    @staticmethod
+    def _serialize_focus_session(
+        row: dict[str, Any], *, now_utc: datetime | None = None
+    ) -> dict[str, Any]:
+        now = now_utc or datetime.now(timezone.utc)
+        status = str(row["status"])
+        duration_min = int(row["duration_minutes"])
+        total_sec = duration_min * 60
+        try:
+            target_dt = datetime.fromisoformat(
+                str(row["target_ends_at"]).replace("Z", "+00:00")
+            )
+            if target_dt.tzinfo is None:
+                target_dt = target_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            target_dt = now
+        if status == "paused" and row.get("paused_at"):
+            try:
+                paused_dt = datetime.fromisoformat(
+                    str(row["paused_at"]).replace("Z", "+00:00")
+                )
+                if paused_dt.tzinfo is None:
+                    paused_dt = paused_dt.replace(tzinfo=timezone.utc)
+                remaining = max(0, min(total_sec, int((target_dt - paused_dt).total_seconds())))
+            except Exception:
+                remaining = 0
+            expired_while_away = False
+        elif status == "active":
+            diff = int((target_dt - now).total_seconds())
+            remaining = max(0, min(total_sec, diff))
+            expired_while_away = diff <= 0
+        else:
+            remaining = 0
+            expired_while_away = False
+        return {
+            "id": row["id"],
+            "user_id": row["user_id"],
+            "task_title": row["task_title"],
+            "source_type": row["source_type"],
+            "source_id": row.get("source_id"),
+            "step_text": row.get("step_text"),
+            "duration_minutes": duration_min,
+            "status": status,
+            "outcome": row.get("outcome"),
+            "started_at": row["started_at"],
+            "target_ends_at": row["target_ends_at"],
+            "paused_at": row.get("paused_at"),
+            "paused_total_seconds": int(row.get("paused_total_seconds") or 0),
+            "ended_at": row.get("ended_at"),
+            "remaining_seconds": remaining,
+            "expired_while_away": expired_while_away,
+            "updated_at": row["updated_at"],
+        }
+
+    def get_focus_session(
+        self, session_id: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM focus_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return self._serialize_focus_session(row, now_utc=now_utc) if row else None
+
+    def get_active_focus_session(
+        self, user_id: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM focus_sessions
+                WHERE user_id = ? AND status IN ('active', 'paused')
+                ORDER BY started_at DESC LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+        return self._serialize_focus_session(row, now_utc=now_utc) if row else None
+
+    def create_focus_session(
+        self,
+        *,
+        user_id: str,
+        task_title: str,
+        duration_minutes: int,
+        source_type: str = "chat",
+        source_id: str | None = None,
+        step_text: str | None = None,
+        started_at_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        if self.get_active_focus_session(user_id) is not None:
+            raise ValueError("active_session_exists")
+        now = started_at_utc or datetime.now(timezone.utc)
+        mins = max(1, min(180, int(duration_minutes)))
+        target = now + timedelta(minutes=mins)
+        sid = str(uuid.uuid4())
+        now_iso = now.isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO focus_sessions (
+                    id, user_id, task_title, source_type, source_id, step_text,
+                    duration_minutes, status, started_at, target_ends_at,
+                    paused_total_seconds, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, 0, ?)
+                """,
+                (
+                    sid,
+                    user_id,
+                    task_title.strip(),
+                    source_type,
+                    source_id,
+                    step_text.strip() if step_text and step_text.strip() else None,
+                    mins,
+                    now_iso,
+                    target.isoformat(),
+                    now_iso,
+                ),
+            )
+        return self.get_focus_session(sid, now_utc=now)  # type: ignore[return-value]
+
+    def pause_focus_session(
+        self, session_id: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        sess = self.get_focus_session(session_id, now_utc=now_utc)
+        if not sess:
+            return None
+        if sess["status"] != "active":
+            return sess
+        now = now_utc or datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE focus_sessions
+                SET status = 'paused', paused_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, now_iso, session_id),
+            )
+        return self.get_focus_session(session_id, now_utc=now)
+
+    def resume_focus_session(
+        self, session_id: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        sess = self.get_focus_session(session_id, now_utc=now_utc)
+        if not sess:
+            return None
+        if sess["status"] != "paused":
+            return sess
+        now = now_utc or datetime.now(timezone.utc)
+        paused_str = sess.get("paused_at") or now.isoformat()
+        paused_dt = datetime.fromisoformat(str(paused_str).replace("Z", "+00:00"))
+        if paused_dt.tzinfo is None:
+            paused_dt = paused_dt.replace(tzinfo=timezone.utc)
+        pause_delta = max(0, int((now - paused_dt).total_seconds()))
+        old_target = datetime.fromisoformat(str(sess["target_ends_at"]).replace("Z", "+00:00"))
+        if old_target.tzinfo is None:
+            old_target = old_target.replace(tzinfo=timezone.utc)
+        new_target = old_target + timedelta(seconds=pause_delta)
+        next_paused_total = int(sess.get("paused_total_seconds") or 0) + pause_delta
+        now_iso = now.isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE focus_sessions
+                SET status = 'active', paused_at = NULL, target_ends_at = ?,
+                    paused_total_seconds = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_target.isoformat(), next_paused_total, now_iso, session_id),
+            )
+        return self.get_focus_session(session_id, now_utc=now)
+
+    def finish_focus_session(
+        self,
+        session_id: str,
+        *,
+        outcome: str,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        sess = self.get_focus_session(session_id, now_utc=now_utc)
+        if not sess:
+            return None
+        now = now_utc or datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        final_status = "abandoned" if outcome == "ended_early" else "completed"
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE focus_sessions
+                SET status = ?, outcome = ?, ended_at = ?, paused_at = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (final_status, outcome, now_iso, now_iso, session_id),
+            )
+        return self.get_focus_session(session_id, now_utc=now)
+
+    def list_focus_sessions(
+        self, user_id: str, limit: int = 40
+    ) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM focus_sessions WHERE user_id = ? ORDER BY started_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        now = datetime.now(timezone.utc)
+        return [self._serialize_focus_session(r, now_utc=now) for r in rows]

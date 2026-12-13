@@ -22,6 +22,10 @@ class ChatTurnResult {
   final List<ReminderModel> createdReminders;
   final List<ReminderModel> updatedReminders;
   final List<String> deletedReminderIds;
+  final StartSuggestionModel? startSuggestion;
+  final PlanDraftModel? planDraft;
+  final RecurrenceDraftModel? recurrenceDraft;
+  final PreferenceSuggestionModel? preferenceSuggestion;
   final List<MemoryModel> savedMemories;
   final Map<String, dynamic> personaTraits;
   final int retrievedMemoryCount;
@@ -34,6 +38,10 @@ class ChatTurnResult {
     required this.createdReminders,
     this.updatedReminders = const [],
     this.deletedReminderIds = const [],
+    this.startSuggestion,
+    this.planDraft,
+    this.recurrenceDraft,
+    this.preferenceSuggestion,
     required this.savedMemories,
     required this.personaTraits,
     required this.retrievedMemoryCount,
@@ -59,6 +67,26 @@ class ChatTurnResult {
           ((json['deleted_reminder_ids'] as List<dynamic>?) ?? const [])
               .map((e) => e.toString())
               .toList(),
+      startSuggestion: json['start_suggestion'] != null
+          ? StartSuggestionModel.fromJson(
+              Map<String, dynamic>.from(json['start_suggestion'] as Map),
+            )
+          : null,
+      planDraft: json['plan_draft'] != null
+          ? PlanDraftModel.fromJson(
+              Map<String, dynamic>.from(json['plan_draft'] as Map),
+            )
+          : null,
+      recurrenceDraft: json['recurrence_draft'] != null
+          ? RecurrenceDraftModel.fromJson(
+              Map<String, dynamic>.from(json['recurrence_draft'] as Map),
+            )
+          : null,
+      preferenceSuggestion: json['preference_suggestion'] != null
+          ? PreferenceSuggestionModel.fromJson(
+              Map<String, dynamic>.from(json['preference_suggestion'] as Map),
+            )
+          : null,
       savedMemories: ((json['saved_memories'] as List<dynamic>?) ?? const [])
           .map((e) => MemoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
@@ -397,6 +425,7 @@ class VirtualMumApiClient {
     required String message,
     bool? isIncognito,
     bool? notificationsReady,
+    String? clientRequestId,
     String? imageBase64,
     String? imageMimeType,
     String? audioBase64,
@@ -410,6 +439,7 @@ class VirtualMumApiClient {
         'message': message,
         'is_incognito': ?isIncognito,
         'notifications_ready': ?notificationsReady,
+        'client_request_id': ?clientRequestId,
         'image_base64': ?imageBase64,
         'image_mime_type': ?imageMimeType,
         'audio_base64': ?audioBase64,
@@ -425,6 +455,7 @@ class VirtualMumApiClient {
     required String message,
     bool? isIncognito,
     bool? notificationsReady,
+    String? clientRequestId,
     String? imageBase64,
     String? imageMimeType,
     String? audioBase64,
@@ -437,6 +468,7 @@ class VirtualMumApiClient {
       'message': message,
       'is_incognito': ?isIncognito,
       'notifications_ready': ?notificationsReady,
+      'client_request_id': ?clientRequestId,
       'image_base64': ?imageBase64,
       'image_mime_type': ?imageMimeType,
       'audio_base64': ?audioBase64,
@@ -553,12 +585,16 @@ class VirtualMumApiClient {
     required String reminderId,
     required String action,
     int snoozeMinutes = 15,
+    String? customDueAtIso,
+    bool? notificationsReady,
   }) async {
     final res = await _post(
       '/reminders/$reminderId/action',
       body: {
         'action': action,
         'snooze_minutes': snoozeMinutes,
+        'custom_due_at_iso': ?customDueAtIso,
+        'notifications_ready': ?notificationsReady,
       },
     );
     return _decode(res);
@@ -1050,6 +1086,78 @@ class VirtualMumApiClient {
     );
   }
 
+  Future<DailyPlanItemModel> rolloverDailyPlanItem({
+    required String userId,
+    required String itemId,
+    required String targetDate,
+    int? timezoneOffsetMinutes,
+  }) async {
+    final res = await _post(
+      '/users/$userId/daily-plan/items/$itemId/rollover',
+      body: {
+        'target_date': targetDate,
+        'timezone_offset_minutes': ?timezoneOffsetMinutes,
+      },
+    );
+    final data = _decode(res);
+    return DailyPlanItemModel.fromJson(
+      Map<String, dynamic>.from(data['item'] as Map),
+    );
+  }
+
+  Future<Map<String, dynamic>> createRecurringReminder({
+    required String userId,
+    required String title,
+    required String freq,
+    List<String>? days,
+    required String timeHhmm,
+    String? notes,
+    int? timezoneOffsetMinutes,
+    String? clientRequestId,
+  }) async {
+    final res = await _post(
+      '/reminders/recurring',
+      body: {
+        'user_id': userId,
+        'title': title,
+        'freq': freq,
+        'days': ?days,
+        'time_hhmm': timeHhmm,
+        'notes': ?notes,
+        'timezone_offset_minutes': ?timezoneOffsetMinutes,
+        'client_request_id': ?clientRequestId,
+      },
+    );
+    return _decode(res);
+  }
+
+  Future<Map<String, dynamic>> manageRecurringSeries({
+    required String reminderId,
+    required String scope, // this_only | all_future
+    bool? paused,
+    String? title,
+    String? dueAtIso,
+    String? notes,
+    String? freq,
+    List<String>? days,
+    String? timeHhmm,
+  }) async {
+    final res = await _patch(
+      '/reminders/$reminderId/series',
+      body: {
+        'scope': scope,
+        'paused': ?paused,
+        'title': ?title,
+        'due_at': ?dueAtIso,
+        'notes': ?notes,
+        'freq': ?freq,
+        'days': ?days,
+        'time_hhmm': ?timeHhmm,
+      },
+    );
+    return _decode(res);
+  }
+
   Future<List<AzkarItemModel>> tapDailyZekr({
     required String userId,
     required String planDate,
@@ -1103,5 +1211,131 @@ class VirtualMumApiClient {
       },
     );
     return PrayerScheduleModel.fromJson(_decode(res));
+  }
+
+  // --- Stage 1: Help Me Start, Focus Sessions & Preferences ---
+  Future<StartSuggestionModel> helpStart({
+    required String userId,
+    String? taskTitle,
+    String sourceType = 'chat',
+    String? sourceId,
+    String? currentStep,
+    bool shrink = false,
+    bool changeTask = false,
+  }) async {
+    final res = await _post(
+      '/users/$userId/help-start',
+      body: {
+        'user_id': userId,
+        'task_title': ?taskTitle,
+        'source_type': sourceType,
+        'source_id': ?sourceId,
+        'current_step': ?currentStep,
+        'shrink': shrink,
+        'change_task': changeTask,
+        'client_timezone_iso': formatLocalIsoWithOffset(DateTime.now()),
+      },
+    );
+    return StartSuggestionModel.fromJson(_decode(res));
+  }
+
+  Future<FocusSessionModel?> getActiveFocusSession(String userId) async {
+    final res = await _get('/users/$userId/focus-sessions/active');
+    final data = _decode(res);
+    if (data['session'] == null) return null;
+    return FocusSessionModel.fromJson(
+      Map<String, dynamic>.from(data['session'] as Map),
+    );
+  }
+
+  Future<List<FocusSessionModel>> listFocusSessions(String userId) async {
+    final res = await _get('/users/$userId/focus-sessions');
+    final data = _decode(res);
+    return ((data['sessions'] as List<dynamic>?) ?? const [])
+        .map((e) => FocusSessionModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<FocusSessionModel> startFocusSession({
+    required String userId,
+    required String taskTitle,
+    String sourceType = 'chat',
+    String? sourceId,
+    String? stepText,
+    int durationMinutes = 5,
+  }) async {
+    final res = await _post(
+      '/focus-sessions',
+      body: {
+        'user_id': userId,
+        'task_title': taskTitle,
+        'source_type': sourceType,
+        'source_id': ?sourceId,
+        'step_text': ?stepText,
+        'duration_minutes': durationMinutes,
+      },
+    );
+    final data = _decode(res);
+    return FocusSessionModel.fromJson(
+      Map<String, dynamic>.from(data['session'] as Map),
+    );
+  }
+
+  Future<FocusSessionModel> updateFocusSession({
+    required String sessionId,
+    required String action, // pause | resume | finish
+    String? outcome,
+  }) async {
+    final res = await _patch(
+      '/focus-sessions/$sessionId',
+      body: {
+        'action': action,
+        'outcome': ?outcome,
+      },
+    );
+    final data = _decode(res);
+    return FocusSessionModel.fromJson(
+      Map<String, dynamic>.from(data['session'] as Map),
+    );
+  }
+
+  Future<UserProfile> updateUserPreferences(
+    String userId, {
+    String? userGender,
+    String? voiceGender,
+    String? responseLengthPref,
+    bool? allowNicknames,
+    String? preferredFocusWindows,
+    bool clearFocusWindows = false,
+    bool? proactiveFollowupEnabled,
+    int? followupDailyLimit,
+    String? quietHoursStart,
+    String? quietHoursEnd,
+    bool clearQuietHours = false,
+    List<String>? workDays,
+    bool clearWorkDays = false,
+    bool? weeklyReviewEnabled,
+  }) async {
+    final res = await _patch(
+      '/users/$userId/preferences',
+      body: {
+        'user_gender': ?userGender,
+        'voice_gender': ?voiceGender,
+        'response_length_pref': ?responseLengthPref,
+        'allow_nicknames': ?allowNicknames,
+        'preferred_focus_windows': ?preferredFocusWindows,
+        if (clearFocusWindows) 'clear_focus_windows': true,
+        'proactive_followup_enabled': ?proactiveFollowupEnabled,
+        'followup_daily_limit': ?followupDailyLimit,
+        'quiet_hours_start': ?quietHoursStart,
+        'quiet_hours_end': ?quietHoursEnd,
+        if (clearQuietHours) 'clear_quiet_hours': true,
+        'work_days': ?workDays,
+        if (clearWorkDays) 'clear_work_days': true,
+        'weekly_review_enabled': ?weeklyReviewEnabled,
+      },
+    );
+    final data = _decode(res);
+    return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
 }

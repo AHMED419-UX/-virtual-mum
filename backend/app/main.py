@@ -38,7 +38,12 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
-from .database import Database
+from .database import (
+    Database,
+    compute_next_occurrence_iso,
+    describe_recurrence_ar,
+    normalize_recurrence_rule,
+)
 from .gemini_service import (
     AIClientProtocol,
     GeminiAIClient,
@@ -49,16 +54,20 @@ from .models import (
     ChatRequest,
     ChatResponse,
     ContactMessageRequest,
+    DailyPlanRolloverRequest,
     DailyPlanSaveRequest,
     DailyPlanToggleRequest,
     EmailNotificationSettingsRequest,
     EmergencyContactCreateRequest,
+    FocusSessionActionRequest,
+    FocusSessionCreateRequest,
     FriendLocationShareUpdate,
     FriendRequestCreate,
     FriendRequestRespond,
     GoogleTokenExchangeRequest,
     HabitCheckinRequest,
     HabitCreateRequest,
+    HelpStartRequest,
     MemoryCreateRequest,
     MemoryUpdateRequest,
     MoodLogCreateRequest,
@@ -68,6 +77,8 @@ from .models import (
     RadarBlockRequest,
     RadarPresenceRequest,
     RadarReportRequest,
+    RecurringReminderCreateRequest,
+    RecurringSeriesPatchRequest,
     ReminderActionRequest,
     ReminderCreateRequest,
     ReminderUpdateRequest,
@@ -75,6 +86,7 @@ from .models import (
     SosTriggerRequest,
     TtsSynthesizeRequest,
     UserCreateRequest,
+    UserPreferencesUpdateRequest,
     UserUpdateConsentRequest,
 )
 from .safety import sanitize_memory_content
@@ -544,6 +556,32 @@ def create_app(
             raise HTTPException(status_code=404, detail="User not found")
         return {"user": updated}
 
+    @app.patch("/users/{user_id}/preferences")
+    def update_preferences(
+        user_id: str, req: UserPreferencesUpdateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        updated = database.update_user_preferences(
+            user_id,
+            user_gender=req.user_gender,
+            voice_gender=req.voice_gender,
+            response_length_pref=req.response_length_pref,
+            allow_nicknames=req.allow_nicknames,
+            preferred_focus_windows=req.preferred_focus_windows,
+            clear_focus_windows=req.clear_focus_windows,
+            proactive_followup_enabled=req.proactive_followup_enabled,
+            followup_daily_limit=req.followup_daily_limit,
+            quiet_hours_start=req.quiet_hours_start,
+            quiet_hours_end=req.quiet_hours_end,
+            clear_quiet_hours=req.clear_quiet_hours,
+            work_days=req.work_days,
+            clear_work_days=req.clear_work_days,
+            weekly_review_enabled=req.weekly_review_enabled,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"user": updated}
+
     @app.patch("/users/{user_id}/email-settings")
     def update_email_settings(
         user_id: str, req: EmailNotificationSettingsRequest, request: Request
@@ -893,9 +931,24 @@ def create_app(
         _require_auth_user(request, existing["user_id"])
         new_due_at = None
         if req.action == "snooze":
-            new_due_at = (
-                datetime.now(timezone.utc) + timedelta(minutes=req.snooze_minutes)
-            ).isoformat()
+            if req.custom_due_at_iso:
+                try:
+                    parsed = datetime.fromisoformat(
+                        req.custom_due_at_iso.strip().replace("Z", "+00:00")
+                    )
+                    if parsed.tzinfo is None:
+                        u_tz = database.get_user(existing["user_id"])
+                        offset = int(u_tz.get("timezone_offset_minutes", 120)) if u_tz else 120
+                        parsed = parsed.replace(tzinfo=timezone(timedelta(minutes=offset)))
+                    new_due_at = parsed.isoformat()
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=422, detail=f"صيغة الموعد غير صالحة: {exc}"
+                    ) from exc
+            else:
+                new_due_at = (
+                    datetime.now(timezone.utc) + timedelta(minutes=req.snooze_minutes)
+                ).isoformat()
 
         rem = database.apply_reminder_action(
             reminder_id, action=req.action, new_due_at=new_due_at
@@ -903,22 +956,171 @@ def create_app(
         if not rem:
             raise HTTPException(status_code=404, detail="Reminder not found")
 
+        user = database.get_user(existing["user_id"])
+        has_push = bool(database.list_push_subscriptions(existing["user_id"]))
+        has_email = bool(
+            user
+            and user.get("email_notifications")
+            and (user.get("notification_email") or user.get("email"))
+        )
+        notif_ready = (
+            bool(req.notifications_ready or has_email)
+            if req.notifications_ready is not None
+            else (has_push or has_email)
+        )
+        notification_note = None
+        if req.action == "snooze":
+            notification_note = (
+                "تم تأجيل نفس التذكير لموعده الجديد."
+                if notif_ready
+                else "تم حفظ التأجيل. فعّل الإشعارات عشان يوصلك التنبيه في الموعد الجديد."
+            )
+
         followup_prompt = None
         if req.action in {"pass", "snooze"} and (
             rem["pass_count"] + rem["snooze_count"] >= 2
         ):
             followup_prompt = (
-                f"لاحظت إن مهمة '{rem['title']}' اتأجلت أكتر من مرة. تحب نقسمها لخطوة صغيرة مدتها 10 دقايق أو نغير ميعادها لوقت أريح؟"
+                f"لاحظت إن مهمة '{rem['title']}' اتأجلت أكتر من مرة. تحب نصغّرها لخطوة 5 دقايق أو نبدأ جلسة تركيز قصيرة؟"
             )
             database.mark_reminder_followup_sent(reminder_id)
 
-        return {"reminder": rem, "followup_suggestion": followup_prompt}
+        next_occurrence = None
+        if req.action == "done" and rem.get("recurrence_series_id") and not rem.get("recurrence_paused"):
+            next_occurrence = database.get_series_next_pending(
+                existing["user_id"],
+                str(rem["recurrence_series_id"]),
+                exclude_id=rem["id"],
+            )
+
+        return {
+            "reminder": rem,
+            "next_occurrence": next_occurrence,
+            "followup_suggestion": followup_prompt,
+            "notification_note": notification_note,
+            "notifications_ready": notif_ready,
+        }
+
+    @app.post("/reminders/recurring")
+    def create_recurring_reminder(
+        req: RecurringReminderCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
+        user = database.get_user(req.user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        offset = (
+            req.timezone_offset_minutes
+            if req.timezone_offset_minutes is not None
+            else int(user.get("timezone_offset_minutes", 120) or 120)
+        )
+        rule, err_code = normalize_recurrence_rule(
+            {
+                "freq": req.freq,
+                "days": req.days,
+                "time_hhmm": req.time_hhmm,
+                "tz_name": req.tz_name,
+                "tz_offset_minutes": offset,
+            },
+            user_work_days=user.get("work_days"),
+            default_offset_minutes=offset,
+        )
+        if err_code == "missing_work_days":
+            raise HTTPException(
+                status_code=400,
+                detail="حدد أيام الشغل الأول قبل ضبط تذكير لأيام الشغل.",
+            )
+        if err_code or rule is None:
+            raise HTTPException(
+                status_code=422, detail=f"قاعدة التكرار غير صالحة ({err_code})."
+            )
+        next_due = compute_next_occurrence_iso(
+            rule, after_utc=datetime.now(timezone.utc), fallback_offset_minutes=offset
+        )
+        dup = database.find_duplicate_pending_reminder(
+            req.user_id, req.title, next_due
+        )
+        if dup is not None:
+            return {
+                "reminder": dup,
+                "deduplicated": True,
+                "recurrence_description": describe_recurrence_ar(rule),
+            }
+        rem = database.create_reminder(
+            user_id=req.user_id,
+            title=req.title,
+            due_at=next_due,
+            notes=req.notes,
+            recurrence_rule=rule,
+        )
+        has_push = bool(database.list_push_subscriptions(req.user_id))
+        has_email = bool(
+            user.get("email_notifications")
+            and (user.get("notification_email") or user.get("email"))
+        )
+        notif_ready = has_push or has_email
+        return {
+            "reminder": rem,
+            "deduplicated": False,
+            "recurrence_description": describe_recurrence_ar(rule),
+            "notifications_ready": notif_ready,
+            "limitation_note": (
+                None
+                if notif_ready
+                else "تم حفظ القاعدة المتكررة، وفعّل الإشعارات لاستلام التنبيهات في وقتها. ملاحظة: تحديث الحلقات المستقبلية يعتمد على فتح التطبيق أو دورة الخادم اليومية."
+            ),
+        }
+
+    @app.patch("/reminders/{reminder_id}/series")
+    def patch_recurring_series(
+        reminder_id: str, req: RecurringSeriesPatchRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_reminder(reminder_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, existing["user_id"])
+        user = database.get_user(existing["user_id"]) or {}
+        next_rule = None
+        if req.freq is not None or req.days is not None or req.time_hhmm is not None or req.tz_name is not None:
+            base_rule = dict(existing.get("recurrence_rule") or {})
+            if req.freq is not None:
+                base_rule["freq"] = req.freq
+            if req.days is not None:
+                base_rule["days"] = req.days
+            if req.time_hhmm is not None:
+                base_rule["time_hhmm"] = req.time_hhmm
+            if req.tz_name is not None:
+                base_rule["tz_name"] = req.tz_name
+            normalized, err = normalize_recurrence_rule(
+                base_rule,
+                user_work_days=user.get("work_days"),
+                default_offset_minutes=int(user.get("timezone_offset_minutes", 120) or 120),
+            )
+            if err or normalized is None:
+                raise HTTPException(status_code=422, detail=f"قاعدة التكرار غير صالحة ({err}).")
+            next_rule = normalized
+        res = database.manage_recurring_series(
+            user_id=existing["user_id"],
+            reminder_id=reminder_id,
+            scope=req.scope,
+            paused=req.paused,
+            title=req.title,
+            due_at=req.due_at,
+            notes=req.notes,
+            recurrence_rule=next_rule,
+        )
+        if not res.get("reminder"):
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        return res
 
     @app.get("/users/{user_id}/reminders/followups")
     def pending_followups(user_id: str, request: Request) -> dict[str, Any]:
         _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
+        allowed, reason = database.can_send_proactive_followup(user_id)
+        if not allowed:
+            return {"followups": [], "allowed": False, "reason": reason}
         reminders = database.list_reminders(user_id)
         needs_checkin = [
             r
@@ -926,7 +1128,89 @@ def create_app(
             if r["status"] in {"snoozed", "passed"}
             and (r["snooze_count"] + r["pass_count"] >= 2)
         ]
-        return {"followups": needs_checkin}
+        return {"followups": needs_checkin, "allowed": True, "reason": "ok"}
+
+    # --- Stage 1: Help Me Start & Timestamp-Based Focus Sessions ---
+    @app.post("/users/{user_id}/help-start")
+    def help_me_start(
+        user_id: str, req: HelpStartRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if req.user_id != user_id:
+            raise HTTPException(status_code=403, detail="User mismatch.")
+        try:
+            service = ChatService(database, ai_client)
+            return service.suggest_help_start(
+                user_id=user_id,
+                task_title=req.task_title,
+                source_type=req.source_type,
+                source_id=req.source_id,
+                current_step=req.current_step,
+                shrink=req.shrink,
+                change_task=req.change_task,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/users/{user_id}/focus-sessions")
+    def list_focus_sessions(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"sessions": database.list_focus_sessions(user_id)}
+
+    @app.get("/users/{user_id}/focus-sessions/active")
+    def get_active_focus_session(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"session": database.get_active_focus_session(user_id)}
+
+    @app.post("/focus-sessions")
+    def start_focus_session(
+        req: FocusSessionCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        try:
+            sess = database.create_focus_session(
+                user_id=req.user_id,
+                task_title=req.task_title,
+                duration_minutes=req.duration_minutes,
+                source_type=req.source_type,
+                source_id=req.source_id,
+                step_text=req.step_text,
+            )
+            return {"session": sess}
+        except ValueError as exc:
+            if str(exc) == "active_session_exists":
+                active = database.get_active_focus_session(req.user_id)
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "توجد جلسة تركيز نشطة حاليًا — أنهِها أو استكملها قبل بدء جلسة جديدة.",
+                        "active_session": active,
+                    },
+                ) from exc
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/focus-sessions/{session_id}")
+    def update_focus_session(
+        session_id: str, req: FocusSessionActionRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_focus_session(session_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Focus session not found")
+        _require_auth_user(request, existing["user_id"])
+        if req.action == "pause":
+            updated = database.pause_focus_session(session_id)
+        elif req.action == "resume":
+            updated = database.resume_focus_session(session_id)
+        else:
+            outcome = req.outcome or "ended_early"
+            updated = database.finish_focus_session(session_id, outcome=outcome)
+        return {"session": updated}
 
     def _ics_escape(text: str) -> str:
         return (
@@ -1412,6 +1696,27 @@ def create_app(
         if not updated:
             raise HTTPException(status_code=404, detail="Daily plan item not found")
         return {"item": updated}
+
+    @app.post("/users/{user_id}/daily-plan/items/{item_id}/rollover")
+    def rollover_daily_plan_item(
+        user_id: str,
+        item_id: str,
+        req: DailyPlanRolloverRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        moved = database.rollover_daily_plan_item(
+            user_id=user_id,
+            item_id=item_id,
+            target_date=req.target_date,
+            timezone_offset_minutes=req.timezone_offset_minutes,
+        )
+        if not moved:
+            raise HTTPException(
+                status_code=400,
+                detail="لا يمكن نقل مهمة غير موجودة أو مكتملة بالفعل.",
+            )
+        return {"item": moved}
 
     @app.post("/users/{user_id}/daily-plan/azkar/tap")
     def tap_daily_azkar(

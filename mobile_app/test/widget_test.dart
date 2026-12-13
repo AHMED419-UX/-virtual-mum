@@ -10,6 +10,7 @@ import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
 import 'package:virtual_mum_app/core/utils/arabic_date.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
+import 'package:virtual_mum_app/core/widgets/focus_start_sheet.dart';
 import 'package:virtual_mum_app/features/chat/chat_screen.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/memory_vault/memory_vault_screen.dart';
@@ -676,13 +677,13 @@ void main() {
         matching: find.byType(Scrollable),
       ).first;
       await tester.scrollUntilVisible(
-        find.text('حفظ وتفعيل التذكيرات'),
+        find.text('حفظ خطة اليوم'),
         120,
         scrollable: dailyScroll,
       );
-      await tester.ensureVisible(find.text('حفظ وتفعيل التذكيرات'));
+      await tester.ensureVisible(find.text('حفظ خطة اليوم'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('حفظ وتفعيل التذكيرات'));
+      await tester.tap(find.text('حفظ خطة اليوم'));
       await tester.pumpAndSettle();
       expect(saveDailyPlanCalls, 1);
 
@@ -783,6 +784,7 @@ void main() {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(
         VirtualMumApp(
@@ -987,6 +989,829 @@ void main() {
       expect(parsedTurn.updatedReminders.length, 1);
       expect(parsedTurn.updatedReminders.first.title, 'مذاكرة كيمياء');
       expect(parsedTurn.deletedReminderIds, ['r-old']);
+    },
+  );
+
+  testWidgets(
+    'Stage 1: Queue prevents message loss, Help-Me-Start shrinks steps, Focus restores timestamp math, and Snooze updates without duplicate',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final firstCompleter = Completer<http.Response>();
+      var chatCalls = 0;
+      var failSecondCall = false;
+      final capturedBodies = <Map<String, dynamic>>[];
+      final capturedActionBodies = <Map<String, dynamic>>[];
+      var duplicateReminderCreates = 0;
+
+      final nowUtc = DateTime.now().toUtc();
+      final futureTarget = nowUtc.add(const Duration(minutes: 8));
+      Map<String, dynamic>? activeSessionPayload;
+
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/messages')) {
+          return http.Response(jsonEncode({'messages': []}), 200);
+        }
+        if (path.endsWith('/chat/stream')) {
+          return http.Response('{"detail": "fallback"}', 501);
+        }
+        if (path.endsWith('/chat')) {
+          chatCalls++;
+          capturedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          if (chatCalls == 1) {
+            return firstCompleter.future;
+          }
+          if (failSecondCall) {
+            return http.Response('{"detail": "temp network fail"}', 503);
+          }
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reply': 'استلمت رسالتك التانية بعد الطابور بنجاح!',
+                'is_incognito': false,
+                'created_reminders': [],
+                'saved_memories': [],
+                'persona_traits': {},
+                'retrieved_memory_count': 0,
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/help-start')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final isShrink = body['shrink'] == true;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'needs_task': false,
+                'task_title': 'مذاكرة فيزياء',
+                'step_text': isShrink
+                    ? 'افتح الكتاب واقرأ عنوان الدرس لمدة دقيقتين فقط.'
+                    : 'اقرأ أول صفحة من مذاكرة فيزياء لمدة 5 دقايق.',
+                'suggested_minutes': isShrink ? 2 : 5,
+                'source_type': 'chat',
+                'shrink_level': isShrink ? 1 : 0,
+                'candidates': [],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/focus-sessions/active')) {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({'session': activeSessionPayload})),
+            200,
+          );
+        }
+        if (path.endsWith('/focus-sessions') && request.method == 'POST') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          activeSessionPayload = {
+            'id': 'fs-1',
+            'user_id': 'u-s1',
+            'task_title': body['task_title'],
+            'source_type': body['source_type'] ?? 'chat',
+            'step_text': body['step_text'],
+            'duration_minutes': body['duration_minutes'] ?? 5,
+            'status': 'active',
+            'started_at': nowUtc.toIso8601String(),
+            'target_ends_at': futureTarget.toIso8601String(),
+            'remaining_seconds': 480,
+            'expired_while_away': false,
+          };
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({'session': activeSessionPayload})),
+            200,
+          );
+        }
+        if (path.contains('/focus-sessions/fs-1') && request.method == 'PATCH') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final act = body['action'];
+          if (act == 'finish') {
+            final finished = {
+              ...?activeSessionPayload,
+              'status': 'completed',
+              'outcome': body['outcome'],
+              'remaining_seconds': 0,
+            };
+            activeSessionPayload = null;
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'session': finished})),
+              200,
+            );
+          }
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({'session': activeSessionPayload})),
+            200,
+          );
+        }
+        if (path.endsWith('/reminders') && request.method == 'POST') {
+          duplicateReminderCreates++;
+          return http.Response(jsonEncode({'reminder': {}}), 200);
+        }
+        if (path.endsWith('/reminders') && request.method == 'GET') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reminders': [
+                  {
+                    'id': 'rem-snooze-1',
+                    'title': 'مراجعة الفصل التاني',
+                    'due_at': DateTime.now()
+                        .add(const Duration(minutes: 20))
+                        .toIso8601String(),
+                    'status': 'pending',
+                    'snooze_count': 0,
+                    'pass_count': 0,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/reminders/rem-snooze-1/action')) {
+          capturedActionBodies
+              .add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reminder': {
+                  'id': 'rem-snooze-1',
+                  'title': 'مراجعة الفصل التاني',
+                  'due_at': DateTime.now()
+                      .add(const Duration(minutes: 50))
+                      .toIso8601String(),
+                  'status': 'snoozed',
+                  'snooze_count': 1,
+                  'pass_count': 0,
+                },
+                'followup_suggestion': null,
+                'notification_note':
+                    'تم حفظ التأجيل. فعّل الإشعارات عشان يوصلك التنبيه في الموعد الجديد.',
+                'notifications_ready': false,
+              }),
+            ),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({}), 200);
+      });
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://127.0.0.1:8000',
+        client: mockClient,
+      );
+      const user = UserProfile(
+        id: 'u-s1',
+        displayName: 'طارق',
+        locale: 'ar_eg',
+        baselineRole: 'warm_companion',
+        radarOptIn: false,
+        incognitoDefault: false,
+        locationConsent: false,
+        userGender: 'male',
+        age: 22,
+        termsAcceptedAt: '2026-12-12T10:00:00Z',
+      );
+      final focusController = FocusSessionController(
+        apiClient: api,
+        userId: user.id,
+      );
+      addTearDown(focusController.dispose);
+
+      // 1. Test Chat message queuing while first turn is still loading (no silent drop!)
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: Column(
+                children: [
+                  FocusActiveBanner(
+                    controller: focusController,
+                    onOpenSheet: () {},
+                  ),
+                  Expanded(
+                    child: ChatScreen(
+                      apiClient: api,
+                      user: user,
+                      onRemindersOrMemoriesUpdated: () {},
+                      focusController: focusController,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'الرسالة الأولى');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Submit second message while first is still waiting
+      await tester.enterText(find.byType(TextField), 'الرسالة التانية المجدولة');
+      await tester.tap(find.byIcon(Icons.schedule_send_rounded));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('رسالتك في قائمة الانتظار (1)'), findsOneWidget);
+
+      firstCompleter.complete(
+        http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'reply': 'رد الرسالة الأولى تمام!',
+              'is_incognito': false,
+              'created_reminders': [],
+              'saved_memories': [],
+              'persona_traits': {},
+              'retrieved_memory_count': 0,
+            }),
+          ),
+          200,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedBodies.length, 2);
+      expect(capturedBodies[0]['message'], 'الرسالة الأولى');
+      expect(capturedBodies[1]['message'], 'الرسالة التانية المجدولة');
+      expect(capturedBodies[0]['client_request_id'], isNotNull);
+      expect(
+        capturedBodies[0]['client_request_id'] !=
+            capturedBodies[1]['client_request_id'],
+        isTrue,
+      );
+      expect(
+        find.textContaining('استلمت رسالتك التانية بعد الطابور بنجاح',
+            findRichText: true),
+        findsOneWidget,
+      );
+
+      // Failed turn preserves draft + exposes retry button with identical client_request_id
+      failSecondCall = true;
+      await tester.enterText(find.byType(TextField), 'رسالة هتتفشل مؤقتا');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('إعادة المحاولة'), findsOneWidget);
+      final failedReqId = capturedBodies.last['client_request_id'];
+
+      failSecondCall = false;
+      await tester.tap(find.text('إعادة المحاولة'));
+      await tester.pumpAndSettle();
+      expect(capturedBodies.last['client_request_id'], failedReqId);
+
+      // 2. Test «ساعدني أبدأ ⚡» -> step preview -> «صغّر الخطوة» -> «ابدأ جلسة تركيز» -> FocusActiveBanner
+      await tester.tap(find.text('ساعدني أبدأ ⚡'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('المهمة: مذاكرة فيزياء'), findsOneWidget);
+      expect(find.textContaining('اقرأ أول صفحة'), findsOneWidget);
+      expect(find.text('صغّر الخطوة'), findsOneWidget);
+      expect(find.text('غيّر المهمة'), findsOneWidget);
+
+      await tester.tap(find.text('صغّر الخطوة'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('لمدة دقيقتين فقط'), findsOneWidget);
+
+      await tester.ensureVisible(find.textContaining('ابدأ جلسة تركيز'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('ابدأ جلسة تركيز'));
+      await tester.pumpAndSettle();
+      expect(find.text('إيقاف مؤقت'), findsOneWidget);
+      expect(find.text('خلصت ✅'), findsOneWidget);
+      expect(find.text('محتاج وقت كمان'), findsOneWidget);
+      expect(find.text('ما قدرتش أبدأ — صغّر الخطوة'), findsOneWidget);
+
+      // Close sheet -> persistent FocusActiveBanner stays live across tabs
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
+      expect(find.text('جلسة تركيز شغالة'), findsOneWidget);
+
+      // Finish session & confirm model timestamp pause/resume invariant math directly
+      await focusController.finish('done');
+      final baseT = DateTime.utc(2026, 12, 13, 18, 0, 0);
+      final pausedSess = FocusSessionModel(
+        id: 'fs-math',
+        userId: 'u-s1',
+        taskTitle: 'رياضيات',
+        sourceType: 'chat',
+        durationMinutes: 10,
+        status: 'paused',
+        startedAt: baseT.toIso8601String(),
+        pausedAt: baseT.add(const Duration(minutes: 2)).toIso8601String(),
+        targetEndsAt: baseT.add(const Duration(minutes: 10)).toIso8601String(),
+        remainingSeconds: 480,
+      );
+      expect(
+        pausedSess.computeLiveRemainingSeconds(
+          nowUtc: baseT.add(const Duration(minutes: 20)),
+        ),
+        480,
+      );
+
+      // 3. Test RemindersScreen primary actions (تمت / تأجيل / ساعدني أبدأ) & Snooze updates same reminder cleanly
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: RemindersScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusController,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('تمت'), findsOneWidget);
+      expect(find.text('تأجيل'), findsOneWidget);
+      expect(find.text('ساعدني أبدأ'), findsOneWidget);
+
+      await tester.tap(find.text('تأجيل'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('التأجيل بيحدّث نفس التذكير بدون إنشاء نسخة مكررة.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('+30 دقيقة'));
+      await tester.pumpAndSettle();
+      expect(capturedActionBodies.length, 1);
+      expect(capturedActionBodies.first['action'], 'snooze');
+      expect(capturedActionBodies.first['snooze_minutes'], 30);
+      expect(duplicateReminderCreates, 0);
+    },
+  );
+
+  testWidgets(
+    'Stage 2 & Stage 3: Daily plan draft/rollover, Recurring series scopes, Independent preferences, and Weekly review',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var savePlanCalls = 0;
+      var rolloverCalls = 0;
+      var recurringCreateCalls = 0;
+      final seriesScopes = <String>[];
+      final prefPayloads = <Map<String, dynamic>>[];
+
+      http.Response jsonBytes(Map<String, dynamic> data, [int status = 200]) =>
+          http.Response.bytes(utf8.encode(jsonEncode(data)), status);
+
+      final userMap = <String, dynamic>{
+        'id': 'u-s2',
+        'display_name': 'طارق',
+        'locale': 'ar_eg',
+        'baseline_role': 'calm_organizer',
+        'radar_opt_in': false,
+        'incognito_default': false,
+        'location_consent': false,
+        'user_gender': 'male',
+        'voice_gender': 'female',
+        'allow_nicknames': false,
+        'response_length_pref': 'concise',
+        'preferred_focus_windows': '18:00 - 20:00',
+        'quiet_hours_start': '23:00',
+        'quiet_hours_end': '07:00',
+        'weekly_review_enabled': true,
+        'created_at': '2026-12-13T10:00:00Z',
+      };
+
+      final client = MockClient((req) async {
+        final p = req.url.path;
+        if (req.method == 'GET' && p == '/users/u-s2/messages') {
+          return jsonBytes({'messages': []});
+        }
+        if (req.method == 'POST' && p == '/chat') {
+          return jsonBytes({
+            'reply': 'جهزت مسودة خطة اليوم والتفضيل للمراجعة.',
+            'is_incognito': false,
+            'created_reminders': [],
+            'updated_reminders': [],
+            'deleted_reminder_ids': [],
+            'plan_draft': {
+              'plan_date': '2026-12-16',
+              'summary_note': 'أولويتين بدون إضافة تذكيرات تلقائية',
+              'auto_saved': false,
+              'items': [
+                {
+                  'category': 'مذاكرة',
+                  'details': 'مراجعة الفصل الأول',
+                  'remind_enabled': false,
+                  'item_status': 'unscheduled',
+                },
+                {
+                  'category': 'شغل',
+                  'details': 'مكالمة العميل',
+                  'remind_at_time': '17:00',
+                  'remind_enabled': true,
+                  'item_status': 'scheduled',
+                },
+              ],
+            },
+            'preference_suggestion': {
+              'preference_key': 'response_length_pref',
+              'preference_value': 'concise',
+              'display_label_ar': 'ردود قصيرة ومختصرة',
+              'question_ar': 'تحب أحفظ التفضيل ده؟',
+            },
+            'saved_memories': [],
+            'persona_traits': {'humor_level': 2, 'formality_level': 2},
+            'retrieved_memory_count': 0,
+            'email_notifications': [],
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/daily-brief') {
+          return jsonBytes({
+            'period': 'morning',
+            'headline': 'صباح الخير',
+            'message': 'يوم منظم',
+            'checkin_question': 'إيه أول خطوة؟',
+            'pending_reminders_count': 1,
+            'habits_count': 0,
+            'top_streak': 0,
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/insights/weekly') {
+          return jsonBytes({
+            'insights': {
+              'weekly_review_enabled': userMap['weekly_review_enabled'],
+              'completed_reminders_7d': 3,
+              'completed_plan_items_7d': 1,
+              'snoozed_reminders_7d': 2,
+              'total_snoozes_7d': 4,
+              'focus_sessions_7d': 2,
+              'focus_minutes_7d': 20,
+              'pending_reminders_total': 1,
+              'most_productive_day': 'الأحد',
+              'mood_checkins_7d': 2,
+              'mood_breakdown': {},
+              'average_energy_7d': 4.0,
+              'best_habit_streak': 0,
+              'active_habits_count': 0,
+              'insufficient_data': false,
+              'gentle_suggestion':
+                  'المهام الطويلة اتأجلت أكتر الأسبوع ده؛ تحب نجرب تقسيمها لخطوات أصغر؟',
+            },
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/moods') {
+          return jsonBytes({'moods': []});
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/habits') {
+          return jsonBytes({'habits': []});
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/prayer-times') {
+          return jsonBytes({
+            'local_date': '2026-12-16',
+            'prayers': [],
+            'settings': {'notify_enabled': false, 'lead_minutes': 0},
+            'cities': [],
+            'synced_reminders': [],
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/daily-plan') {
+          return jsonBytes({
+            'plan_date': '2026-12-16',
+            'items': [
+              {
+                'id': 'dp-1',
+                'plan_date': '2026-12-16',
+                'category': 'مذاكرة',
+                'details': 'درس أولوية 1',
+                'remind_enabled': false,
+                'is_done': false,
+                'item_status': 'unscheduled',
+                'position': 0,
+              },
+              {
+                'id': 'dp-2',
+                'plan_date': '2026-12-16',
+                'category': 'شغل',
+                'details': 'درس أولوية 2',
+                'remind_at_time': '19:00',
+                'remind_enabled': true,
+                'is_done': false,
+                'item_status': 'scheduled',
+                'position': 1,
+              },
+              {
+                'id': 'dp-3',
+                'plan_date': '2026-12-16',
+                'category': 'رياضة',
+                'details': 'أولوية 3',
+                'remind_enabled': false,
+                'is_done': true,
+                'item_status': 'done',
+                'position': 2,
+              },
+              {
+                'id': 'dp-4',
+                'plan_date': '2026-12-16',
+                'category': 'قراءة',
+                'details': 'أولوية 4 إضافية',
+                'remind_enabled': false,
+                'is_done': false,
+                'item_status': 'unscheduled',
+                'position': 3,
+              },
+            ],
+            'azkar': [],
+          });
+        }
+        if (req.method == 'PUT' && p == '/users/u-s2/daily-plan') {
+          savePlanCalls++;
+          return jsonBytes({'plan_date': '2026-12-16', 'items': [], 'azkar': []});
+        }
+        if (req.method == 'POST' && p == '/users/u-s2/daily-plan/items/dp-1/rollover') {
+          rolloverCalls++;
+          return jsonBytes({
+            'item': {
+              'id': 'dp-1',
+              'plan_date': '2026-12-17',
+              'category': 'مذاكرة',
+              'details': 'درس أولوية 1',
+              'remind_enabled': false,
+              'is_done': false,
+              'item_status': 'unscheduled',
+            },
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/reminders') {
+          return jsonBytes({
+            'reminders': [
+              {
+                'id': 'rec-1',
+                'title': 'شرب ماء',
+                'due_at': '2026-12-16T07:00:00+02:00',
+                'status': 'pending',
+                'snooze_count': 0,
+                'pass_count': 0,
+                'recurrence_rule': {
+                  'freq': 'daily',
+                  'days': ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'],
+                  'time_hhmm': '07:00',
+                },
+                'recurrence_description': 'كل يوم الساعة 7:00 ص',
+                'recurrence_series_id': 'ser-1',
+                'recurrence_paused': false,
+              },
+            ],
+          });
+        }
+        if (req.method == 'POST' && p == '/reminders/recurring') {
+          recurringCreateCalls++;
+          return jsonBytes({
+            'reminder': {
+              'id': 'rec-2',
+              'title': 'أذكار المساء',
+              'due_at': '2026-12-16T19:00:00+02:00',
+              'status': 'pending',
+              'snooze_count': 0,
+              'pass_count': 0,
+              'recurrence_rule': {'freq': 'daily', 'time_hhmm': '19:00'},
+              'recurrence_description': 'كل يوم الساعة 7:00 م',
+              'recurrence_series_id': 'ser-2',
+            },
+            'recurrence_description': 'كل يوم الساعة 7:00 م',
+          });
+        }
+        if (req.method == 'PATCH' && p == '/reminders/rec-1/series') {
+          final b = jsonDecode(req.body) as Map<String, dynamic>;
+          seriesScopes.add(b['scope'] as String);
+          return jsonBytes({
+            'reminder': {
+              'id': 'rec-1',
+              'title': 'شرب ماء',
+              'due_at': '2026-12-16T07:00:00+02:00',
+              'status': 'pending',
+              'snooze_count': 0,
+              'pass_count': 0,
+              'recurrence_rule': {'freq': 'daily', 'time_hhmm': '07:00'},
+              'recurrence_description': 'كل يوم الساعة 7:00 ص',
+              'recurrence_series_id': 'ser-1',
+            },
+            'affected_count': 1,
+          });
+        }
+        if (req.method == 'PATCH' && p == '/users/u-s2/preferences') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          prefPayloads.add(body);
+          if (body.containsKey('weekly_review_enabled')) {
+            userMap['weekly_review_enabled'] = body['weekly_review_enabled'];
+          }
+          if (body.containsKey('clear_quiet_hours') &&
+              body['clear_quiet_hours'] == true) {
+            userMap['quiet_hours_start'] = null;
+            userMap['quiet_hours_end'] = null;
+          }
+          if (body.containsKey('response_length_pref')) {
+            userMap['response_length_pref'] = body['response_length_pref'];
+          }
+          return jsonBytes({'user': userMap});
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/persona') {
+          return jsonBytes({
+            'user_id': 'u-s2',
+            'baseline_role': 'calm_organizer',
+            'traits': {'response_length': 'concise', 'humor_level': 2, 'formality_level': 2},
+            'interaction_count': 3,
+            'updated_at': '2026-12-13T10:00:00Z',
+          });
+        }
+        if (req.method == 'GET' && p == '/users/u-s2/memories') {
+          return jsonBytes({'memories': []});
+        }
+        return jsonBytes({'ok': true});
+      });
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: client,
+      );
+      var currentUser = UserProfile.fromJson(userMap);
+
+      // 1. Chat: Plan draft card & Preference suggestion card require explicit approval on phone viewport (390x844)
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: currentUser,
+                onUserUpdated: (u) => currentUser = u,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'اعمل لي خطة يوم',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+
+      // Draft rendered BEFORE any PUT /daily-plan call & Preference card asks before saving!
+      expect(find.textContaining('مسودة خطة اليوم'), findsOneWidget);
+      expect(find.text('تحب أحفظ التفضيل ده؟'), findsOneWidget);
+      expect(savePlanCalls, 0);
+      expect(prefPayloads, isEmpty);
+
+      await tester.ensureVisible(find.text('اعتماد وحفظ الخطة'));
+      await tester.tap(find.text('اعتماد وحفظ الخطة'));
+      await tester.pumpAndSettle();
+      expect(savePlanCalls, 1);
+
+      await tester.ensureVisible(find.text('احفظ التفضيل'));
+      await tester.tap(find.text('احفظ التفضيل'));
+      await tester.pumpAndSettle();
+      expect(prefPayloads.length, 1);
+
+      // 2. DailyHubScreen: 3 priorities by default + explicit status badges + Rollover + Stage 3 Weekly Review
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: DailyHubScreen(
+                apiClient: api,
+                user: currentUser,
+                onUserUpdated: (u) => currentUser = u,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll to Weekly Review section in DailyHubScreen
+      final dScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('عرض باقي المهام (1)'),
+        120,
+        scrollable: dScroll,
+      );
+      expect(find.text('عرض باقي المهام (1)'), findsOneWidget);
+      expect(find.text('○ مهمة بلا موعد'), findsOneWidget);
+      expect(find.text('✓ مكتملة'), findsOneWidget);
+
+      await tester.tap(find.text('عرض باقي المهام (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('عرض أهم 3 فقط'), findsOneWidget);
+
+      // Test Rollover of incomplete unscheduled item without stigma
+      await tester.ensureVisible(find.text('نقل ليوم آخر').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('نقل ليوم آخر').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('غدًا'));
+      await tester.pumpAndSettle();
+      expect(rolloverCalls, 1);
+
+      await tester.scrollUntilVisible(
+        find.text('المراجعة الأسبوعية (اختيارية)'),
+        220,
+        scrollable: dScroll,
+      );
+      expect(find.text('المراجعة الأسبوعية (اختيارية)'), findsOneWidget);
+      expect(
+        find.textContaining('المهام الطويلة اتأجلت أكتر الأسبوع ده'),
+        findsOneWidget,
+      );
+
+      // 3. RemindersScreen: Recurring badge + Preview before save + Series scope edit
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: RemindersScreen(
+                apiClient: api,
+                user: currentUser,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('🔁 كل يوم الساعة 7:00 ص'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('المزيد').first);
+      await tester.pumpAndSettle();
+      expect(find.text('تعديل هذه المرة فقط'), findsOneWidget);
+      expect(find.text('تعديل السلسلة كلها'), findsOneWidget);
+      await tester.tap(find.text('تعديل هذه المرة فقط'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('حفظ التعديل'));
+      await tester.pumpAndSettle();
+      expect(seriesScopes, ['this_only']);
+
+      // Test Add Recurring preview before confirm
+      await tester.tap(find.text('جديد'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'عنوان المهمة'),
+        'أذكار المساء',
+      );
+      await tester.tap(find.text('تذكير متكرر 🔁'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('معاينة القاعدة: كل يوم الساعة'), findsOneWidget);
+      expect(recurringCreateCalls, 0);
+      await tester.tap(find.text('تأكيد وحفظ التكرار'));
+      await tester.pumpAndSettle();
+      expect(recurringCreateCalls, 1);
+
+      // 4. MemoryVaultScreen: Independent addressing & preference delete
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: MemoryVaultScreen(
+                apiClient: api,
+                user: currentUser,
+                onUserUpdated: (u) => currentUser = u,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final mvScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('طريقة مخاطبتك (مستقلة تمامًا عن صوت المساعد):'),
+        150,
+        scrollable: mvScroll,
+      );
+      expect(
+        find.text('طريقة مخاطبتك (مستقلة تمامًا عن صوت المساعد):'),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.text('من 23:00 إلى 07:00'),
+        150,
+        scrollable: mvScroll,
+      );
+      expect(find.text('من 23:00 إلى 07:00'), findsOneWidget);
+      // Independent delete on quiet hours
+      await tester.ensureVisible(find.byTooltip('حذف التفضيل').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('حذف التفضيل').last);
+      await tester.pumpAndSettle();
+      expect(
+        prefPayloads.any((p) => p['clear_quiet_hours'] == true),
+        isTrue,
+      );
     },
   );
 }

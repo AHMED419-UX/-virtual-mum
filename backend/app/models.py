@@ -171,7 +171,9 @@ class ReminderUpdateRequest(BaseModel):
 
 class ReminderActionRequest(BaseModel):
     action: Literal["done", "pass", "snooze"]
-    snooze_minutes: int = Field(default=15, ge=5, le=1440)
+    snooze_minutes: int = Field(default=15, ge=5, le=10080)
+    custom_due_at_iso: Optional[str] = None
+    notifications_ready: Optional[bool] = None
 
 
 class EmergencyContactCreateRequest(BaseModel):
@@ -225,13 +227,19 @@ class DailyPlanItemInput(BaseModel):
     category: str = Field(default="مذاكرة", min_length=1, max_length=60)
     details: str = Field(..., min_length=1, max_length=350)
     remind_at_time: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}$")
-    remind_enabled: bool = True
+    remind_enabled: bool = False
+    item_status: Optional[Literal["unscheduled", "scheduled", "done"]] = None
     is_done: bool = False
 
 
 class DailyPlanSaveRequest(BaseModel):
     plan_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     items: list[DailyPlanItemInput] = Field(default_factory=list, max_length=50)
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+
+
+class DailyPlanRolloverRequest(BaseModel):
+    target_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
 
 
@@ -259,6 +267,74 @@ class PrayerSettingsUpdateRequest(BaseModel):
     timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
 
 
+class HelpStartRequest(BaseModel):
+    user_id: str
+    task_title: Optional[str] = Field(default=None, max_length=250)
+    source_type: Literal["chat", "daily_plan", "reminder"] = "chat"
+    source_id: Optional[str] = None
+    current_step: Optional[str] = Field(default=None, max_length=400)
+    shrink: bool = False
+    change_task: bool = False
+    client_timezone_iso: Optional[str] = None
+
+
+class FocusSessionCreateRequest(BaseModel):
+    user_id: str
+    task_title: str = Field(..., min_length=1, max_length=250)
+    source_type: Literal["chat", "daily_plan", "reminder"] = "chat"
+    source_id: Optional[str] = None
+    step_text: Optional[str] = Field(default=None, max_length=400)
+    duration_minutes: int = Field(default=5, ge=1, le=180)
+
+
+class FocusSessionActionRequest(BaseModel):
+    action: Literal["pause", "resume", "finish"]
+    outcome: Optional[
+        Literal["done", "need_more_time", "could_not_start", "ended_early"]
+    ] = None
+
+
+class UserPreferencesUpdateRequest(BaseModel):
+    user_gender: Optional[UserGender] = None
+    voice_gender: Optional[VoiceGender] = None
+    response_length_pref: Optional[Literal["concise", "balanced", "detailed"]] = None
+    allow_nicknames: Optional[bool] = None
+    preferred_focus_windows: Optional[str] = Field(default=None, max_length=160)
+    clear_focus_windows: bool = False
+    proactive_followup_enabled: Optional[bool] = None
+    followup_daily_limit: Optional[int] = Field(default=None, ge=0, le=10)
+    quiet_hours_start: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    quiet_hours_end: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    clear_quiet_hours: bool = False
+    work_days: Optional[list[str]] = None
+    clear_work_days: bool = False
+    weekly_review_enabled: Optional[bool] = None
+
+
+class RecurringReminderCreateRequest(BaseModel):
+    user_id: str
+    title: str = Field(..., min_length=1, max_length=250)
+    freq: Literal["daily", "weekly", "workdays"] = "daily"
+    days: Optional[list[str]] = None
+    time_hhmm: str = Field(..., pattern=r"^\d{1,2}:\d{2}$")
+    notes: Optional[str] = None
+    tz_name: Optional[str] = Field(default=None, max_length=80)
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
+
+
+class RecurringSeriesPatchRequest(BaseModel):
+    scope: Literal["this_only", "all_future"] = "all_future"
+    paused: Optional[bool] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=250)
+    due_at: Optional[str] = None
+    notes: Optional[str] = None
+    freq: Optional[Literal["daily", "weekly", "workdays"]] = None
+    days: Optional[list[str]] = None
+    time_hhmm: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}$")
+    tz_name: Optional[str] = Field(default=None, max_length=80)
+
+
 class ChatResponse(BaseModel):
     reply: str
     is_incognito: bool
@@ -267,6 +343,10 @@ class ChatResponse(BaseModel):
     updated_reminders: list[dict[str, Any]] = Field(default_factory=list)
     deleted_reminder_ids: list[str] = Field(default_factory=list)
     tool_outcomes: list[dict[str, Any]] = Field(default_factory=list)
+    start_suggestion: Optional[dict[str, Any]] = None
+    plan_draft: Optional[dict[str, Any]] = None
+    recurrence_draft: Optional[dict[str, Any]] = None
+    preference_suggestion: Optional[dict[str, Any]] = None
     saved_memories: list[dict[str, Any]] = Field(default_factory=list)
     persona_traits: dict[str, Any] = Field(default_factory=dict)
     retrieved_memory_count: int = 0

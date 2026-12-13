@@ -14,17 +14,32 @@ import '../../core/utils/image_helper.dart';
 import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
+import '../../core/widgets/focus_start_sheet.dart';
+import '../../core/widgets/preferences_sheet.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
-  '💧 نصيحة: قوم اشرب كوباية مية دلوقتي — مخك 75% منه مية مش قهوة!',
-  '🍎 نصيحة: لو مكلتش وجبة مفيدة النهارده، جسمك بيدور عليك في سجل المفقودين!',
-  '🐙 معلومة مضحكة: الأخطبوط عنده 3 قلوب، ومع ذلك لسه أهدى مننا وقت المذاكرة.',
-  '👀 نصيحة سريعة: افرد ضهرك وابعد عن الشاشة 20 ثانية — الرقبة ملهاش قطع غيار!',
-  '🍌 معلومة إثرائية: الموز علميًا يُعتبر "توت" (Berry)، بينما الفراولة لأ!',
-  '🍯 معلومة إثرائية: العسل الطبيعي عمره ما بيفسد؛ وُجد عسل صالح من آلاف السنين في مقابر الفراعنة!',
-  '😴 نصيحة: قيلولة 20 دقيقة بترفع تركيزك أحسن من فنجان قهوة زيادة.',
-  '🦩 معلومة مضحكة: طائر الفلامنجو بيتولد لونه رمادي، وبياخد لونه الوردي من الأكل اللي بياكله!',
+  '🔍 بنراجع سياق المحادثة والمعلومات المرتبطة بطلبك...',
+  '⏱️ بنجهّز التذكير أو الخطوة العملية المناسبة...',
+  '✅ بنتأكد من دقة التوقيت ومطابقة الرد قبل العرض...',
 ];
+
+class _QueuedChatItem {
+  final String text;
+  final String? imageB64;
+  final String? imageMime;
+  final Uint8List? imageBytes;
+  final RecordedAudio? voiceAudio;
+  final String clientRequestId;
+
+  const _QueuedChatItem({
+    required this.text,
+    this.imageB64,
+    this.imageMime,
+    this.imageBytes,
+    this.voiceAudio,
+    required this.clientRequestId,
+  });
+}
 
 class ChatScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -34,6 +49,7 @@ class ChatScreen extends StatefulWidget {
   final bool notificationsEnabled;
   final Future<bool> Function()? onEnableNotificationsRequested;
   final ValueNotifier<int>? clearSignal;
+  final FocusSessionController? focusController;
 
   const ChatScreen({
     super.key,
@@ -44,6 +60,7 @@ class ChatScreen extends StatefulWidget {
     this.notificationsEnabled = false,
     this.onEnableNotificationsRequested,
     this.clearSignal,
+    this.focusController,
   });
 
   @override
@@ -77,9 +94,24 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<String> _expandedMsgIds = {};
   final Map<String, ReminderModel> _editedRemindersById = {};
   final Set<String> _cancelledReminderIds = {};
+  final Map<String, List<DailyPlanItemModel>> _editablePlanDrafts = {};
+  final Set<String> _savedPlanDraftMsgIds = {};
+  final Set<String> _savedRecurrenceMsgIds = {};
+  final Set<String> _savedPrefMsgIds = {};
+  final Set<String> _dismissedCardMsgIds = {};
   bool _micExplainedOnce = false;
   bool _pushGrantedLocal = false;
   CrisisSupportCard? _activeCrisisCard;
+  final List<_QueuedChatItem> _sendQueue = [];
+  int _reqSeq = 0;
+  FocusSessionController? _ownedFocusController;
+
+  FocusSessionController get _effectiveFocusController =>
+      widget.focusController ??
+      (_ownedFocusController ??= FocusSessionController(
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+      ));
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
 
@@ -146,6 +178,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _recordingTimer?.cancel();
     cancelVoiceRecording();
     stopSpeaking();
+    _ownedFocusController?.dispose();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -435,6 +468,18 @@ class _ChatScreenState extends State<ChatScreen> {
                         style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
                       ),
                     ),
+                    const Divider(color: Colors.white12, height: 18),
+                    PreferencesControlSection(
+                      apiClient: widget.apiClient,
+                      user: widget.user,
+                      compact: true,
+                      onUserUpdated: (updated) {
+                        widget.onUserUpdated?.call(updated);
+                        if (mounted) {
+                          setState(() => _voiceGender = updated.voiceGender);
+                        }
+                      },
+                    ),
                     const Divider(color: Colors.white12, height: 22),
                     OutlinedButton.icon(
                       onPressed: () {
@@ -687,15 +732,59 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _send([String? quickPrompt, RecordedAudio? voiceAudio]) async {
+  Future<void> _send([
+    String? quickPrompt,
+    RecordedAudio? voiceAudio,
+    String? reuseClientRequestId,
+  ]) async {
     final text = (quickPrompt ?? _controller.text).trim();
     if (text.isEmpty && _pendingImageBase64 == null && voiceAudio == null) return;
-    if (_sending) return;
 
     final imageB64 = _pendingImageBase64;
     final imageMime = _pendingImageMimeType ?? 'image/jpeg';
     final imageBytes = _pendingImageBytes;
     if (quickPrompt == null && voiceAudio == null) _controller.clear();
+    final clientReqId = reuseClientRequestId ??
+        'c-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
+
+    if (_sending) {
+      setState(() {
+        _pendingImageBase64 = null;
+        _pendingImageMimeType = null;
+        _pendingImageName = null;
+        _pendingImageBytes = null;
+        _sendQueue.add(
+          _QueuedChatItem(
+            text: text,
+            imageB64: imageB64,
+            imageMime: imageMime,
+            imageBytes: imageBytes,
+            voiceAudio: voiceAudio,
+            clientRequestId: clientReqId,
+          ),
+        );
+      });
+      return;
+    }
+
+    await _dispatchTurn(
+      _QueuedChatItem(
+        text: text,
+        imageB64: imageB64,
+        imageMime: imageMime,
+        imageBytes: imageBytes,
+        voiceAudio: voiceAudio,
+        clientRequestId: clientReqId,
+      ),
+    );
+  }
+
+  Future<void> _dispatchTurn(_QueuedChatItem item) async {
+    final text = item.text;
+    final imageB64 = item.imageB64;
+    final imageMime = item.imageMime ?? 'image/jpeg';
+    final imageBytes = item.imageBytes;
+    final voiceAudio = item.voiceAudio;
 
     setState(() {
       _sending = true;
@@ -705,7 +794,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _pendingImageBytes = null;
       _messages.add(
         ChatMessageModel(
-          id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+          id: 'local-${DateTime.now().millisecondsSinceEpoch}-${_reqSeq++}',
           role: 'user',
           content: text.isNotEmpty
               ? text
@@ -735,6 +824,7 @@ class _ChatScreenState extends State<ChatScreen> {
             message: text,
             isIncognito: _incognito,
             notificationsReady: _hasNotificationChannel,
+            clientRequestId: item.clientRequestId,
           )) {
             if (!mounted) return;
             if (ev.type == 'delta' && (ev.textChunk ?? '').isNotEmpty) {
@@ -788,6 +878,7 @@ class _ChatScreenState extends State<ChatScreen> {
         message: text,
         isIncognito: _incognito,
         notificationsReady: _hasNotificationChannel,
+        clientRequestId: item.clientRequestId,
         imageBase64: imageB64,
         imageMimeType: imageB64 != null ? imageMime : null,
         audioBase64: voiceAudio?.base64Data,
@@ -850,6 +941,10 @@ class _ChatScreenState extends State<ChatScreen> {
               ...finalRes.createdReminders,
               ...finalRes.updatedReminders,
             ],
+            startSuggestion: finalRes.startSuggestion,
+            planDraft: finalRes.planDraft,
+            recurrenceDraft: finalRes.recurrenceDraft,
+            preferenceSuggestion: finalRes.preferenceSuggestion,
           );
           if (streamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == streamMsgId);
@@ -867,16 +962,23 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
+          if (_controller.text.trim().isEmpty && text.isNotEmpty) {
+            _controller.text = text;
+          }
           _messages.add(
             ChatMessageModel(
               id: 'err-${DateTime.now().millisecondsSinceEpoch}',
               role: 'assistant',
-              content: 'حدث خطأ أثناء الاتصال بالذكاء الاصطناعي: $e',
+              content: 'تعذر إرسال الرسالة، تم الاحتفاظ بنصك للمحاولة مرة أخرى ($e).',
               isIncognito: true,
               createdAt: DateTime.now().toIso8601String(),
+              sendFailed: true,
+              failedDraftText: text,
+              clientRequestId: item.clientRequestId,
             ),
           );
         });
+        _scrollToBottom();
       }
     } finally {
       _stopWaitingTimers();
@@ -885,6 +987,10 @@ class _ChatScreenState extends State<ChatScreen> {
           _sending = false;
           _takingLong = false;
         });
+        if (_sendQueue.isNotEmpty) {
+          final next = _sendQueue.removeAt(0);
+          unawaited(_dispatchTurn(next));
+        }
       }
     }
   }
@@ -1307,7 +1413,7 @@ class _ChatScreenState extends State<ChatScreen> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              OutlinedButton.icon(
+                OutlinedButton.icon(
                 onPressed: () => _editChatReminder(rem),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.cream,
@@ -1317,6 +1423,28 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 icon: const Icon(Icons.edit_calendar_rounded, size: 15),
                 label: const Text('تعديل الموعد', style: TextStyle(fontSize: 12)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => showHelpMeStartSheet(
+                  context: context,
+                  apiClient: widget.apiClient,
+                  userId: widget.user.id,
+                  focusController: _effectiveFocusController,
+                  initialTaskTitle: rem.title,
+                  sourceType: 'reminder',
+                  sourceId: rem.id,
+                  notificationsEnabled: _hasNotificationChannel,
+                  onEnableNotificationsRequested:
+                      widget.onEnableNotificationsRequested,
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.teal,
+                  side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.45)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.bolt_rounded, size: 15),
+                label: const Text('ساعدني أبدأ', style: TextStyle(fontSize: 12)),
               ),
               TextButton.icon(
                 onPressed: () => _cancelChatReminder(rem),
@@ -1418,6 +1546,19 @@ class _ChatScreenState extends State<ChatScreen> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             children: [
+              _QuickChip(
+                label: 'ساعدني أبدأ ⚡',
+                onTap: () => showHelpMeStartSheet(
+                  context: context,
+                  apiClient: widget.apiClient,
+                  userId: widget.user.id,
+                  focusController: _effectiveFocusController,
+                  notificationsEnabled: _hasNotificationChannel,
+                  onEnableNotificationsRequested:
+                      widget.onEnableNotificationsRequested,
+                ),
+              ),
+              const SizedBox(width: 8),
               _QuickChip(
                 label: 'فكرني بكرة الساعة 8 أذاكر',
                 onTap: () => _send('فكرني بكرة الساعة 8 أذاكر'),
@@ -1606,6 +1747,156 @@ class _ChatScreenState extends State<ChatScreen> {
                                         ),
                                       ),
                                     ),
+                                  if (!isUser && msg.startSuggestion != null) ...[
+                                    const SizedBox(height: 10),
+                                    Container(
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.midnight.withValues(alpha: 0.85),
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: AppTheme.teal.withValues(alpha: 0.45),
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          Text(
+                                            'خطوة بداية: ${msg.startSuggestion!.taskTitle}',
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppTheme.teal,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            msg.startSuggestion!.stepText,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              color: AppTheme.cream,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 6,
+                                            children: [
+                                              FilledButton.icon(
+                                                style: FilledButton.styleFrom(
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                onPressed: () => showHelpMeStartSheet(
+                                                  context: context,
+                                                  apiClient: widget.apiClient,
+                                                  userId: widget.user.id,
+                                                  focusController:
+                                                      _effectiveFocusController,
+                                                  preloadedSuggestion:
+                                                      msg.startSuggestion,
+                                                  notificationsEnabled:
+                                                      _hasNotificationChannel,
+                                                  onEnableNotificationsRequested:
+                                                      widget
+                                                          .onEnableNotificationsRequested,
+                                                ),
+                                                icon: const Icon(
+                                                  Icons.play_arrow_rounded,
+                                                  size: 16,
+                                                ),
+                                                label: const Text('ابدأ جلسة تركيز'),
+                                              ),
+                                              OutlinedButton(
+                                                style: OutlinedButton.styleFrom(
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                onPressed: () => showHelpMeStartSheet(
+                                                  context: context,
+                                                  apiClient: widget.apiClient,
+                                                  userId: widget.user.id,
+                                                  focusController:
+                                                      _effectiveFocusController,
+                                                  initialTaskTitle: msg
+                                                      .startSuggestion!.taskTitle,
+                                                  initialShrink: true,
+                                                  notificationsEnabled:
+                                                      _hasNotificationChannel,
+                                                  onEnableNotificationsRequested:
+                                                      widget
+                                                          .onEnableNotificationsRequested,
+                                                ),
+                                                child: const Text('صغّر الخطوة'),
+                                              ),
+                                              TextButton(
+                                                style: TextButton.styleFrom(
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                onPressed: () => showHelpMeStartSheet(
+                                                  context: context,
+                                                  apiClient: widget.apiClient,
+                                                  userId: widget.user.id,
+                                                  focusController:
+                                                      _effectiveFocusController,
+                                                  notificationsEnabled:
+                                                      _hasNotificationChannel,
+                                                  onEnableNotificationsRequested:
+                                                      widget
+                                                          .onEnableNotificationsRequested,
+                                                ),
+                                                child: const Text('غيّر المهمة'),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  if (!isUser &&
+                                      msg.planDraft != null &&
+                                      !_dismissedCardMsgIds.contains(msg.id)) ...[
+                                    _buildChatPlanDraftCard(msg),
+                                  ],
+                                  if (!isUser &&
+                                      msg.recurrenceDraft != null &&
+                                      !_dismissedCardMsgIds.contains(msg.id)) ...[
+                                    _buildChatRecurrenceDraftCard(msg),
+                                  ],
+                                  if (!isUser &&
+                                      msg.preferenceSuggestion != null &&
+                                      !_dismissedCardMsgIds.contains(msg.id)) ...[
+                                    _buildChatPreferenceCard(msg),
+                                  ],
+                                  if (msg.sendFailed &&
+                                      msg.failedDraftText != null &&
+                                      msg.failedDraftText!.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      children: [
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                          onPressed: () => _send(
+                                            msg.failedDraftText,
+                                            null,
+                                            msg.clientRequestId,
+                                          ),
+                                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                                          label: const Text('إعادة المحاولة'),
+                                        ),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                          onPressed: () {
+                                            _controller.text = msg.failedDraftText!;
+                                          },
+                                          child: const Text('تعديل في المربع'),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                   if (!isUser && msg.createdReminders.isNotEmpty) ...[
                                     ...msg.createdReminders
                                         .map(_buildChatReminderCard),
@@ -1705,6 +1996,31 @@ class _ChatScreenState extends State<ChatScreen> {
                       },
                     ),
         ),
+        if (_sendQueue.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.teal.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.teal.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.schedule_send_rounded,
+                      size: 16, color: AppTheme.teal),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'رسالتك في قائمة الانتظار (${_sendQueue.length}) — ستُرسل فور انتهاء الرد الحالي',
+                      style: const TextStyle(fontSize: 12, color: AppTheme.cream),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (_pendingImageBytes != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1833,20 +2149,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 const SizedBox(width: 8),
                 IconButton.filled(
-                  onPressed: _sending ? null : () => _send(),
+                  onPressed: () => _send(),
+                  tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
                   style: IconButton.styleFrom(
                     backgroundColor: AppTheme.teal,
                     foregroundColor: AppTheme.deepSpace,
                   ),
                   icon: _sending
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppTheme.deepSpace,
-                          ),
-                        )
+                      ? const Icon(Icons.schedule_send_rounded)
                       : const Icon(Icons.send_rounded),
                 ),
               ],
@@ -1856,6 +2166,474 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildChatPlanDraftCard(ChatMessageModel msg) {
+    final draft = msg.planDraft!;
+    final items = _editablePlanDrafts.putIfAbsent(
+      msg.id,
+      () => List<DailyPlanItemModel>.from(draft.items),
+    );
+    final isSaved = _savedPlanDraftMsgIds.contains(msg.id);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.midnight.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: (isSaved ? AppTheme.teal : AppTheme.amberGlow)
+              .withValues(alpha: 0.5),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isSaved ? Icons.check_circle_outline : Icons.edit_calendar_rounded,
+                size: 18,
+                color: isSaved ? AppTheme.teal : AppTheme.amberGlow,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  isSaved
+                      ? 'تم اعتماد وحفظ خطة اليوم (${draft.planDate}) ✅'
+                      : 'مسودة خطة اليوم — راجع وعدّل قبل الحفظ (${draft.planDate})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                    color: isSaved ? AppTheme.teal : AppTheme.amberGlow,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (draft.summaryNote.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              draft.summaryNote,
+              style: const TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+            ),
+          ],
+          const SizedBox(height: 8),
+          for (int i = 0; i < items.length; i++)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: AppTheme.deepSpace.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white10),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${items[i].category}: ${items[i].details}',
+                          style: const TextStyle(
+                              fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          items[i].remindEnabled && items[i].remindAtTime != null
+                              ? '⏰ مهمة مجدولة (${items[i].remindAtTime})'
+                              : '○ مهمة بلا موعد',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: items[i].remindEnabled
+                                ? AppTheme.teal
+                                : AppTheme.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!isSaved) ...[
+                    IconButton(
+                      tooltip: 'تعديل المهمة',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      onPressed: () async {
+                        final detCtrl =
+                            TextEditingController(text: items[i].details);
+                        bool remOn = items[i].remindEnabled;
+                        String remTime = items[i].remindAtTime ?? '18:00';
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => StatefulBuilder(
+                            builder: (ctx, setD) => AlertDialog(
+                              title: const Text('تعديل مهمة في المسودة'),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TextField(
+                                    controller: detCtrl,
+                                    decoration: const InputDecoration(
+                                        labelText: 'تفاصيل المهمة'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: remOn,
+                                    onChanged: (v) => setD(() => remOn = v),
+                                    title: Text(
+                                      remOn
+                                          ? 'تذكير في $remTime 🔔'
+                                          : 'مهمة بلا موعد',
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('إلغاء'),
+                                ),
+                                ElevatedButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('تعديل'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                        if (ok == true && detCtrl.text.trim().isNotEmpty) {
+                          setState(() {
+                            items[i] = DailyPlanItemModel(
+                              id: items[i].id,
+                              planDate: items[i].planDate,
+                              category: items[i].category,
+                              details: detCtrl.text.trim(),
+                              remindAtTime: remOn ? remTime : null,
+                              remindEnabled: remOn,
+                              isDone: items[i].isDone,
+                              position: i,
+                            );
+                          });
+                        }
+                      },
+                    ),
+                    if (i > 0)
+                      IconButton(
+                        tooltip: 'تحريك لأعلى',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                        onPressed: () {
+                          setState(() {
+                            final moved = items.removeAt(i);
+                            items.insert(i - 1, moved);
+                          });
+                        },
+                      ),
+                    if (i < items.length - 1)
+                      IconButton(
+                        tooltip: 'تحريك لأسفل',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                        onPressed: () {
+                          setState(() {
+                            final moved = items.removeAt(i);
+                            items.insert(i + 1, moved);
+                          });
+                        },
+                      ),
+                    IconButton(
+                      tooltip: 'حذف من المسودة',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.delete_outline,
+                          size: 16, color: AppTheme.danger),
+                      onPressed: () {
+                        setState(() => items.removeAt(i));
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          if (!isSaved) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: items.isEmpty
+                      ? null
+                      : () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          try {
+                            await widget.apiClient.saveDailyPlan(
+                              userId: widget.user.id,
+                              planDate: draft.planDate,
+                              items: items,
+                              timezoneOffsetMinutes:
+                                  DateTime.now().timeZoneOffset.inMinutes,
+                            );
+                            widget.onRemindersOrMemoriesUpdated();
+                            if (mounted) {
+                              setState(() => _savedPlanDraftMsgIds.add(msg.id));
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('تم حفظ خطة اليوم في تبويب «يومي» ✅'),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(content: Text('تعذر حفظ الخطة: $e')),
+                              );
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.save_rounded, size: 16),
+                  label: const Text('اعتماد وحفظ الخطة'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: () =>
+                      setState(() => _dismissedCardMsgIds.add(msg.id)),
+                  child: const Text('تجاهل'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatRecurrenceDraftCard(ChatMessageModel msg) {
+    final draft = msg.recurrenceDraft!;
+    final isSaved = _savedRecurrenceMsgIds.contains(msg.id);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.midnight.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.teal.withValues(alpha: 0.48)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            isSaved
+                ? 'تم حفظ التذكير المتكرر ✅'
+                : 'مراجعة قاعدة التكرار قبل الحفظ',
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12.5,
+              color: AppTheme.teal,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'المهمة: ${draft.title}',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+          Text(
+            'القاعدة: ${draft.recurrenceDescription}',
+            style: const TextStyle(fontSize: 12, color: AppTheme.cream),
+          ),
+          if (draft.limitationNote != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              draft.limitationNote!,
+              style: const TextStyle(fontSize: 11, color: AppTheme.amberGlow),
+            ),
+          ],
+          if (!isSaved) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    try {
+                      final rule = draft.rule;
+                      final daysList = ((rule['days'] as List<dynamic>?) ?? const [])
+                          .map((e) => e.toString())
+                          .toList();
+                      await widget.apiClient.createRecurringReminder(
+                        userId: widget.user.id,
+                        title: draft.title,
+                        freq: (rule['freq'] as String?) ?? 'daily',
+                        days: daysList.isEmpty ? null : daysList,
+                        timeHhmm: (rule['time_hhmm'] as String?) ?? '09:00',
+                        notes: draft.notes,
+                        timezoneOffsetMinutes:
+                            DateTime.now().timeZoneOffset.inMinutes,
+                      );
+                      widget.onRemindersOrMemoriesUpdated();
+                      if (mounted) {
+                        setState(() => _savedRecurrenceMsgIds.add(msg.id));
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text('تم حفظ «${draft.title}» (${draft.recurrenceDescription}) ✅'),
+                          ),
+                        );
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('تعذر تأكيد التكرار: $e')),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.repeat_rounded, size: 16),
+                  label: const Text('تأكيد وحفظ التكرار'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: () =>
+                      setState(() => _dismissedCardMsgIds.add(msg.id)),
+                  child: const Text('إلغاء'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatPreferenceCard(ChatMessageModel msg) {
+    final pref = msg.preferenceSuggestion!;
+    final isSaved = _savedPrefMsgIds.contains(msg.id);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.midnight.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.coral.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            isSaved ? 'تم حفظ التفضيل ✅' : pref.questionAr,
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12.5,
+              color: AppTheme.cream,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            pref.displayLabelAr,
+            style: const TextStyle(fontSize: 12, color: AppTheme.teal),
+          ),
+          if (!isSaved) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    try {
+                      UserProfile updated;
+                      final k = pref.preferenceKey;
+                      final v = pref.preferenceValue.trim();
+                      if (k == 'response_length_pref') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          responseLengthPref: v,
+                        );
+                      } else if (k == 'user_gender') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          userGender: v,
+                        );
+                      } else if (k == 'allow_nicknames') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          allowNicknames: v.toLowerCase() == 'true',
+                        );
+                      } else if (k == 'preferred_focus_windows') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          preferredFocusWindows: v,
+                        );
+                      } else if (k == 'proactive_followup_enabled') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          proactiveFollowupEnabled: v.toLowerCase() == 'true',
+                        );
+                      } else if (k == 'quiet_hours' && v.contains('-')) {
+                        final parts = v.split('-');
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          quietHoursStart: parts[0].trim(),
+                          quietHoursEnd: parts[1].trim(),
+                        );
+                      } else if (k == 'work_days') {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          workDays: v
+                              .split(',')
+                              .map((e) => e.trim())
+                              .where((e) => e.isNotEmpty)
+                              .toList(),
+                        );
+                      } else {
+                        updated = await widget.apiClient.updateUserPreferences(
+                          widget.user.id,
+                          followupDailyLimit: int.tryParse(v) ?? 2,
+                        );
+                      }
+                      widget.onUserUpdated?.call(updated);
+                      if (mounted) {
+                        setState(() => _savedPrefMsgIds.add(msg.id));
+                        messenger.showSnackBar(
+                          const SnackBar(content: Text('تم حفظ التفضيل ✅')),
+                        );
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('تعذر حفظ التفضيل: $e')),
+                        );
+                      }
+                    }
+                  },
+                  child: const Text('احفظ التفضيل'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  onPressed: () =>
+                      setState(() => _dismissedCardMsgIds.add(msg.id)),
+                  child: const Text('تجاهل'),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1953,7 +2731,7 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
             if (widget.takingLong) ...[
               const SizedBox(height: 8),
               const Text(
-                'قد يستغرق الرد وقتاً أطول قليلاً ⏳ — خد المعلومة دي على ما أخلص:',
+                'قد يستغرق الرد وقتاً أطول قليلاً ⏳ — حالة الطلب:',
                 style: TextStyle(
                   color: AppTheme.coral,
                   fontSize: 12,

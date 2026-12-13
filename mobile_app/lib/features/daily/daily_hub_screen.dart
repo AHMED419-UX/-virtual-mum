@@ -9,21 +9,28 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
+import '../../core/widgets/focus_start_sheet.dart';
 
 class DailyHubScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
   final UserProfile user;
+  final ValueChanged<UserProfile>? onUserUpdated;
   final Listenable? refreshTrigger;
   final VoidCallback? onRemindersUpdated;
   final Future<bool> Function()? onEnableNotificationsRequested;
+  final FocusSessionController? focusController;
+  final bool notificationsEnabled;
 
   const DailyHubScreen({
     super.key,
     required this.apiClient,
     required this.user,
+    this.onUserUpdated,
     this.refreshTrigger,
     this.onRemindersUpdated,
     this.onEnableNotificationsRequested,
+    this.focusController,
+    this.notificationsEnabled = false,
   });
 
   @override
@@ -44,7 +51,7 @@ class _DraftPlanItem {
     required this.category,
     required String details,
     this.remindAtTime,
-    this.remindEnabled = true,
+    this.remindEnabled = false,
     this.reminderId,
     this.isDone = false,
   }) : detailsCtrl = TextEditingController(text: details);
@@ -58,6 +65,14 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   List<MoodLogModel> _moods = [];
   List<HabitModel> _habits = [];
   bool _loading = true;
+  FocusSessionController? _ownedFocus;
+
+  FocusSessionController get _effectiveFocus =>
+      widget.focusController ??
+      (_ownedFocus ??= FocusSessionController(
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+      ));
 
   // Interactive Daily Plan & Azkar state
   late DateTime _selectedPlanDate;
@@ -68,6 +83,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   bool _loadingPlan = false;
   bool _savingPlan = false;
   bool _planDirty = false;
+  bool _showAllPlanItems = false;
+  bool? _weeklyReviewLocalOverride;
+  bool _togglingWeekly = false;
   PrayerScheduleModel? _prayerSchedule;
   bool _savingPrayer = false;
   bool _pushGranted = false;
@@ -123,6 +141,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   @override
   void dispose() {
     widget.refreshTrigger?.removeListener(_onExternalRefresh);
+    _ownedFocus?.dispose();
     stopSpeaking();
     _clearDraftRows();
     _moodNoteCtrl.dispose();
@@ -221,12 +240,100 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           category: _presetCategories[
               _draftPlanRows.length % _presetCategories.length],
           details: '',
-          remindAtTime: _defaultNextHourTime(),
-          remindEnabled: true,
+          remindAtTime: null,
+          remindEnabled: false,
         ),
       );
+      if (_draftPlanRows.length > 3) {
+        _showAllPlanItems = true;
+      }
       _planDirty = true;
     });
+  }
+
+  void _moveDraftRow(int index, int delta) {
+    final target = index + delta;
+    if (target < 0 || target >= _draftPlanRows.length) return;
+    setState(() {
+      final item = _draftPlanRows.removeAt(index);
+      _draftPlanRows.insert(target, item);
+      _planDirty = true;
+    });
+  }
+
+  Future<void> _rolloverPlanRow(_DraftPlanItem row) async {
+    if (row.id == null || row.isDone) return;
+    final tomorrow = _selectedPlanDate.add(const Duration(days: 1));
+    final dayAfter = _selectedPlanDate.add(const Duration(days: 2));
+    DateTime? chosenDate = await showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('نقل المهمة ليوم آخر'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'نقل المهمة لا يُسجل كفشل — اختر اليوم الأنسب لاستكمالها:',
+              style: TextStyle(fontSize: 12.5, color: AppTheme.mutedText),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: () => Navigator.pop(ctx, tomorrow),
+              child: Text('غدًا (${_arabicWeekday(tomorrow.weekday)} ${tomorrow.day} ${_arabicMonth(tomorrow.month)})'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, dayAfter),
+              child: Text('بعد غد (${_arabicWeekday(dayAfter.weekday)} ${dayAfter.day} ${_arabicMonth(dayAfter.month)})'),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () async {
+                final picked = await showDatePicker(
+                  context: ctx,
+                  initialDate: tomorrow,
+                  firstDate: DateTime.now(),
+                  lastDate: DateTime.now().add(const Duration(days: 365)),
+                );
+                if (ctx.mounted && picked != null) {
+                  Navigator.pop(ctx, picked);
+                }
+              },
+              child: const Text('اختيار تاريخ محدد...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+        ],
+      ),
+    );
+    if (chosenDate == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final targetStr = _formatDateIso(chosenDate);
+      await widget.apiClient.rolloverDailyPlanItem(
+        userId: widget.user.id,
+        itemId: row.id!,
+        targetDate: targetStr,
+        timezoneOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+      );
+      widget.onRemindersUpdated?.call();
+      await _loadDailyPlanOnly(_selectedPlanDate);
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('تم نقل المهمة إلى $targetStr بدون ضغط ✅')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('تعذر نقل المهمة: $e')));
+      }
+    }
   }
 
   Future<void> _pickCustomCategory(_DraftPlanItem row) async {
@@ -314,7 +421,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           planDate: dateStr,
           category: row.category,
           details: txt,
-          remindAtTime: row.remindAtTime ?? _defaultNextHourTime(),
+          remindAtTime:
+              row.remindEnabled ? (row.remindAtTime ?? _defaultNextHourTime()) : row.remindAtTime,
           remindEnabled: row.remindEnabled,
           reminderId: row.reminderId,
           isDone: row.isDone,
@@ -1150,9 +1258,11 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               children: [
                 Icon(Icons.local_fire_department_rounded, color: AppTheme.coral),
                 SizedBox(width: 8),
-                Text(
-                  'العادات اليومية وسلسلة الإنجاز 🔥',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                Expanded(
+                  child: Text(
+                    'العادات اليومية وسلسلة الإنجاز 🔥',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
                 ),
               ],
             ),
@@ -1323,6 +1433,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
       ),
     );
 
+    final weeklyEnabled = _weeklyReviewLocalOverride ??
+        (_insights?.weeklyReviewEnabled ?? widget.user.weeklyReviewEnabled);
+
     final insightsWidget = _insights == null
         ? const SizedBox.shrink()
         : Card(
@@ -1331,41 +1444,111 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.insights_rounded, color: AppTheme.teal),
-                      SizedBox(width: 8),
-                      Text(
-                        'ملخص الأسبوع الذكي',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      const Icon(Icons.insights_rounded, color: AppTheme.teal),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'المراجعة الأسبوعية (اختيارية)',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      Switch(
+                        value: weeklyEnabled,
+                        onChanged: _togglingWeekly
+                            ? null
+                            : (v) async {
+                                setState(() {
+                                  _togglingWeekly = true;
+                                  _weeklyReviewLocalOverride = v;
+                                });
+                                try {
+                                  final updated = await widget.apiClient
+                                      .updateUserPreferences(
+                                    widget.user.id,
+                                    weeklyReviewEnabled: v,
+                                  );
+                                  widget.onUserUpdated?.call(updated);
+                                } catch (_) {
+                                  if (mounted) {
+                                    setState(() => _weeklyReviewLocalOverride = !v);
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _togglingWeekly = false);
+                                  }
+                                }
+                              },
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      _StatTile(
-                        label: 'مهام منجزة (7 أيام)',
-                        value: '${_insights!.completedReminders7d}',
+                  if (!weeklyEnabled)
+                    const Text(
+                      'المراجعة الأسبوعية متوقفة حاليًا — يمكنك تفعيلها في أي وقت لعرض ملخص أرقامك المسجلة بدون ضغط.',
+                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    )
+                  else ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        _StatTile(
+                          label: 'مهام مكتملة (7 أيام)',
+                          value:
+                              '${_insights!.completedReminders7d + _insights!.completedPlanItems7d}',
+                        ),
+                        _StatTile(
+                          label: 'مرات تأجيل (7 أيام)',
+                          value: '${_insights!.totalSnoozes7d}',
+                        ),
+                        _StatTile(
+                          label: 'جلسات تركيز',
+                          value:
+                              '${_insights!.focusSessions7d} (${_insights!.focusMinutes7d} د)',
+                        ),
+                        _StatTile(
+                          label: 'أكثر يوم إنجازًا',
+                          value: _insights!.mostProductiveDay ?? '—',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (_insights!.insufficientData)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.deepSpace.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white12),
+                        ),
+                        child: const Text(
+                          'لسه البيانات المسجلة الأسبوع ده محدودة — غياب التسجيل مش تقصير، سجل مهامك وجلساتك براحتك وقت ما تحب.',
+                          style: TextStyle(
+                              fontSize: 12, color: AppTheme.mutedText),
+                        ),
+                      )
+                    else if (_insights!.gentleSuggestion != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.teal.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: AppTheme.teal.withValues(alpha: 0.35)),
+                        ),
+                        child: Text(
+                          '💡 اقتراح عملي للأسبوع القادم: ${_insights!.gentleSuggestion}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: AppTheme.cream,
+                          ),
+                        ),
                       ),
-                      _StatTile(
-                        label: 'أكثر يوم إنتاجية',
-                        value: _insights!.mostProductiveDay ?? '—',
-                      ),
-                      _StatTile(
-                        label: 'أعلى سلسلة عادات',
-                        value: '${_insights!.bestHabitStreak} 🔥',
-                      ),
-                      _StatTile(
-                        label: 'متوسط الطاقة',
-                        value: _insights!.averageEnergy7d != null
-                            ? '${_insights!.averageEnergy7d}/5'
-                            : '—',
-                      ),
-                    ],
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -1483,9 +1666,29 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               ],
             ),
             const SizedBox(height: 8),
-            const Text(
-              '✏️ غيّر، ضيف، أو امسح... حط كل تفاصيل يومك ومواعيد التذكير براحتك:',
-              style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                const Text(
+                  '🎯 أولويات اليوم (3 أولويات أساسية افتراضيًا — يمكنك التعديل والترتيب):',
+                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                ),
+                if (_draftPlanRows.length > 3)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact),
+                    onPressed: () =>
+                        setState(() => _showAllPlanItems = !_showAllPlanItems),
+                    child: Text(
+                      _showAllPlanItems
+                          ? 'عرض أهم 3 فقط'
+                          : 'عرض باقي المهام (${_draftPlanRows.length - 3})',
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 12),
             if (_loadingPlan)
@@ -1502,16 +1705,31 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
                 ),
                 child: const Text(
-                  'لسه مفيش تفاصيل لليوم ده.\nاضغط "+ ضيف مهمة" واكتب تفاصيل دروسك أو شغلك واختار وقت التذكير.',
+                  'لسه مفيش مهام لليوم ده.\nاضغط "+ ضيف مهمة" واكتب أولوياتك (وتقدر تسيبها بلا موعد أو تفعّل التذكير لها).',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: AppTheme.mutedText, height: 1.5),
                 ),
               )
             else
-              for (int i = 0; i < _draftPlanRows.length; i++)
+              for (int i = 0;
+                  i <
+                      (_showAllPlanItems
+                          ? _draftPlanRows.length
+                          : _draftPlanRows.length.clamp(0, 3));
+                  i++)
                 Builder(
                   builder: (ctx) {
                     final row = _draftPlanRows[i];
+                    final statusLabel = row.isDone
+                        ? '✓ مكتملة'
+                        : (row.remindEnabled && row.remindAtTime != null
+                            ? '⏰ مهمة مجدولة (${_formatTime12h(row.remindAtTime)})'
+                            : '○ مهمة بلا موعد');
+                    final statusColor = row.isDone
+                        ? AppTheme.teal
+                        : (row.remindEnabled && row.remindAtTime != null
+                            ? AppTheme.amberGlow
+                            : AppTheme.mutedText);
                     final dropdownItems = <String>{
                       ..._presetCategories,
                       if (row.category.trim().isNotEmpty) row.category.trim(),
@@ -1531,6 +1749,45 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: statusColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    statusLabel,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (i > 0)
+                                IconButton(
+                                  tooltip: 'تقديم للأعلى',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.arrow_upward_rounded,
+                                      size: 16),
+                                  onPressed: () => _moveDraftRow(i, -1),
+                                ),
+                              if (i < _draftPlanRows.length - 1)
+                                IconButton(
+                                  tooltip: 'تأخير للأسفل',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.arrow_downward_rounded,
+                                      size: 16),
+                                  onPressed: () => _moveDraftRow(i, 1),
+                                ),
+                            ],
+                          ),
                           Row(
                             children: [
                               Checkbox(
@@ -1663,6 +1920,73 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                   ),
                                 ],
                               ),
+                              if (!row.isDone &&
+                                  row.detailsCtrl.text.trim().isNotEmpty) ...[
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.bolt_rounded,
+                                    size: 15,
+                                    color: AppTheme.teal,
+                                  ),
+                                  label: const Text(
+                                    'ساعدني أبدأ',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () => showHelpMeStartSheet(
+                                    context: context,
+                                    apiClient: widget.apiClient,
+                                    userId: widget.user.id,
+                                    focusController: _effectiveFocus,
+                                    initialTaskTitle:
+                                        '${row.category}: ${row.detailsCtrl.text.trim()}',
+                                    sourceType: 'daily_plan',
+                                    sourceId: row.id,
+                                    notificationsEnabled:
+                                        widget.notificationsEnabled,
+                                    onEnableNotificationsRequested:
+                                        widget.onEnableNotificationsRequested,
+                                  ),
+                                ),
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.timer_outlined,
+                                    size: 15,
+                                    color: AppTheme.coral,
+                                  ),
+                                  label: const Text(
+                                    'تركيز',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () => showFocusSessionSheet(
+                                    context: context,
+                                    focusController: _effectiveFocus,
+                                    apiClient: widget.apiClient,
+                                    userId: widget.user.id,
+                                    initialTaskTitle:
+                                        '${row.category}: ${row.detailsCtrl.text.trim()}',
+                                    sourceType: 'daily_plan',
+                                    sourceId: row.id,
+                                    initialMinutes: 10,
+                                    notificationsEnabled:
+                                        widget.notificationsEnabled,
+                                    onEnableNotificationsRequested:
+                                        widget.onEnableNotificationsRequested,
+                                  ),
+                                ),
+                                if (row.id != null)
+                                  ActionChip(
+                                    avatar: const Icon(
+                                      Icons.drive_file_move_outline,
+                                      size: 15,
+                                      color: AppTheme.amberGlow,
+                                    ),
+                                    label: const Text(
+                                      'نقل ليوم آخر',
+                                      style: TextStyle(fontSize: 11.5),
+                                    ),
+                                    onPressed: () => _rolloverPlanRow(row),
+                                  ),
+                              ],
                             ],
                           ),
                         ],
@@ -1731,7 +2055,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                           )
                         : const Icon(Icons.save_rounded, size: 18),
                     label: Text(
-                      _savingPlan ? 'جاري الحفظ...' : 'حفظ وتفعيل التذكيرات',
+                      _savingPlan ? 'جاري الحفظ...' : 'حفظ خطة اليوم',
                     ),
                   ),
                 ),
@@ -1929,14 +2253,43 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.all(16),
             children: [
-              const Text(
-                'يومي',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 2),
-              const Text(
-                'خطتك ومهامك لليوم',
-                style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'يومي',
+                          style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'خطتك ومهامك لليوم',
+                          style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => showHelpMeStartSheet(
+                      context: context,
+                      apiClient: widget.apiClient,
+                      userId: widget.user.id,
+                      focusController: _effectiveFocus,
+                      sourceType: 'daily_plan',
+                      notificationsEnabled: widget.notificationsEnabled,
+                      onEnableNotificationsRequested:
+                          widget.onEnableNotificationsRequested,
+                    ),
+                    icon: const Icon(Icons.bolt_rounded, size: 17),
+                    label: const Text('ساعدني أبدأ'),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               dailyPlanListWidget,

@@ -12,6 +12,7 @@ import 'core/utils/google_oauth_helper.dart';
 import 'core/utils/push_helper.dart';
 import 'core/utils/url_cleaner.dart';
 import 'core/widgets/cosmic_backdrop.dart';
+import 'core/widgets/focus_start_sheet.dart';
 import 'core/widgets/legal_support_sheets.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/daily/daily_hub_screen.dart';
@@ -275,10 +276,17 @@ class _HomeShellState extends State<_HomeShell> {
   bool _enablingPush = false;
   String _cachedVapidKey = '';
   Timer? _dueCheckTimer;
+  late FocusSessionController _focusController;
 
   @override
   void initState() {
     super.initState();
+    _focusController = FocusSessionController(
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      onConfirmLinkedTaskDone: _completeLinkedTask,
+    );
+    unawaited(_focusController.restore());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (widget.user.termsAcceptedAt == null && !_termsPrompted) {
@@ -296,8 +304,44 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   @override
+  void didUpdateWidget(covariant _HomeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.id != widget.user.id) {
+      _focusController.dispose();
+      _focusController = FocusSessionController(
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+        onConfirmLinkedTaskDone: _completeLinkedTask,
+      );
+      unawaited(_focusController.restore());
+    }
+  }
+
+  Future<void> _completeLinkedTask(String sourceType, String? sourceId) async {
+    if (sourceId == null || sourceId.isEmpty) return;
+    try {
+      if (sourceType == 'reminder') {
+        await widget.apiClient.reminderAction(
+          reminderId: sourceId,
+          action: 'done',
+        );
+        _remindersRefresh.value++;
+      } else if (sourceType == 'daily_plan') {
+        await widget.apiClient.toggleDailyPlanItemDone(
+          userId: widget.user.id,
+          itemId: sourceId,
+          isDone: true,
+        );
+        _dailyRefresh.value++;
+        _remindersRefresh.value++;
+      }
+    } catch (_) {}
+  }
+
+  @override
   void dispose() {
     _dueCheckTimer?.cancel();
+    _focusController.dispose();
     _remindersRefresh.dispose();
     _dailyRefresh.dispose();
     _memoriesRefresh.dispose();
@@ -662,6 +706,7 @@ class _HomeShellState extends State<_HomeShell> {
                 notificationsEnabled: _pushNotificationsReady,
                 onEnableNotificationsRequested: _enablePushFromNudge,
                 clearSignal: _chatClearSignal,
+                focusController: _focusController,
               ),
               _loadedTabs.contains(1)
                   ? RemindersScreen(
@@ -669,21 +714,28 @@ class _HomeShellState extends State<_HomeShell> {
                       user: widget.user,
                       onUserUpdated: widget.onUserUpdated,
                       refreshTrigger: _remindersRefresh,
+                      focusController: _focusController,
+                      notificationsEnabled: _pushNotificationsReady,
+                      onEnableNotificationsRequested: _enablePushFromNudge,
                     )
                   : const SizedBox.shrink(),
               _loadedTabs.contains(2)
                   ? DailyHubScreen(
                       apiClient: widget.apiClient,
                       user: widget.user,
+                      onUserUpdated: widget.onUserUpdated,
                       refreshTrigger: _dailyRefresh,
                       onRemindersUpdated: () => _remindersRefresh.value++,
+                      notificationsEnabled: _pushNotificationsReady,
                       onEnableNotificationsRequested: _enablePushFromNudge,
+                      focusController: _focusController,
                     )
                   : const SizedBox.shrink(),
               _loadedTabs.contains(3)
                   ? MemoryVaultScreen(
                       apiClient: widget.apiClient,
                       user: widget.user,
+                      onUserUpdated: widget.onUserUpdated,
                       refreshTrigger: _memoriesRefresh,
                       onConversationCleared: () => _chatClearSignal.value++,
                     )
@@ -711,6 +763,17 @@ class _HomeShellState extends State<_HomeShell> {
 
           final bodyContent = Column(
             children: [
+              FocusActiveBanner(
+                controller: _focusController,
+                onOpenSheet: () => showFocusSessionSheet(
+                  context: context,
+                  focusController: _focusController,
+                  apiClient: widget.apiClient,
+                  userId: widget.user.id,
+                  notificationsEnabled: _pushNotificationsReady,
+                  onEnableNotificationsRequested: _enablePushFromNudge,
+                ),
+              ),
               if (_showPushNudge && kIsWeb && _tabIndex != 1)
                 Container(
                   width: double.infinity,

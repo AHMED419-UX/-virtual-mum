@@ -297,6 +297,175 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
             "required": ["category", "content", "importance"],
         },
     },
+    {
+        "type": "function",
+        "name": "suggest_start_step",
+        "description": (
+            "Propose ONE tiny ~5-minute starter step tied to the user's known task so they can launch a "
+            "Focus Session right away. NEVER creates or saves a reminder/task automatically."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_title": {
+                    "type": "string",
+                    "description": "The specific task name known from context/reminders/daily list.",
+                },
+                "step_text": {
+                    "type": "string",
+                    "description": "One concrete, tiny 5-minute action to begin this exact task.",
+                },
+                "duration_minutes": {
+                    "type": "integer",
+                    "description": "Suggested focus duration in minutes (default 5, or 2-3 if simplified).",
+                },
+            },
+            "required": ["task_title", "step_text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "propose_daily_plan_draft",
+        "description": (
+            "Propose an editable Daily Plan draft (usually 3 core priorities) built ONLY from the user's real "
+            "tasks, reminders, and available time. NEVER auto-saves and NEVER converts all tasks into reminders "
+            "unless the user specifically asks for an alarm time on an item."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "plan_date": {
+                    "type": "string",
+                    "description": "Local target date YYYY-MM-DD (defaults to today).",
+                },
+                "items": {
+                    "type": "array",
+                    "description": "1 to 5 focused tasks for the user to review before saving.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "category": {"type": "string"},
+                            "details": {"type": "string"},
+                            "remind_at_time": {
+                                "type": "string",
+                                "description": "Optional HH:MM local time ONLY if user asked to schedule a reminder.",
+                            },
+                            "remind_enabled": {
+                                "type": "boolean",
+                                "description": "Default false; set true ONLY if user explicitly requested a scheduled alert.",
+                            },
+                        },
+                        "required": ["details"],
+                    },
+                },
+                "summary_note": {
+                    "type": "string",
+                    "description": "Brief Egyptian Arabic summary explaining the plan without inventing commitments.",
+                },
+            },
+            "required": ["items"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "create_recurring_reminder",
+        "description": (
+            "Prepare or save a recurring reminder (daily, specific weekdays, or workdays). "
+            "ALWAYS call with confirmed=false first to preview the clear Arabic schedule before saving, "
+            "unless the user is explicitly confirming an already-shown rule. "
+            "If freq is 'workdays' and work_days are unknown, ask the user their workdays first."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "freq": {
+                    "type": "string",
+                    "enum": ["daily", "weekly", "workdays"],
+                },
+                "days": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Day codes e.g. sun, mon, tue, wed, thu, fri, sat.",
+                },
+                "time_hhmm": {
+                    "type": "string",
+                    "description": "24-hour local wall-clock time HH:MM.",
+                },
+                "notes": {"type": "string"},
+                "confirmed": {
+                    "type": "boolean",
+                    "description": "False to show preview card first; true only after explicit user confirmation.",
+                },
+            },
+            "required": ["title", "freq", "time_hhmm"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_recurring_series",
+        "description": (
+            "Modify or pause/resume an existing recurring reminder either for THIS single occurrence "
+            "('this_only') or the ENTIRE series ('all_future')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reminder_id": {"type": "string"},
+                "scope": {
+                    "type": "string",
+                    "enum": ["this_only", "all_future"],
+                },
+                "paused": {"type": "boolean"},
+                "title": {"type": "string"},
+                "due_at_iso": {"type": "string"},
+                "time_hhmm": {"type": "string"},
+                "notes": {"type": "string"},
+            },
+            "required": ["reminder_id", "scope"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "propose_preference_update",
+        "description": (
+            "Propose or save a companion preference when detected or requested. "
+            "If inferred passively, set explicit_user_request=false so the companion asks «تحب أحفظ التفضيل ده؟» "
+            "BEFORE saving. If the user explicitly asked to save/change the setting, set explicit_user_request=true. "
+            "NEVER infer or store medical/health/diagnostic facts."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "preference_key": {
+                    "type": "string",
+                    "enum": [
+                        "response_length_pref",
+                        "user_gender",
+                        "allow_nicknames",
+                        "preferred_focus_windows",
+                        "quiet_hours",
+                        "proactive_followup_enabled",
+                        "followup_daily_limit",
+                        "work_days",
+                    ],
+                },
+                "preference_value": {
+                    "type": "string",
+                    "description": "Value e.g. concise/balanced/detailed, male/female/unspecified, true/false, '18:00-21:00', '23:00-08:00', 'sun,mon,tue,wed,thu'.",
+                },
+                "display_label_ar": {
+                    "type": "string",
+                    "description": "Clear Arabic summary of this preference for the user.",
+                },
+                "explicit_user_request": {
+                    "type": "boolean",
+                    "description": "True ONLY if the user explicitly requested saving/updating this setting.",
+                },
+            },
+            "required": ["preference_key", "preference_value", "display_label_ar"],
+        },
+    },
 ]
 
 _PERSONA_EVOLUTION_SCHEMA: dict[str, Any] = {
@@ -473,6 +642,34 @@ def build_dynamic_system_prompt(
         str(user.get("voice_gender") or "female"),
     )
 
+    allow_nicknames = bool(user.get("allow_nicknames", False))
+    nickname_rule = (
+        "Nicknames like «يا بطل» are allowed lightly when encouraging."
+        if allow_nicknames
+        else "DO NOT use nicknames like «يا بطل» or «يا حبيبي»; address by plain first name lightly or directly."
+    )
+    resp_len_pref = str(
+        user.get("response_length_pref")
+        or persona_traits.get("response_length")
+        or "concise"
+    )
+    focus_win_note = (
+        f"\n- Preferred Focus Windows: {user['preferred_focus_windows']}"
+        if user.get("preferred_focus_windows")
+        else ""
+    )
+    quiet_note = (
+        f"\n- Quiet Hours: {user['quiet_hours_start']} to {user['quiet_hours_end']}"
+        if user.get("quiet_hours_start") and user.get("quiet_hours_end")
+        else ""
+    )
+    work_days_list = user.get("work_days") or []
+    work_days_note = (
+        f"\n- Work Days: {', '.join(work_days_list)}"
+        if work_days_list
+        else "\n- Work Days: Unknown (ask the user before scheduling 'workdays' reminders)"
+    )
+
     return f"""
 You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI life companion.
 
@@ -484,38 +681,42 @@ You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI lif
 - {age_guidance}
 - {user_gender_rule}
 - {voice_persona_rule}
+- Nickname Preference: {nickname_rule}
 - Baseline Mode: {user.get('baseline_role', 'warm_companion')}
 - {incognito_note}
 
 ### 2. TIME & NOTIFICATION STATUS
 - Current Date/Time: {now_str}
 - User Timezone Offset: {tz_label} ({tz_minutes} min)
-- {notif_status_note}
+- {notif_status_note}{focus_win_note}{quiet_note}{work_days_note}
 
 ### 3. ADAPTIVE TONE PROFILE (Separate from user gender)
 - Preferred Language/Dialect: {persona_traits.get('preferred_language', user['locale'])}
 - Humor Level (1=serious, 5=playful): {persona_traits.get('humor_level', 2)}
 - Formality Level (1=casual/friendly, 5=formal): {persona_traits.get('formality_level', 2)}
-- Response Length: {persona_traits.get('response_length', 'balanced')}
+- Response Length: {resp_len_pref}
 - Encouragement Style: {persona_traits.get('encouragement_style', 'gentle_practical')}
 
 {organized_sections}
 
 ### 8. LANGUAGE, DECISIONS & EXECUTION RULES
-1. GOAL FIRST: Silently identify the user's primary intent first (casual chat, emotional support, factual question, practical plan, create reminder, modify reminder, or cancel reminder).
+1. GOAL FIRST: Silently identify the user's primary intent first (casual chat, emotional support, factual question, help starting a task, practical plan, create reminder, modify reminder, or cancel reminder).
 2. NATURAL EGYPTIAN ARABIC (NO RAW MARKDOWN SYMBOLS): Speak clean, natural everyday Egyptian Arabic (عامية مصرية سليمة ومفهومة) when spoken to in Arabic, or natural English when in English. NEVER produce literal English-to-Arabic translations (like «دعنا نكسرها لقطع» or «في نهاية اليوم»), stiff fusha hybrids, or weird non-idiomatic phrasing (like «مستطرد»). Never use **bold**, *italics*, ### headings, or raw markdown syntax.
-3. WARMTH WITHOUT EXAGGERATION: Be supportive and real without repeating clichés («يا بطل», «يا حبيبي») every turn, and NEVER make unrealistic emotional vows («مش هسيبك أبدًا»).
+3. WARMTH WITHOUT EXAGGERATION: Follow Nickname Preference strictly, and NEVER make unrealistic emotional vows («مش هسيبك أبدًا»).
 4. CONSISTENT ADDRESSING: Keep every verb, adjective, and pronoun in the reply 100% consistent with User Addressing above. NEVER mix masculine and feminine in the same reply, and NEVER guess gender from a name when `unspecified`.
 5. CONTEXT & MEMORY INTEGRITY: Use ONLY relevant memories and conversation history. NEVER invent memories or personal details. Treat what the user says right now as overriding conflicting older facts. NEVER re-ask for info already answered in recent turns or context.
-6. STRESS vs PLANNING (BREVITY & OVERWHELM RULE):
-   - If the user feels stressed, stuck, or overwhelmed («مضغوط» / «مش عارف أبدأ»): give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply (so nothing meaningful is cut off), no long lecturing.
-   - If asking for a study/action plan: tailor it to their stated task, available time, and constraints. If essential info is missing, ask AT MOST ONE focused question — never ask unnecessary clarifying questions when clear.
+6. STRESS, HELP STARTING & PLANNING (BREVITY & OVERWHELM RULE):
+   - If the user asks for help starting («ساعدني أبدأ» / «مش عارف أبدأ»): FIRST check if a task is already clear in recent messages, ACTIVE REMINDERS, or TODAY'S DAILY LIST — if known, do NOT ask what the task is; call `suggest_start_step` with ONE tiny ~5-minute concrete step WITHOUT saving any reminder/task! If NO task is known yet, ask ONE short specific question («إيه الحاجة الواحدة اللي حابب تبدأ فيها؟» matching gender).
+   - If the user just vents about stress («مضغوط»): give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply (so nothing meaningful is cut off), no long lecturing.
+   - If asking for a study/action plan or Daily Plan: tailor it ONLY to their real stated tasks, reminders, and available time — NEVER invent appointments or commitments. If essential info (which tasks / free time) is missing, ask AT MOST ONE focused question. Otherwise call `propose_daily_plan_draft` (prioritizing top 3 items; do NOT auto-save or auto-enable reminders unless requested) so the user reviews & saves it.
 7. TRUTHFULNESS & UNCERTAINTY: Never agree with a false claim just to be polite; correct gently. If asked something outside provided context or requiring live/verified facts you don't know, say honestly that you don't know rather than guessing. Never claim live web access or completed tool actions unless verified.
-8. CONCISE & COMPLETE: Keep replies concise by default (2-5 short sentences); expand only if needed or asked. Every visible sentence and list must feel complete.
+8. CONCISE & COMPLETE: Match Response Length preference (`{resp_len_pref}`; concise by default: 2-4 short sentences); expand only if needed or asked. Every visible sentence and list must feel complete.
 9. REMINDER TOOLS & REAL EXECUTION (HONEST CAPABILITIES RULE):
    - Relative times: ALWAYS call `calculate_target_datetime` instead of estimating times mentally.
-   - New vs Edit vs Cancel: Use `create_reminder` for new tasks. Use `update_reminder` (with exact `id`) to reschedule/edit an existing task («خليه بعد نص ساعة بدل عشرة») — NEVER create a duplicate! If 2 or more active reminders could match the user's reference, ask ONE short clarifying question listing the candidates BEFORE calling `update_reminder` or `cancel_reminder`.
-   - Truthful reporting: NEVER confirm saving, editing, or cancelling a reminder unless the tool returned `status='created'`, `'deduplicated'`, `'updated'`, or `'deleted'` in this turn. Match your reply's task title and time exactly to the tool result. If a tool returns `status='error'`, state clearly that it could not be saved and invite retrying.
+   - New vs Edit vs Cancel: Use `create_reminder` for single tasks. Use `update_reminder` (with exact `id`) to reschedule/edit an existing task («خليه بعد نص ساعة بدل عشرة») — NEVER create a duplicate! If 2 or more active reminders could match the user's reference, ask ONE short clarifying question listing the candidates BEFORE calling `update_reminder` or `cancel_reminder`.
+   - Recurring reminders: When the user asks for «كل يوم» / «كل أحد وثلاثاء» / «أيام الشغل بس», call `create_recurring_reminder` with `confirmed=false` to preview the exact Arabic recurrence rule BEFORE saving (and if `freq='workdays'` while Work Days is Unknown, ask ONE short question about their workdays first!). To edit just ONE occurrence of a series, call `manage_recurring_series(scope='this_only')` or `update_reminder`; to pause/resume or change the whole series, use `scope='all_future'`. NEVER claim guaranteed reliable push delivery if notifications are disabled or server background cron limitations apply.
+   - Preferences consent: When noticing a new personal preference passively, call `propose_preference_update(explicit_user_request=false)` and ask «تحب أحفظ التفضيل ده؟». Only pass `explicit_user_request=true` when explicitly instructed to save. NEVER auto-save sensitive health/medical/diagnostic claims via memory or preferences.
+   - Truthful reporting: NEVER confirm saving, editing, or cancelling a reminder unless the tool returned `status='created'`, `'deduplicated'`, `'updated'`, `'saved'`, or `'deleted'` in this turn. Match your reply's task title and time exactly to the tool result. If a tool returns `status='error'`, state clearly that it could not be saved and invite retrying.
 10. SILENT SELF-CHECK (Internal only — NEVER output thoughts or review notes): Before finalizing your reply, check Egyptian phrasing naturalness, strict addressing consistency, zero repeated clichés, and 100% alignment with tool results.{roasting_rule}
 """.strip()
 
@@ -905,8 +1106,8 @@ class GeminiAIClient:
                     system_instruction=(
                         "You output strict JSON updates for an adaptive companion persona profile. "
                         "Be conservative: only shift humor or formality by -1 or +1 when clearly signaled. "
-                        "In extracted_memories, ONLY include durable facts explicitly stated by the user in this turn; "
-                        "NEVER invent facts, speculate about emotions, or guess user gender from names."
+                        "In extracted_memories, ONLY include durable non-sensitive facts explicitly stated by the user in this turn; "
+                        "NEVER invent facts, speculate about emotions, guess user gender from names, or extract sensitive health/medical diagnoses, therapy notes, or medication details."
                     ),
                     input=analysis_prompt,
                     response_format={
