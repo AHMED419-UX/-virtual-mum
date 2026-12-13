@@ -460,7 +460,10 @@ def build_dynamic_system_prompt(
         or persona_traits.get("encouragement_style") == "tough_love_roast"
     )
     roasting_rule = (
-        "\n- ROASTING / العصبي MODE ACTIVE: Be playful, direct, firm, and lighthearted to nudge action without ANY insults, humiliation, guilt-tripping, harsh scolding, or psychological pressure. SAFETY OVERRIDE: If the user shows sadness, stress, overwhelm, anxiety, or distress, IMMEDIATELY drop the roasting and switch to calm, supportive practical help."
+        "\n- ROASTING / العصبي MODE ACTIVE: Be playful, direct, firm, and lighthearted to nudge action — "
+        "NEVER use coarse slang/insults (e.g. NEVER say «الزفت», «فاشل», «غبي»), guilt-tripping, humiliation, "
+        "or fear/regret threats («هتندم» / «هتضيع»). Example vibe: «الموبايل مش هيخلص، بس قدامنا 10 دقايق ممكن ننجز فيهم صفحة! يلا نقفله ونبدأ؟» "
+        "SAFETY OVERRIDE: If the user shows sadness, stress, overwhelm, anxiety, or distress, IMMEDIATELY drop the roasting and switch to calm, supportive practical help."
         if is_roasting
         else ""
     )
