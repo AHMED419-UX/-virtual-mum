@@ -1626,6 +1626,88 @@ def test_prayer_times_calculation_and_notification_sync(tmp_path: Path) -> None:
     _ = datetime.now(timezone.utc)
 
 
+def test_notification_promise_truth_guard(tmp_path: Path) -> None:
+    """Ensure AI does not leave an uncalibrated 'exact reminder' promise when notifications are disabled."""
+
+    class _OverpromisingAI:
+        def embed_text(self, text: str) -> list[float] | None:
+            return None
+
+        def run_chat_turn(
+            self,
+            *,
+            system_instruction: str,
+            user_text: str,
+            recent_messages: list[dict[str, Any]],
+            image_base64: str | None,
+            image_mime_type: str | None,
+            audio_base64: str | None,
+            audio_mime_type: str | None,
+            tool_executor: Any,
+        ) -> str:
+            tool_executor(
+                "create_reminder",
+                {
+                    "title": "مذاكرة",
+                    "due_at_iso": "2026-12-15T20:10:00+02:00",
+                },
+            )
+            return "تم، هفكرك كمان 10 دقايق بالظبط."
+
+        def evolve_persona_and_memories(
+            self,
+            *,
+            current_traits: dict[str, Any],
+            user_text: str,
+            assistant_reply: str,
+            reminder_stats: dict[str, int],
+        ) -> dict[str, Any]:
+            return {}
+
+    db = Database(str(tmp_path / "notif_promise.db"))
+    app = create_app(
+        db=db,
+        ai_client=_OverpromisingAI(),
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "notif_promise.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "أحمد", "age": 22, "terms_accepted": True},
+    ).json()["user"]
+    uid = u["id"]
+
+    # 1. When notifications_ready=False, overstated promise triggers honest enable-notifications guidance
+    res_off = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "message": "فكرني أذاكر بعد 10 دقايق",
+            "notifications_ready": False,
+        },
+    ).json()
+    assert len(res_off["created_reminders"]) == 1
+    assert "بالظبط" not in res_off["reply"]
+    assert "فعّل الإشعارات عشان يوصلك التنبيه في موعده" in res_off["reply"]
+
+    # 2. When notifications_ready=True, original reply does NOT add warning note
+    res_on = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "message": "فكرني أذاكر بعد 10 دقايق",
+            "notifications_ready": True,
+        },
+    ).json()
+    assert "بالظبط" in res_on["reply"]
+    assert "فعّل الإشعارات عشان يوصلك التنبيه في موعده" not in res_on["reply"]
+
+
+
 
 
 

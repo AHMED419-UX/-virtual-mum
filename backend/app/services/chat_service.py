@@ -31,18 +31,51 @@ _FALSE_REMINDER_CLAIM_RE = re.compile(
 )
 
 
+_UNENABLED_NOTIF_PROMISE_RE = re.compile(
+    r"(?:"
+    r"هفك[ّ]?رك"
+    r"|هنب[ّ]?هك"
+    r"|هينب[ّ]?هك"
+    r"|هبعتلك\s*(?:إشعار|تنبيه|اشعار)"
+    r"|سأذك[ّ]?رك"
+    r"|أذك[ّ]?رك"
+    r"|i(?:'ll| will)\s+remind\s+you"
+    r")",
+    re.IGNORECASE,
+)
+
+_ALREADY_MENTIONS_ENABLE_NOTIF_RE = re.compile(
+    r"(?:فع[ّ]?ل\s*الإشعارات|تفعيل\s*الإشعارات|إذن\s*الإشعارات|enable\s+notifications)",
+    re.IGNORECASE,
+)
+
+
 def verify_reminder_truth(
-    reply_text: str, created_reminders: list[dict[str, Any]]
+    reply_text: str,
+    created_reminders: list[dict[str, Any]],
+    *,
+    notifications_ready: bool = True,
 ) -> str:
-    """Append an explicit truth notice if the AI claims a reminder was saved when the API created none."""
-    if created_reminders or not reply_text:
+    """Ensure reminder replies honestly match both database creation and notification permission state."""
+    if not reply_text:
         return reply_text
-    if _FALSE_REMINDER_CLAIM_RE.search(reply_text):
-        note = (
-            "\n\n⚠️ ملاحظة من النظام: لم يتم حفظ أي تذكير فعلياً في قائمة التذكيرات أثناء هذا الرد."
-            " من فضلك أعد الطلب بصيغة واضحة (مثل: «فكرني بكرة الساعة 8 أذاكر») أو أضفه من تبويب التذكيرات."
-        )
-        return f"{reply_text.rstrip()}{note}"
+    if not created_reminders:
+        if _FALSE_REMINDER_CLAIM_RE.search(reply_text):
+            note = (
+                "\n\n⚠️ ملاحظة من النظام: لم يتم حفظ أي تذكير فعلياً في قائمة التذكيرات أثناء هذا الرد."
+                " من فضلك أعد الطلب بصيغة واضحة (مثل: «فكرني بكرة الساعة 8 أذاكر») أو أضفه من تبويب التذكيرات."
+            )
+            return f"{reply_text.rstrip()}{note}"
+        return reply_text
+
+    if not notifications_ready and _UNENABLED_NOTIF_PROMISE_RE.search(reply_text):
+        if not _ALREADY_MENTIONS_ENABLE_NOTIF_RE.search(reply_text):
+            cleaned = re.sub(r"\s*بال[ضظ]بط\b", "", reply_text)
+            cleaned = re.sub(r"\s+([.،!؟])", r"\1", cleaned).rstrip()
+            return (
+                f"{cleaned}\n\n"
+                "حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده 🔔."
+            )
     return reply_text
 
 
@@ -125,6 +158,16 @@ class ChatService:
         )
         recent_messages = self.db.list_recent_messages(req.user_id, limit=10)
 
+        has_push_subs = bool(self.db.list_push_subscriptions(req.user_id))
+        has_email_notif = bool(
+            user.get("email_notifications")
+            and (user.get("notification_email") or user.get("email"))
+        )
+        if req.notifications_ready is not None:
+            notifications_ready = bool(req.notifications_ready or has_email_notif)
+        else:
+            notifications_ready = bool(has_push_subs or has_email_notif)
+
         system_prompt = build_dynamic_system_prompt(
             user=user,
             persona_traits=traits,
@@ -132,6 +175,7 @@ class ChatService:
             pending_reminders=active_reminders,
             daily_plan_items=daily_plan_items,
             prayer_schedule=prayer_schedule,
+            notifications_ready=notifications_ready,
             is_incognito=is_incognito,
             client_time_iso=req.client_timezone_iso,
         )
@@ -203,6 +247,7 @@ class ChatService:
             "all_reminders": all_reminders,
             "recent_messages": recent_messages,
             "system_prompt": system_prompt,
+            "notifications_ready": notifications_ready,
             "created_reminders": created_reminders,
             "saved_memories": saved_memories,
             "email_notifications": email_notifications,
@@ -288,7 +333,11 @@ class ChatService:
         return self._finalize_turn(
             req=req,
             ctx=ctx,
-            reply_text=verify_reminder_truth(reply_text, ctx["created_reminders"]),
+            reply_text=verify_reminder_truth(
+                reply_text,
+                ctx["created_reminders"],
+                notifications_ready=bool(ctx.get("notifications_ready", True)),
+            ),
             defer_evolution=defer_evolution,
         )
 
@@ -334,7 +383,11 @@ class ChatService:
             if reply_text:
                 yield {"type": "delta", "text": reply_text}
 
-        verified_reply = verify_reminder_truth(reply_text, ctx["created_reminders"])
+        verified_reply = verify_reminder_truth(
+            reply_text,
+            ctx["created_reminders"],
+            notifications_ready=bool(ctx.get("notifications_ready", True)),
+        )
         if verified_reply != reply_text:
             added_note = verified_reply[len(reply_text) :]
             if added_note:

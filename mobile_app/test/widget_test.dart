@@ -10,6 +10,7 @@ import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
 import 'package:virtual_mum_app/core/utils/arabic_date.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
+import 'package:virtual_mum_app/features/chat/chat_screen.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/memory_vault/memory_vault_screen.dart';
 import 'package:virtual_mum_app/features/reminders/reminders_screen.dart';
@@ -22,6 +23,7 @@ void main() {
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final chatCompleter = Completer<http.Response>();
+      final capturedChatBodies = <Map<String, dynamic>>[];
       var patchReminderCalls = 0;
       var deleteReminderCalls = 0;
       var saveDailyPlanCalls = 0;
@@ -39,6 +41,9 @@ void main() {
           return http.Response('{"detail": "use /chat fallback in test"}', 501);
         }
         if (path.endsWith('/chat')) {
+          capturedChatBodies.add(
+            jsonDecode(request.body) as Map<String, dynamic>,
+          );
           return chatCompleter.future;
         }
         if (path.endsWith('/persona/baseline')) {
@@ -568,6 +573,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('**', findRichText: true), findsNothing);
+      expect(capturedChatBodies.isNotEmpty, isTrue);
+      expect(capturedChatBodies.first['notifications_ready'], isFalse);
       expect(find.text('اعرض التفاصيل'), findsOneWidget);
       await tester.ensureVisible(find.text('اعرض التفاصيل'));
       await tester.pumpAndSettle();
@@ -857,6 +864,106 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('نظام الطوارئ والنجدة'), findsOneWidget);
       expect(find.text('تعذر التحميل'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Coherent reply preview preserves two steps and ChatScreen sends notifications_ready=true when enabled',
+    (WidgetTester tester) async {
+      const twoStepShort =
+          'ابدأ معايا بالخطوتين دول:\n'
+          '1. افتح درس واحد صغير واقرأ أول صفحة بس من غير ضغط.\n'
+          '2. اضبط مؤقت 10 دقايق واشرب مية جنبك عشان تفضل مركز.\n'
+          'تحب نبدأ؟';
+      expect(shouldCollapseAssistantReply(twoStepShort), isFalse);
+
+      const twoStepWithLongDetail =
+          'ابدأ معايا بالخطوتين دول:\n'
+          '1. افتح درس واحد صغير واقرأ أول صفحة بس من غير ضغط.\n'
+          '2. اضبط مؤقت 10 دقايق واشرب مية جنبك عشان تفضل مركز.\n'
+          'بعد ما تخلص الـ 10 دقايق خد راحة خفيفة 5 دقايق ولو لقيت المادة لسه تقيلة عليك ابعتلي عنوان الدرس وأنا هقسّمه معاك حتة بحتة لحد ما تخلصها بالراحة ومن غير أي توتر.';
+      expect(shouldCollapseAssistantReply(twoStepWithLongDetail), isTrue);
+      final preview = buildCoherentReplyPreview(twoStepWithLongDetail);
+      expect(preview, contains('1. افتح درس واحد'));
+      expect(preview, contains('2. اضبط مؤقت 10 دقايق'));
+
+      final sentPayloads = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/messages')) {
+          return http.Response(jsonEncode({'messages': []}), 200);
+        }
+        if (path.endsWith('/chat/stream')) {
+          return http.Response('{"detail": "fallback"}', 501);
+        }
+        if (path.endsWith('/chat')) {
+          sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'reply': twoStepWithLongDetail,
+                'is_incognito': false,
+                'created_reminders': [],
+                'saved_memories': [],
+                'persona_traits': {},
+                'retrieved_memory_count': 0,
+              }),
+            ),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({}), 200);
+      });
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://127.0.0.1:8000',
+        client: mockClient,
+      );
+      const user = UserProfile(
+        id: 'u-notif',
+        displayName: 'مريم',
+        locale: 'ar_eg',
+        baselineRole: 'warm_companion',
+        radarOptIn: false,
+        incognitoDefault: false,
+        locationConsent: false,
+        userGender: 'female',
+        age: 22,
+        termsAcceptedAt: '2026-12-12T10:00:00Z',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                onUserUpdated: (_) {},
+                onRemindersOrMemoriesUpdated: () {},
+                notificationsEnabled: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('فكرني بكرة الساعة 8 أذاكر'));
+      await tester.pumpAndSettle();
+
+      expect(sentPayloads.length, 1);
+      expect(sentPayloads.first['notifications_ready'], isTrue);
+      expect(
+        find.textContaining('1. افتح درس واحد', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('2. اضبط مؤقت 10 دقايق', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('اعرض التفاصيل'), findsOneWidget);
     },
   );
 }

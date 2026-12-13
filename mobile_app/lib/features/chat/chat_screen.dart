@@ -83,8 +83,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
 
-  bool get _hasNotificationChannel =>
-      _pushGrantedLocal || widget.notificationsEnabled || widget.user.emailNotifications;
+  bool get _hasNotificationChannel {
+    final emailAddr =
+        (widget.user.notificationEmail ?? widget.user.email ?? '').trim();
+    return _pushGrantedLocal ||
+        widget.notificationsEnabled ||
+        (widget.user.emailNotifications && emailAddr.isNotEmpty);
+  }
 
   @override
   void initState() {
@@ -101,8 +106,11 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!kIsWeb) return;
     try {
       final st = await getBrowserPushStatus();
-      if (mounted && st['permission'] == 'granted') {
-        setState(() => _pushGrantedLocal = true);
+      if (mounted) {
+        final ready = st['subscribed'] == true || st['permission'] == 'granted';
+        if (ready != _pushGrantedLocal) {
+          setState(() => _pushGrantedLocal = ready);
+        }
       }
     } catch (_) {}
   }
@@ -726,6 +734,7 @@ class _ChatScreenState extends State<ChatScreen> {
             userId: widget.user.id,
             message: text,
             isIncognito: _incognito,
+            notificationsReady: _hasNotificationChannel,
           )) {
             if (!mounted) return;
             if (ev.type == 'delta' && (ev.textChunk ?? '').isNotEmpty) {
@@ -778,6 +787,7 @@ class _ChatScreenState extends State<ChatScreen> {
         userId: widget.user.id,
         message: text,
         isIncognito: _incognito,
+        notificationsReady: _hasNotificationChannel,
         imageBase64: imageB64,
         imageMimeType: imageB64 != null ? imageMime : null,
         audioBase64: voiceAudio?.base64Data,
@@ -886,34 +896,10 @@ class _ChatScreenState extends State<ChatScreen> {
         msg.id.startsWith('err-')) {
       return false;
     }
-    final text = msg.content.trim();
-    if (text.length <= 210 && '\n'.allMatches(text).length < 3) {
-      return false;
-    }
-    final preview = _buildShortPreview(text);
-    return text.length > preview.length + 35;
+    return shouldCollapseAssistantReply(msg.content);
   }
 
-  String _buildShortPreview(String raw) {
-    final lines = raw
-        .trim()
-        .split('\n')
-        .where((l) => l.trim().isNotEmpty)
-        .toList();
-    var preview = lines.take(2).join('\n');
-    if (preview.length > 155) {
-      var cut = preview.substring(0, 155);
-      final lastSpace = cut.lastIndexOf(' ');
-      if (lastSpace > 80) cut = cut.substring(0, lastSpace);
-      preview = '$cut...';
-    }
-    // Avoid leaving an unclosed bold marker in preview
-    if ('**'.allMatches(preview).length.isOdd) {
-      final lastBold = preview.lastIndexOf('**');
-      if (lastBold >= 0) preview = preview.replaceRange(lastBold, lastBold + 2, '');
-    }
-    return preview;
-  }
+  String _buildShortPreview(String raw) => buildCoherentReplyPreview(raw);
 
   Future<void> _promptAndEnableNotifications() async {
     final cb = widget.onEnableNotificationsRequested;
@@ -2052,4 +2038,100 @@ class _QuickChip extends StatelessWidget {
       onPressed: onTap,
     );
   }
+}
+
+final RegExp _coherentListStepLineRe = RegExp(
+  r'^(?:[٠-٩\d]+[\.\)\-:]\s+|[-•*]\s+|(?:أولاً|اولاً|ثانياً|تانياً|ثالثاً|الخطوة\s+(?:الأولى|الاولى|التانية|الثانية|الأولانية))(?:\s*:|\s+))',
+);
+final RegExp _coherentIntroPairRe = RegExp(
+  r'(?:خطوتين|حاجتين|نقطتين|أهم\s*[٢2]|two\s+steps)',
+  caseSensitive: false,
+);
+final RegExp _coherentDanglingColonRe = RegExp(r'[:：؛]\s*$');
+
+/// Returns true only when hiding part of [raw] preserves a complete preview
+/// and still leaves substantial trailing detail behind the expand toggle.
+bool shouldCollapseAssistantReply(String raw) {
+  final text = raw.trim();
+  final nonEmptyLines =
+      text.split('\n').where((l) => l.trim().isNotEmpty).toList();
+  if (text.length <= 220 && nonEmptyLines.length <= 2) {
+    return false;
+  }
+  final preview = buildCoherentReplyPreview(text);
+  final basePreview = preview.endsWith('...')
+      ? preview.substring(0, preview.length - 3)
+      : preview;
+  return text.length > basePreview.length + 75;
+}
+
+/// Builds a self-contained reply preview so multi-step intros never drop step 2.
+String buildCoherentReplyPreview(String raw) {
+  final lines = raw
+      .trim()
+      .split('\n')
+      .map((l) => l.trimRight())
+      .where((l) => l.trim().isNotEmpty)
+      .toList();
+  if (lines.isEmpty) return '';
+
+  final chosen = <String>[];
+  var listItemsIncluded = 0;
+  int? pairIntroIndex;
+  var charCount = 0;
+
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    chosen.add(line);
+    charCount += (chosen.length > 1 ? 1 : 0) + line.length;
+    if (_coherentListStepLineRe.hasMatch(line.trim())) {
+      listItemsIncluded++;
+    }
+    if (pairIntroIndex == null &&
+        _coherentIntroPairRe.hasMatch(line) &&
+        (_coherentDanglingColonRe.hasMatch(line.trim()) ||
+            line.trim().length < 70)) {
+      pairIntroIndex = i;
+    }
+
+    final hasNext = i + 1 < lines.length;
+    if (!hasNext) break;
+
+    final nextIsListItem = _coherentListStepLineRe.hasMatch(lines[i + 1].trim());
+    final danglingColon = _coherentDanglingColonRe.hasMatch(line.trim());
+    final needsPairAfterIntro =
+        pairIntroIndex != null && (i - pairIntroIndex) < 2;
+    final needsSecondListItem =
+        nextIsListItem && listItemsIncluded == 1;
+
+    if ((danglingColon || needsPairAfterIntro || needsSecondListItem) &&
+        charCount < 360) {
+      continue;
+    }
+    if (chosen.length < 2 && charCount < 220) {
+      continue;
+    }
+    break;
+  }
+
+  var preview = chosen.join('\n');
+  if (chosen.length == 1 && preview.length > 240) {
+    var cut = preview.substring(0, 240);
+    final sentenceEnd = cut.lastIndexOf(RegExp(r'[.!?؟]'));
+    if (sentenceEnd > 110) {
+      preview = cut.substring(0, sentenceEnd + 1);
+    } else {
+      final lastSpace = cut.lastIndexOf(' ');
+      if (lastSpace > 90) cut = cut.substring(0, lastSpace);
+      preview = '$cut...';
+    }
+  }
+  // Avoid leaving an unclosed bold marker in preview.
+  if ('**'.allMatches(preview).length.isOdd) {
+    final lastBold = preview.lastIndexOf('**');
+    if (lastBold >= 0) {
+      preview = preview.replaceRange(lastBold, lastBold + 2, '');
+    }
+  }
+  return preview;
 }

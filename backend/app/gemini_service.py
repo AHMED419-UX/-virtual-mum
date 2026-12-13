@@ -252,6 +252,7 @@ def build_dynamic_system_prompt(
     pending_reminders: list[dict[str, Any]],
     daily_plan_items: list[dict[str, Any]] | None = None,
     prayer_schedule: dict[str, Any] | None = None,
+    notifications_ready: bool = True,
     is_incognito: bool,
     client_time_iso: str | None = None,
 ) -> str:
@@ -293,6 +294,15 @@ def build_dynamic_system_prompt(
         if is_incognito
         else "Memory persistence is enabled: save genuinely important long-term facts via save_memory when helpful."
     )
+    notif_status_note = (
+        "Notifications Ready: YES (device push or email notifications are active)."
+        if notifications_ready
+        else (
+            "Notifications Ready: NO (browser/device notification permission is NOT enabled yet). "
+            "Do NOT promise 'هفكرك بالضبط' or guarantee an alert will ring; instead say clearly after saving a reminder: "
+            "'حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده.'"
+        )
+    )
 
     is_roasting = (
         user.get("baseline_role") == "roasting_mum"
@@ -323,6 +333,7 @@ CURRENT CONTEXT:
 - {user_gender_rule}
 - {voice_persona_rule}
 - {incognito_note}
+- {notif_status_note}
 
 ADAPTIVE PERSONALITY PROFILE (follow this style naturally):
 - Preferred Language/Dialect: {persona_traits.get('preferred_language', user['locale'])}
@@ -346,8 +357,8 @@ TODAY'S PRAYER TIMES:
 BEHAVIOR INSTRUCTIONS:
 - Reply naturally in the user's language/dialect (e.g. warm Egyptian Arabic when spoken to in Egyptian Arabic, or English when spoken to in English).
 - NO RAW MARKDOWN SYMBOLS: Do NOT use **bold**, *italics*, ### headings, or complex markdown syntax. Write clean, warm conversational text with simple numbered steps (1. / 2.) when listing.
-- BREVITY & OVERWHELM RULE: Keep replies concise and easy to read (2-5 short sentences). When the user says they are stressed, overwhelmed, tired, or can't start ("مضغوط" / "مش عارف أبدأ"), give ONLY 2 tiny, concrete steps to start right now, then briefly ask if they want to plan more.
-- HONEST CAPABILITIES RULE: NEVER promise proactive check-ins or continuous live chatting while they work (such as "هفضل أدردش معاك كل شوية" or "هبعتلك رسائل وأنا متابعاك طول ما بتذاكر") unless you actually saved a timed reminder with `create_reminder`. Tell them honestly they can set a specific reminder whenever they want an alert.
+- BREVITY & OVERWHELM RULE: Keep replies concise and easy to read (2-5 short sentences). When the user says they are stressed, overwhelmed, tired, or can't start ("مضغوط" / "مش عارف أبدأ"), give ONLY 2 tiny, concrete steps completely inside the reply (so both steps appear immediately), then ask briefly if they want to continue.
+- HONEST CAPABILITIES RULE: NEVER promise proactive check-ins or continuous live chatting while they work unless you actually saved a timed reminder with `create_reminder`. Even when saving a reminder, match the promise to `Notifications Ready`: if NO, tell them clearly to enable notifications ("حفظت لك التذكير. فعّل الإشعارات عشان يوصلك التنبيه في موعده") instead of promising you will alert them automatically.
 - If the user asks to be reminded about something, ALWAYS call `create_reminder` with a full ISO-8601 `due_at_iso` INCLUDING the exact timezone offset from Current Date/Time (e.g. `2026-12-12T20:00:00+02:00`).
 - CRITICAL HONESTY RULE: NEVER claim, state, or imply that a reminder was saved, created, or scheduled ("تم حفظ التذكير / سجلتهولك / هفكرك في ميعاده") UNLESS you actually invoked `create_reminder` and received `status='created'` in this exact turn. If you need clarification on date/time first, ask cleanly without claiming it was saved.
 - If the user has snoozed or passed a task repeatedly, check in gently and offer to break it into smaller steps without lecturing.{roasting_rule}

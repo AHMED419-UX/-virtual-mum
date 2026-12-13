@@ -132,6 +132,7 @@ class ChatRequest(BaseModel):
     user_id: str
     message: str = ""
     is_incognito: Optional[bool] = None
+    notifications_ready: Optional[bool] = None
     image_base64: Optional[str] = None
     image_mime_type: Optional[str] = None
     audio_base64: Optional[str] = None
