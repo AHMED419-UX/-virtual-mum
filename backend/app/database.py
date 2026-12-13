@@ -306,6 +306,34 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_plan_items (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_date TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'مذاكرة',
+        details TEXT NOT NULL,
+        remind_at_time TEXT,
+        remind_enabled INTEGER NOT NULL DEFAULT 1,
+        reminder_id TEXT,
+        is_done INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_azkar_counts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_date TEXT NOT NULL,
+        zekr_key TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        target INTEGER NOT NULL DEFAULT 33,
+        updated_at TEXT NOT NULL,
+        UNIQUE(user_id, plan_date, zekr_key)
+    )
+    """,
 )
 
 
@@ -2058,7 +2086,375 @@ class Database:
             "friendships": self.list_friendships(user_id),
             "blocked_users": self.list_blocked_users(user_id),
             "shared_goals": self.list_shared_goals(user_id),
+            "daily_plan_items": self.list_all_daily_plan_items(user_id),
         }
+
+    # --- Daily Detailed Study/Task List & Azkar Tracker ---
+    _DEFAULT_AZKAR: tuple[dict[str, Any], ...] = (
+        {
+            "key": "subhanallah_wabihamdihi",
+            "title": "سبحان الله وبحمده",
+            "subtitle": "«مَن قال سبحان الله وبحمده في يوم مائة مرة، حُطّت خطاياه وإن كانت مثل زبد البحر» متفق عليه",
+            "target": 100,
+        },
+        {
+            "key": "astaghfirullah",
+            "title": "أستغفر الله العظيم وأتوب إليه",
+            "subtitle": "استغفار يفتح أبواب الرزق والبركة ويُطمئن القلب",
+            "target": 100,
+        },
+        {
+            "key": "subhanallah",
+            "title": "سبحان الله",
+            "subtitle": "تُكتب لك بها حسنة وتُحط عنك بها سيئة",
+            "target": 33,
+        },
+        {
+            "key": "alhamdulillah",
+            "title": "الحمد لله",
+            "subtitle": "الحمد لله تملأ الميزان، وبالشكر تزيد النعم",
+            "target": 33,
+        },
+        {
+            "key": "allahu_akbar",
+            "title": "الله أكبر",
+            "subtitle": "تُجدد اليقين وتُهون صعوبات اليوم والمذاكرة",
+            "target": 34,
+        },
+        {
+            "key": "hawqala",
+            "title": "لا حول ولا قوة إلا بالله",
+            "subtitle": "كنز من كنوز الجنة، وعون على كل تعب وضغط",
+            "target": 33,
+        },
+        {
+            "key": "salawat",
+            "title": "اللهم صلِّ وسلم على نبينا محمد",
+            "subtitle": "عشر صلوات من الله على مَن صلى عليه مرة واحدة",
+            "target": 10,
+        },
+    )
+
+    @staticmethod
+    def _combine_date_time_iso(
+        plan_date: str, hhmm: str, offset_minutes: int
+    ) -> str:
+        """Build an ISO-8601 timestamp from YYYY-MM-DD, HH:MM, and local offset minutes."""
+        hh_str, mm_str = (hhmm.strip().split(":") + ["00"])[:2]
+        hour = max(0, min(23, int(hh_str)))
+        minute = max(0, min(59, int(mm_str)))
+        sign = "+" if offset_minutes >= 0 else "-"
+        abs_m = abs(offset_minutes)
+        tz_str = f"{sign}{abs_m // 60:02d}:{abs_m % 60:02d}"
+        return f"{plan_date}T{hour:02d}:{minute:02d}:00{tz_str}"
+
+    def user_local_date(self, user_id: str) -> str:
+        """Return YYYY-MM-DD for the user's configured timezone offset."""
+        user = self.get_user(user_id)
+        offset = int((user or {}).get("timezone_offset_minutes", 120) or 120)
+        local_dt = datetime.now(timezone.utc) + timedelta(minutes=offset)
+        return local_dt.date().isoformat()
+
+    @staticmethod
+    def _format_plan_row(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **row,
+            "remind_enabled": bool(row.get("remind_enabled", 0)),
+            "is_done": bool(row.get("is_done", 0)),
+        }
+
+    def list_all_daily_plan_items(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM daily_plan_items
+                WHERE user_id = ?
+                ORDER BY plan_date ASC, position ASC, created_at ASC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [self._format_plan_row(r) for r in rows]
+
+    def list_daily_plan_items(
+        self, user_id: str, plan_date: str
+    ) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM daily_plan_items
+                WHERE user_id = ? AND plan_date = ?
+                ORDER BY position ASC, created_at ASC
+                """,
+                (user_id, plan_date),
+            ).fetchall()
+        return [self._format_plan_row(r) for r in rows]
+
+    def save_daily_plan_items(
+        self,
+        *,
+        user_id: str,
+        plan_date: str,
+        items: list[dict[str, Any]],
+        timezone_offset_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        user = self.get_user(user_id)
+        if not user:
+            raise ValueError("User not found")
+        offset = (
+            timezone_offset_minutes
+            if timezone_offset_minutes is not None
+            else int(user.get("timezone_offset_minutes", 120) or 120)
+        )
+        existing_rows = self.list_daily_plan_items(user_id, plan_date)
+        existing_by_id = {r["id"]: r for r in existing_rows}
+
+        incoming_ids: set[str] = set()
+        for raw in items:
+            if raw.get("id"):
+                incoming_ids.add(str(raw["id"]))
+
+        # Delete removed items + their synced reminders cleanly
+        for old_id, old_row in existing_by_id.items():
+            if old_id not in incoming_ids:
+                if old_row.get("reminder_id"):
+                    self.delete_reminder(str(old_row["reminder_id"]))
+                with self._conn() as conn:
+                    conn.execute(
+                        "DELETE FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                        (old_id, user_id),
+                    )
+
+        now = utc_now_iso()
+        saved_items: list[dict[str, Any]] = []
+        synced_reminders: list[dict[str, Any]] = []
+
+        for idx, raw in enumerate(items):
+            details = str(raw.get("details", "")).strip()
+            if not details:
+                continue
+            category = str(raw.get("category") or "عام").strip() or "عام"
+            remind_at = (
+                str(raw["remind_at_time"]).strip()
+                if raw.get("remind_at_time")
+                else None
+            )
+            remind_enabled = bool(raw.get("remind_enabled", True)) and bool(
+                remind_at
+            )
+            is_done = bool(raw.get("is_done", False))
+            item_id = str(raw.get("id") or "").strip() or str(uuid.uuid4())
+            existing = existing_by_id.get(item_id)
+            reminder_id = existing.get("reminder_id") if existing else None
+
+            rem_title = f"{category}: {details}"
+            if len(rem_title) > 240:
+                rem_title = rem_title[:237] + "..."
+
+            if remind_enabled and remind_at:
+                due_at_iso = self._combine_date_time_iso(
+                    plan_date, remind_at, offset
+                )
+                rem_obj = None
+                if reminder_id:
+                    rem_obj = self.update_reminder(
+                        str(reminder_id),
+                        title=rem_title,
+                        due_at=due_at_iso,
+                        notes="من قائمتك اليومية 📋",
+                    )
+                if rem_obj is None:
+                    rem_obj = self.create_reminder(
+                        user_id=user_id,
+                        title=rem_title,
+                        due_at=due_at_iso,
+                        notes="من قائمتك اليومية 📋",
+                    )
+                reminder_id = rem_obj["id"]
+                if is_done and rem_obj.get("status") != "done":
+                    rem_obj = (
+                        self.apply_reminder_action(reminder_id, "done")
+                        or rem_obj
+                    )
+                synced_reminders.append(rem_obj)
+            elif reminder_id:
+                self.delete_reminder(str(reminder_id))
+                reminder_id = None
+
+            created_at = existing["created_at"] if existing else now
+            with self._conn() as conn:
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE daily_plan_items
+                        SET category = ?, details = ?, remind_at_time = ?,
+                            remind_enabled = ?, reminder_id = ?, is_done = ?,
+                            position = ?, updated_at = ?
+                        WHERE id = ? AND user_id = ?
+                        """,
+                        (
+                            category,
+                            details,
+                            remind_at,
+                            1 if remind_enabled else 0,
+                            reminder_id,
+                            1 if is_done else 0,
+                            idx,
+                            now,
+                            item_id,
+                            user_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO daily_plan_items (
+                            id, user_id, plan_date, category, details,
+                            remind_at_time, remind_enabled, reminder_id,
+                            is_done, position, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            item_id,
+                            user_id,
+                            plan_date,
+                            category,
+                            details,
+                            remind_at,
+                            1 if remind_enabled else 0,
+                            reminder_id,
+                            1 if is_done else 0,
+                            idx,
+                            created_at,
+                            now,
+                        ),
+                    )
+
+            saved_items.append(
+                {
+                    "id": item_id,
+                    "user_id": user_id,
+                    "plan_date": plan_date,
+                    "category": category,
+                    "details": details,
+                    "remind_at_time": remind_at,
+                    "remind_enabled": remind_enabled,
+                    "reminder_id": reminder_id,
+                    "is_done": is_done,
+                    "position": idx,
+                    "created_at": created_at,
+                    "updated_at": now,
+                }
+            )
+
+        return {
+            "plan_date": plan_date,
+            "items": saved_items,
+            "synced_reminders": synced_reminders,
+        }
+
+    def toggle_daily_plan_item_done(
+        self, user_id: str, item_id: str, is_done: bool
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE daily_plan_items SET is_done = ?, updated_at = ? WHERE id = ?",
+                (1 if is_done else 0, now, item_id),
+            )
+            rem_id = row.get("reminder_id")
+        if rem_id and is_done:
+            self.apply_reminder_action(str(rem_id), "done")
+        with self._conn() as conn:
+            updated = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+        return self._format_plan_row(updated) if updated else None
+
+    def get_daily_azkar(self, user_id: str, plan_date: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT zekr_key, count, target
+                FROM daily_azkar_counts
+                WHERE user_id = ? AND plan_date = ?
+                """,
+                (user_id, plan_date),
+            ).fetchall()
+        counts_map = {str(r["zekr_key"]): int(r["count"]) for r in rows}
+        out: list[dict[str, Any]] = []
+        for entry in self._DEFAULT_AZKAR:
+            cnt = counts_map.get(entry["key"], 0)
+            target = int(entry["target"])
+            out.append(
+                {
+                    "key": entry["key"],
+                    "title": entry["title"],
+                    "subtitle": entry["subtitle"],
+                    "count": cnt,
+                    "target": target,
+                    "is_completed": cnt >= target,
+                }
+            )
+        return out
+
+    def tap_daily_zekr(
+        self,
+        *,
+        user_id: str,
+        plan_date: str,
+        zekr_key: str,
+        increment: int = 1,
+        reset: bool = False,
+    ) -> list[dict[str, Any]]:
+        meta = next((z for z in self._DEFAULT_AZKAR if z["key"] == zekr_key), None)
+        if not meta:
+            raise ValueError("Unknown zekr key")
+        target = int(meta["target"])
+        now = utc_now_iso()
+        with self._conn() as conn:
+            existing = conn.execute(
+                """
+                SELECT id, count FROM daily_azkar_counts
+                WHERE user_id = ? AND plan_date = ? AND zekr_key = ?
+                """,
+                (user_id, plan_date, zekr_key),
+            ).fetchone()
+            if existing:
+                next_count = (
+                    0 if reset else max(0, int(existing["count"]) + increment)
+                )
+                conn.execute(
+                    "UPDATE daily_azkar_counts SET count = ?, updated_at = ? WHERE id = ?",
+                    (next_count, now, existing["id"]),
+                )
+            else:
+                next_count = 0 if reset else max(0, increment)
+                conn.execute(
+                    """
+                    INSERT INTO daily_azkar_counts (
+                        id, user_id, plan_date, zekr_key, count, target, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        plan_date,
+                        zekr_key,
+                        next_count,
+                        target,
+                        now,
+                    ),
+                )
+        return self.get_daily_azkar(user_id, plan_date)
 
     def delete_user_account(self, user_id: str) -> bool:
         if not self.get_user(user_id):

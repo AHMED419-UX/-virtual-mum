@@ -676,6 +676,7 @@ class _HomeShellState extends State<_HomeShell> {
                       apiClient: widget.apiClient,
                       user: widget.user,
                       refreshTrigger: _dailyRefresh,
+                      onRemindersUpdated: () => _remindersRefresh.value++,
                     )
                   : const SizedBox.shrink(),
               _loadedTabs.contains(3)

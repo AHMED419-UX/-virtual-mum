@@ -45,9 +45,12 @@ from .gemini_service import (
     GeminiNotConfiguredError,
 )
 from .models import (
+    AzkarTapRequest,
     ChatRequest,
     ChatResponse,
     ContactMessageRequest,
+    DailyPlanSaveRequest,
+    DailyPlanToggleRequest,
     EmailNotificationSettingsRequest,
     EmergencyContactCreateRequest,
     FriendLocationShareUpdate,
@@ -1342,6 +1345,78 @@ def create_app(
             "top_streak": top_streak,
             "streak_milestone": streak_milestone,
         }
+
+    # --- Editable Daily Study/Task List & Azkar Counter ---
+    @app.get("/users/{user_id}/daily-plan")
+    def get_daily_plan(
+        user_id: str,
+        request: Request,
+        plan_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        target_date = plan_date or database.user_local_date(user_id)
+        return {
+            "plan_date": target_date,
+            "items": database.list_daily_plan_items(user_id, target_date),
+            "azkar": database.get_daily_azkar(user_id, target_date),
+        }
+
+    @app.put("/users/{user_id}/daily-plan")
+    def save_daily_plan(
+        user_id: str, req: DailyPlanSaveRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        try:
+            saved = database.save_daily_plan_items(
+                user_id=user_id,
+                plan_date=req.plan_date,
+                items=[item.model_dump() for item in req.items],
+                timezone_offset_minutes=req.timezone_offset_minutes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            **saved,
+            "azkar": database.get_daily_azkar(user_id, req.plan_date),
+        }
+
+    @app.patch("/users/{user_id}/daily-plan/items/{item_id}")
+    def toggle_daily_plan_item(
+        user_id: str,
+        item_id: str,
+        req: DailyPlanToggleRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        updated = database.toggle_daily_plan_item_done(
+            user_id, item_id, req.is_done
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Daily plan item not found")
+        return {"item": updated}
+
+    @app.post("/users/{user_id}/daily-plan/azkar/tap")
+    def tap_daily_azkar(
+        user_id: str, req: AzkarTapRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        try:
+            azkar = database.tap_daily_zekr(
+                user_id=user_id,
+                plan_date=req.plan_date,
+                zekr_key=req.zekr_key,
+                increment=req.increment,
+                reset=req.reset,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"plan_date": req.plan_date, "azkar": azkar}
 
     @app.post("/tts")
     def synthesize_tts(req: TtsSynthesizeRequest, request: Request) -> dict[str, Any]:

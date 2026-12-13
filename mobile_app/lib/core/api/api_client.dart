@@ -141,6 +141,12 @@ class VirtualMumApiClient {
         .timeout(_defaultTimeout);
   }
 
+  Future<http.Response> _put(String path, {required Object body}) {
+    return _client
+        .put(_uri(path), headers: _headers(json: true), body: jsonEncode(body))
+        .timeout(_defaultTimeout);
+  }
+
   Future<http.Response> _delete(String path, [Map<String, String>? query]) {
     final hdrs = _headers();
     return _client
@@ -983,5 +989,71 @@ class VirtualMumApiClient {
       },
     );
     return _decode(res);
+  }
+
+  // --- Editable Daily Task List & Azkar Tracker ---
+  Future<DailyPlanDayModel> getDailyPlan(
+    String userId, {
+    String? planDate,
+  }) async {
+    final res = await _get(
+      '/users/$userId/daily-plan',
+      planDate != null ? {'plan_date': planDate} : null,
+    );
+    return DailyPlanDayModel.fromJson(_decode(res));
+  }
+
+  Future<DailyPlanDayModel> saveDailyPlan({
+    required String userId,
+    required String planDate,
+    required List<DailyPlanItemModel> items,
+    int? timezoneOffsetMinutes,
+  }) async {
+    final res = await _put(
+      '/users/$userId/daily-plan',
+      body: {
+        'plan_date': planDate,
+        'items': items.map((e) => e.toInputJson()).toList(),
+        'timezone_offset_minutes': ?timezoneOffsetMinutes,
+      },
+    );
+    return DailyPlanDayModel.fromJson(_decode(res));
+  }
+
+  Future<DailyPlanItemModel> toggleDailyPlanItemDone({
+    required String userId,
+    required String itemId,
+    required bool isDone,
+  }) async {
+    final res = await _patch(
+      '/users/$userId/daily-plan/items/$itemId',
+      body: {'is_done': isDone},
+    );
+    final data = _decode(res);
+    return DailyPlanItemModel.fromJson(
+      Map<String, dynamic>.from(data['item'] as Map),
+    );
+  }
+
+  Future<List<AzkarItemModel>> tapDailyZekr({
+    required String userId,
+    required String planDate,
+    required String zekrKey,
+    int increment = 1,
+    bool reset = false,
+  }) async {
+    final res = await _post(
+      '/users/$userId/daily-plan/azkar/tap',
+      body: {
+        'plan_date': planDate,
+        'zekr_key': zekrKey,
+        'increment': increment,
+        'reset': reset,
+      },
+    );
+    final data = _decode(res);
+    return ((data['azkar'] as List<dynamic>?) ?? const [])
+        .map((e) => AzkarItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
   }
 }

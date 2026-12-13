@@ -218,6 +218,32 @@ class SharedGoalCreateRequest(BaseModel):
     category: str = Field(default="study", max_length=50)
 
 
+class DailyPlanItemInput(BaseModel):
+    id: Optional[str] = None
+    category: str = Field(default="مذاكرة", min_length=1, max_length=60)
+    details: str = Field(..., min_length=1, max_length=350)
+    remind_at_time: Optional[str] = Field(default=None, pattern=r"^\d{1,2}:\d{2}$")
+    remind_enabled: bool = True
+    is_done: bool = False
+
+
+class DailyPlanSaveRequest(BaseModel):
+    plan_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    items: list[DailyPlanItemInput] = Field(default_factory=list, max_length=50)
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+
+
+class DailyPlanToggleRequest(BaseModel):
+    is_done: bool
+
+
+class AzkarTapRequest(BaseModel):
+    plan_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    zekr_key: str = Field(..., min_length=1, max_length=60)
+    increment: int = Field(default=1, ge=1, le=50)
+    reset: bool = False
+
+
 class ChatResponse(BaseModel):
     reply: str
     is_incognito: bool

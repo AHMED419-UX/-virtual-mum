@@ -250,6 +250,7 @@ def build_dynamic_system_prompt(
     persona_traits: dict[str, Any],
     memories: list[dict[str, Any]],
     pending_reminders: list[dict[str, Any]],
+    daily_plan_items: list[dict[str, Any]] | None = None,
     is_incognito: bool,
     client_time_iso: str | None = None,
 ) -> str:
@@ -262,6 +263,15 @@ def build_dynamic_system_prompt(
         f"- {r['title']} (status={r['status']}, due={r['due_at']}, snoozes={r['snooze_count']}, passes={r['pass_count']})"
         for r in pending_reminders[:8]
     ) or "- No pending reminders."
+    daily_plan_lines = "\n".join(
+        f"- [{'DONE' if item.get('is_done') else 'TODO'}] ({item.get('category', 'عام')}) {item.get('details', '')}"
+        + (
+            f" | remind at {item['remind_at_time']}"
+            if item.get("remind_enabled") and item.get("remind_at_time")
+            else ""
+        )
+        for item in (daily_plan_items or [])[:12]
+    ) or "- No daily list details set for today yet."
 
     incognito_note = (
         "INCOGNITO MODE IS ACTIVE: Do NOT call save_memory during this turn."
@@ -311,6 +321,9 @@ RETRIEVED PERSONAL MEMORIES:
 
 UPCOMING & ACTIVE REMINDERS:
 {reminder_lines}
+
+TODAY'S DETAILED DAILY LIST (user-curated tasks & subjects):
+{daily_plan_lines}
 
 BEHAVIOR INSTRUCTIONS:
 - Reply naturally in the user's language/dialect (e.g. warm Egyptian Arabic when spoken to in Egyptian Arabic, or English when spoken to in English).

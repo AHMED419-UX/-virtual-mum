@@ -171,6 +171,9 @@ class _AuthedClient:
     def patch(self, url: str, **kwargs: Any) -> Any:
         return self._request("patch", url, **kwargs)
 
+    def put(self, url: str, **kwargs: Any) -> Any:
+        return self._request("put", url, **kwargs)
+
     def delete(self, url: str, **kwargs: Any) -> Any:
         return self._request("delete", url, **kwargs)
 
@@ -1367,6 +1370,144 @@ def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_pat
     cleared_msgs = client.delete(f"/users/{uid}/messages")
     assert cleared_msgs.status_code == 200
     assert client.get(f"/users/{uid}/messages").json()["messages"] == []
+
+
+def test_daily_plan_list_auto_reminders_and_azkar(tmp_path: Path) -> None:
+    """Verify editable Daily Study/Task List syncs automatic reminders and Azkar counters."""
+    db = Database(str(tmp_path / "daily_plan.db"))
+    app = create_app(
+        db=db,
+        ai_client=FakeGeminiClient(),
+        settings=Settings(
+            gemini_api_key="test-key",
+            sqlite_db_path=str(tmp_path / "daily_plan.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+
+    u = client.post(
+        "/users",
+        json={"display_name": "كريم", "age": 19, "terms_accepted": True},
+    ).json()["user"]
+    uid = u["id"]
+
+    # 1. Initial GET returns empty items + 7 default Azkar entries
+    init_res = client.get(f"/users/{uid}/daily-plan?plan_date=2026-12-15")
+    assert init_res.status_code == 200
+    init_body = init_res.json()
+    assert init_body["items"] == []
+    assert len(init_body["azkar"]) == 7
+
+    # 2. Save detailed items -> auto-creates real reminders only for remind_enabled=True items
+    save_1 = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": "2026-12-15",
+            "timezone_offset_minutes": 120,
+            "items": [
+                {
+                    "category": "إنجليزي",
+                    "details": "Unit 1 • Lessons 1+2 + Modern Lifestyles",
+                    "remind_at_time": "20:00",
+                    "remind_enabled": True,
+                },
+                {
+                    "category": "تاريخ",
+                    "details": "مراجعة الفصل الأول",
+                    "remind_at_time": "22:00",
+                    "remind_enabled": False,
+                },
+            ],
+        },
+    )
+    assert save_1.status_code == 200
+    items_1 = save_1.json()["items"]
+    assert len(items_1) == 2
+    assert items_1[0]["reminder_id"] is not None
+    assert items_1[1]["reminder_id"] is None
+
+    rems_1 = client.get(f"/users/{uid}/reminders").json()["reminders"]
+    assert len(rems_1) == 1
+    assert "Unit 1" in rems_1[0]["title"]
+    assert rems_1[0]["due_at"] == "2026-12-15T20:00:00+02:00"
+
+    # 3. Edit existing item time + add new item + drop second item -> syncs reminders cleanly
+    save_2 = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": "2026-12-15",
+            "timezone_offset_minutes": 120,
+            "items": [
+                {
+                    "id": items_1[0]["id"],
+                    "category": "إنجليزي",
+                    "details": "Unit 1 • Lessons 1+2 (تمت الإضافة)",
+                    "remind_at_time": "21:30",
+                    "remind_enabled": True,
+                },
+                {
+                    "category": "رياضيات",
+                    "details": "حل امتحان التفاضل",
+                    "remind_at_time": "19:00",
+                    "remind_enabled": True,
+                },
+            ],
+        },
+    )
+    assert save_2.status_code == 200
+    items_2 = save_2.json()["items"]
+    assert items_2[0]["reminder_id"] == items_1[0]["reminder_id"]
+
+    rems_2 = client.get(f"/users/{uid}/reminders").json()["reminders"]
+    assert len(rems_2) == 2
+    due_times = {r["id"]: r["due_at"] for r in rems_2}
+    assert due_times[items_1[0]["reminder_id"]] == "2026-12-15T21:30:00+02:00"
+
+    # 4. Toggle item done -> updates both daily item and synced reminder to done
+    tog = client.patch(
+        f"/users/{uid}/daily-plan/items/{items_2[0]['id']}",
+        json={"is_done": True},
+    )
+    assert tog.status_code == 200
+    assert tog.json()["item"]["is_done"] is True
+    rems_3 = client.get(f"/users/{uid}/reminders").json()["reminders"]
+    done_map = {r["id"]: r["status"] for r in rems_3}
+    assert done_map[items_1[0]["reminder_id"]] == "done"
+
+    # 5. Azkar tap & reset persistence
+    tap_1 = client.post(
+        f"/users/{uid}/daily-plan/azkar/tap",
+        json={"plan_date": "2026-12-15", "zekr_key": "subhanallah_wabihamdihi"},
+    )
+    assert tap_1.status_code == 200
+    first_z = tap_1.json()["azkar"][0]
+    assert first_z["count"] == 1
+    tap_rst = client.post(
+        f"/users/{uid}/daily-plan/azkar/tap",
+        json={
+            "plan_date": "2026-12-15",
+            "zekr_key": "subhanallah_wabihamdihi",
+            "reset": True,
+        },
+    )
+    assert tap_rst.status_code == 200
+    assert tap_rst.json()["azkar"][0]["count"] == 0
+
+    # 6. Verify AI system prompt receives saved daily plan details
+    from app.gemini_service import build_dynamic_system_prompt
+
+    prompt = build_dynamic_system_prompt(
+        user=u,
+        persona_traits={},
+        memories=[],
+        pending_reminders=[],
+        daily_plan_items=items_2,
+        is_incognito=False,
+    )
+    assert "TODAY'S DETAILED DAILY LIST" in prompt
+    assert "حل امتحان التفاضل" in prompt
+
 
 
 

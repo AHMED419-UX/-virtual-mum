@@ -10,6 +10,7 @@ import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
 import 'package:virtual_mum_app/core/utils/arabic_date.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
+import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/memory_vault/memory_vault_screen.dart';
 import 'package:virtual_mum_app/features/reminders/reminders_screen.dart';
 import 'package:virtual_mum_app/features/safety_social/safety_social_screen.dart';
@@ -23,6 +24,8 @@ void main() {
       final chatCompleter = Completer<http.Response>();
       var patchReminderCalls = 0;
       var deleteReminderCalls = 0;
+      var saveDailyPlanCalls = 0;
+      var tapAzkarCalls = 0;
 
       final now = DateTime.now();
       final todayDueIso =
@@ -167,6 +170,88 @@ void main() {
         }
         if (path.endsWith('/blocks')) {
           return http.Response(jsonEncode({'blocks': []}), 200);
+        }
+        if (path.endsWith('/daily-plan') && request.method == 'GET') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'plan_date': todayDueIso.substring(0, 10),
+                'items': [],
+                'azkar': [
+                  {
+                    'key': 'subhanallah_wabihamdihi',
+                    'title': 'سبحان الله وبحمده',
+                    'subtitle': '«مَن قال سبحان الله وبحمده في يوم مائة مرة...»',
+                    'count': 0,
+                    'target': 100,
+                    'is_completed': false,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/daily-plan') && request.method == 'PUT') {
+          saveDailyPlanCalls++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final rawItems = (body['items'] as List<dynamic>?) ?? const [];
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'plan_date': body['plan_date'],
+                'items': [
+                  for (int i = 0; i < rawItems.length; i++)
+                    {
+                      'id': 'dp-$i',
+                      'plan_date': body['plan_date'],
+                      'category': (rawItems[i] as Map)['category'],
+                      'details': (rawItems[i] as Map)['details'],
+                      'remind_at_time': (rawItems[i] as Map)['remind_at_time'],
+                      'remind_enabled': true,
+                      'reminder_id': 'rem-dp-$i',
+                      'is_done': false,
+                      'position': i,
+                    },
+                ],
+                'synced_reminders': [
+                  if (rawItems.isNotEmpty)
+                    {
+                      'id': 'rem-dp-0',
+                      'title':
+                          '${(rawItems[0] as Map)['category']}: ${(rawItems[0] as Map)['details']}',
+                      'due_at': upcomingDueIso,
+                      'status': 'pending',
+                      'snooze_count': 0,
+                      'pass_count': 0,
+                    },
+                ],
+                'azkar': [],
+              }),
+            ),
+            200,
+          );
+        }
+        if (path.endsWith('/daily-plan/azkar/tap') && request.method == 'POST') {
+          tapAzkarCalls++;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'plan_date': todayDueIso.substring(0, 10),
+                'azkar': [
+                  {
+                    'key': 'subhanallah_wabihamdihi',
+                    'title': 'سبحان الله وبحمده',
+                    'subtitle': '«مَن قال سبحان الله وبحمده في يوم مائة مرة...»',
+                    'count': 1,
+                    'target': 100,
+                    'is_completed': false,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
         }
         if (path.endsWith('/daily-brief')) {
           return http.Response.bytes(
@@ -466,7 +551,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.close_rounded));
       await tester.pumpAndSettle();
 
-      // 4. Daily Hub subtitle
+      // 4. Daily Hub subtitle, editable detailed Daily List + Azkar counter
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -475,6 +560,50 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('خطتك ومهامك لليوم'), findsOneWidget);
+
+      await tester.tap(find.text('+ ضيف مهمة'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(
+          TextField,
+          'التفاصيل: مثال Unit 1 • Lessons 1+2 + حل 20 سؤال',
+        ),
+        'Unit 1 • Lessons 1+2',
+      );
+      await tester.pump();
+      final dailyScroll = find.descendant(
+        of: find.byType(DailyHubScreen),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('أذكاري'),
+        180,
+        scrollable: dailyScroll,
+      );
+      await tester.ensureVisible(find.text('حفظ وتفعيل التذكيرات'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('حفظ وتفعيل التذكيرات'));
+      await tester.pumpAndSettle();
+      expect(saveDailyPlanCalls, 1);
+
+      await tester.scrollUntilVisible(
+        find.text('تصفير العداد'),
+        180,
+        scrollable: dailyScroll,
+      );
+      expect(find.text('سبحان الله وبحمده'), findsOneWidget);
+      await tester.ensureVisible(find.text('من 100'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('من 100'));
+      await tester.pumpAndSettle();
+      expect(tapAzkarCalls, 1);
+      expect(find.text('1'), findsWidgets);
+
+      await tester.scrollUntilVisible(
+        find.text('اسمع رسالة الصباح 🎧'),
+        240,
+        scrollable: dailyScroll,
+      );
       expect(find.text('اسمع رسالة الصباح 🎧'), findsOneWidget);
 
       // 5. Renamed "معلوماتي" with empty guidance & clear privacy controls

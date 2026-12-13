@@ -531,3 +531,108 @@ class WeeklyInsightsModel {
     );
   }
 }
+
+class DailyPlanItemModel {
+  final String? id;
+  final String planDate;
+  final String category;
+  final String details;
+  final String? remindAtTime;
+  final bool remindEnabled;
+  final String? reminderId;
+  final bool isDone;
+  final int position;
+
+  const DailyPlanItemModel({
+    this.id,
+    required this.planDate,
+    required this.category,
+    required this.details,
+    this.remindAtTime,
+    this.remindEnabled = true,
+    this.reminderId,
+    this.isDone = false,
+    this.position = 0,
+  });
+
+  factory DailyPlanItemModel.fromJson(Map<String, dynamic> json) {
+    return DailyPlanItemModel(
+      id: json['id'] as String?,
+      planDate: (json['plan_date'] as String?) ?? '',
+      category: (json['category'] as String?) ?? 'مذاكرة',
+      details: (json['details'] as String?) ?? '',
+      remindAtTime: json['remind_at_time'] as String?,
+      remindEnabled: (json['remind_enabled'] as bool?) ?? true,
+      reminderId: json['reminder_id'] as String?,
+      isDone: (json['is_done'] as bool?) ?? false,
+      position: (json['position'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toInputJson() => {
+        if (id != null && id!.isNotEmpty) 'id': id,
+        'category': category,
+        'details': details,
+        'remind_at_time': remindAtTime,
+        'remind_enabled': remindEnabled,
+        'is_done': isDone,
+      };
+}
+
+class AzkarItemModel {
+  final String key;
+  final String title;
+  final String subtitle;
+  final int count;
+  final int target;
+  final bool isCompleted;
+
+  const AzkarItemModel({
+    required this.key,
+    required this.title,
+    required this.subtitle,
+    required this.count,
+    required this.target,
+    required this.isCompleted,
+  });
+
+  factory AzkarItemModel.fromJson(Map<String, dynamic> json) {
+    return AzkarItemModel(
+      key: (json['key'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      subtitle: (json['subtitle'] as String?) ?? '',
+      count: (json['count'] as int?) ?? 0,
+      target: (json['target'] as int?) ?? 33,
+      isCompleted: (json['is_completed'] as bool?) ?? false,
+    );
+  }
+}
+
+class DailyPlanDayModel {
+  final String planDate;
+  final List<DailyPlanItemModel> items;
+  final List<AzkarItemModel> azkar;
+  final List<ReminderModel> syncedReminders;
+
+  const DailyPlanDayModel({
+    required this.planDate,
+    required this.items,
+    required this.azkar,
+    this.syncedReminders = const [],
+  });
+
+  factory DailyPlanDayModel.fromJson(Map<String, dynamic> json) {
+    return DailyPlanDayModel(
+      planDate: (json['plan_date'] as String?) ?? '',
+      items: ((json['items'] as List<dynamic>?) ?? const [])
+          .map((e) => DailyPlanItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      azkar: ((json['azkar'] as List<dynamic>?) ?? const [])
+          .map((e) => AzkarItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      syncedReminders: ((json['synced_reminders'] as List<dynamic>?) ?? const [])
+          .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
+  }
+}

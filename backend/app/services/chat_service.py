@@ -116,6 +116,8 @@ class ChatService:
         active_reminders = [
             r for r in all_reminders if r["status"] in {"pending", "snoozed"}
         ]
+        today_str = self.db.user_local_date(req.user_id)
+        daily_plan_items = self.db.list_daily_plan_items(req.user_id, today_str)
         recent_messages = self.db.list_recent_messages(req.user_id, limit=10)
 
         system_prompt = build_dynamic_system_prompt(
@@ -123,6 +125,7 @@ class ChatService:
             persona_traits=traits,
             memories=retrieved_memories,
             pending_reminders=active_reminders,
+            daily_plan_items=daily_plan_items,
             is_incognito=is_incognito,
             client_time_iso=req.client_timezone_iso,
         )
