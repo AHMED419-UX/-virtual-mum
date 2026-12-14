@@ -49,6 +49,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   String _cachedVapidKey = '';
   String? _sendingReminderId;
   String? _followupBanner;
+  int _remLoadGen = 0;
   late TextEditingController _emailCtrl;
   late bool _emailEnabled;
   FocusSessionController? _ownedFocus;
@@ -163,23 +164,24 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تصدير ملف التقويم: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تصدير ملف التقويم.'))),
         );
       }
     }
   }
 
   Future<void> _loadReminders() async {
+    final gen = ++_remLoadGen;
     try {
       final list = await widget.apiClient.getReminders(widget.user.id);
-      if (mounted) {
+      if (mounted && gen == _remLoadGen) {
         setState(() {
           _reminders = list;
           _loading = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _remLoadGen) setState(() => _loading = false);
     }
   }
 
@@ -363,79 +365,92 @@ class _RemindersScreenState extends State<RemindersScreen> {
     );
 
     if (created == true && titleCtrl.text.trim().isNotEmpty) {
-      if (isRecurring) {
-        if (freq == 'workdays' &&
-            selectedDays.isNotEmpty &&
-            (widget.user.workDays == null || widget.user.workDays!.isEmpty)) {
-          try {
-            final upd = await widget.apiClient.updateUserPreferences(
-              widget.user.id,
-              workDays: selectedDays.toList(),
+      try {
+        if (isRecurring) {
+          if (freq == 'workdays' &&
+              selectedDays.isNotEmpty &&
+              (widget.user.workDays == null || widget.user.workDays!.isEmpty)) {
+            try {
+              final upd = await widget.apiClient.updateUserPreferences(
+                widget.user.id,
+                workDays: selectedDays.toList(),
+              );
+              widget.onUserUpdated?.call(upd);
+            } catch (_) {}
+          }
+          final hhmm =
+              '${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}';
+          final res = await widget.apiClient.createRecurringReminder(
+            userId: widget.user.id,
+            title: titleCtrl.text.trim(),
+            freq: freq,
+            days: freq == 'daily' ? null : selectedDays.toList(),
+            timeHhmm: hhmm,
+            notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+            timezoneOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+            clientRequestId: reqId,
+          );
+          final rem = ReminderModel.fromJson(
+            Map<String, dynamic>.from(res['reminder'] as Map),
+          );
+          final dt = DateTime.tryParse(rem.dueAt);
+          if (dt != null) {
+            await NotificationService.instance.scheduleReminder(
+              reminderId: rem.id,
+              title: rem.title,
+              dueAt: dt,
+              notes: rem.notes,
             );
-            widget.onUserUpdated?.call(upd);
-          } catch (_) {}
+          }
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'تم حفظ التذكير المتكرر (${res['recurrence_description'] ?? ''}) ✅',
+                ),
+              ),
+            );
+          }
+          await _loadReminders();
+          return;
         }
-        final hhmm =
-            '${pickedTime.hour.toString().padLeft(2, '0')}:${pickedTime.minute.toString().padLeft(2, '0')}';
-        final res = await widget.apiClient.createRecurringReminder(
+
+        final dueAt = DateTime.now().add(Duration(minutes: minutesFromNow));
+        final res = await widget.apiClient.createReminderWithStatus(
           userId: widget.user.id,
           title: titleCtrl.text.trim(),
-          freq: freq,
-          days: freq == 'daily' ? null : selectedDays.toList(),
-          timeHhmm: hhmm,
+          dueAtIso: formatLocalIsoWithOffset(dueAt),
           notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
-          timezoneOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
           clientRequestId: reqId,
         );
         final rem = ReminderModel.fromJson(
           Map<String, dynamic>.from(res['reminder'] as Map),
         );
-        final dt = DateTime.tryParse(rem.dueAt);
-        if (dt != null) {
-          await NotificationService.instance.scheduleReminder(
-            reminderId: rem.id,
-            title: rem.title,
-            dueAt: dt,
-            notes: rem.notes,
-          );
-        }
-        if (mounted) {
+        await NotificationService.instance.scheduleReminder(
+          reminderId: rem.id,
+          title: rem.title,
+          dueAt: dueAt,
+          notes: rem.notes,
+        );
+        final emailInfo = res['email_notification'] as Map<String, dynamic>?;
+        if (mounted && emailInfo != null) {
+          final msg = emailInfo['sent'] == true
+              ? 'تم حفظ التذكير وإرسال إشعار لـ Gmail ✅'
+              : _emailFailureMessage(emailInfo['reason']?.toString());
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        } else if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'تم حفظ التذكير المتكرر (${res['recurrence_description'] ?? ''}) ✅',
-              ),
-            ),
+            const SnackBar(content: Text('تم حفظ التذكير بنجاح ✅')),
           );
         }
         await _loadReminders();
-        return;
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ التذكير، حاول مرة أخرى.'))),
+          );
+        }
       }
-
-      final dueAt = DateTime.now().add(Duration(minutes: minutesFromNow));
-      final res = await widget.apiClient.createReminderWithStatus(
-        userId: widget.user.id,
-        title: titleCtrl.text.trim(),
-        dueAtIso: formatLocalIsoWithOffset(dueAt),
-        notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
-      );
-      final rem = ReminderModel.fromJson(
-        Map<String, dynamic>.from(res['reminder'] as Map),
-      );
-      await NotificationService.instance.scheduleReminder(
-        reminderId: rem.id,
-        title: rem.title,
-        dueAt: dueAt,
-        notes: rem.notes,
-      );
-      final emailInfo = res['email_notification'] as Map<String, dynamic>?;
-      if (mounted && emailInfo != null) {
-        final msg = emailInfo['sent'] == true
-            ? 'تم حفظ التذكير وإرسال إشعار لـ Gmail ✅'
-            : _emailFailureMessage(emailInfo['reason']?.toString());
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-      }
-      await _loadReminders();
     }
   }
 
@@ -462,7 +477,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تحديث حالة السلسلة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث حالة السلسلة.'))),
         );
       }
     }
@@ -548,7 +563,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('تعذر تعديل التذكير: $e')),
+            SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تعديل التذكير.'))),
           );
         }
       }
@@ -585,7 +600,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حفظ البريد: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ البريد.'))),
         );
       }
     } finally {
@@ -615,7 +630,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إرسال التجربة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إرسال التجربة.'))),
         );
       }
     } finally {
@@ -632,7 +647,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       case 'ios_homescreen':
         return 'على iPhone/iPad: اضغط مشاركة ثم "إضافة للشاشة الرئيسية" وافتح التطبيق لتفعيل الإشعارات.';
       default:
-        return 'تعذر تفعيل Web Push ($reason).';
+        return 'تعذر تفعيل إشعارات المتصفح حاليًا — تأكد من دعم المتصفح وإذونات الموقع.';
     }
   }
 
@@ -678,7 +693,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
-          SnackBar(content: Text('تعذر تفعيل Web Push: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تفعيل إشعارات المتصفح.'))),
         );
       }
     } finally {
@@ -705,7 +720,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر اختبار الإشعار: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر اختبار الإشعار.'))),
         );
       }
     } finally {
@@ -759,7 +774,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر الإرسال لـ Gmail: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر الإرسال إلى البريد.'))),
         );
       }
     } finally {
@@ -833,7 +848,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تنفيذ الإجراء: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تنفيذ الإجراء.'))),
         );
       }
     }
@@ -1095,7 +1110,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تعديل التذكير: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تعديل التذكير.'))),
         );
       }
     }
@@ -1135,7 +1150,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف التذكير: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف التذكير.'))),
         );
       }
     }

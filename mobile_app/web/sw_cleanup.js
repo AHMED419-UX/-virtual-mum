@@ -35,7 +35,6 @@
       }
       if (hadStale && !sessionStorage.getItem('vm_sw_evicted_v1')) {
         sessionStorage.setItem('vm_sw_evicted_v1', '1');
-        window.location.reload();
       }
     })
     .catch(function () {});

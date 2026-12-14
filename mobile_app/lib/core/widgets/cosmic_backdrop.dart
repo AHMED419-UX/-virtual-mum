@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -89,6 +88,8 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
                   progress: _controller.value,
                   roastingMode: widget.roastingMode,
                 ),
+                isComplex: true,
+                willChange: _motionActive,
                 size: Size.infinite,
               );
             },
@@ -294,12 +295,7 @@ class GlassCard extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
-        child: kIsWeb
-            ? BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                child: cardBody,
-              )
-            : cardBody,
+        child: cardBody,
       ),
     );
   }

@@ -25,7 +25,7 @@ Future<PreparedImage> prepareImageForUploadPlatform(
       0.82.toJS,
     );
     if (promise != null) {
-      final result = await promise.toDart;
+      final result = await promise.toDart.timeout(const Duration(seconds: 6));
       final compressedB64 = result?.toDart;
       if (compressedB64 != null && compressedB64.isNotEmpty) {
         final compressedBytes = base64Decode(compressedB64);

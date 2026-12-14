@@ -299,7 +299,7 @@ class _ContactSupportDialogState extends State<_ContactSupportDialog> {
         );
       }
     } catch (e) {
-      if (mounted) setState(() => _error = 'تعذر الإرسال: $e');
+      if (mounted) setState(() => _error = friendlyUiError(e, fallback: 'تعذر الإرسال، حاول مرة أخرى.'));
     } finally {
       if (mounted) setState(() => _sending = false);
     }

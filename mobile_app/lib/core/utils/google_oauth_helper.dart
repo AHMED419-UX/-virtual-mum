@@ -60,7 +60,7 @@ Future<void> launchGoogleSignIn({
   } catch (e) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('تعذر بدء تسجيل الدخول عبر Google: $e')),
+      SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر بدء تسجيل الدخول عبر Google.'))),
     );
   }
 }

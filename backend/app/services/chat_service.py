@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import re
+import time
 from typing import Any, Callable, Iterator
 
 from ..database import (
@@ -304,81 +305,90 @@ class ChatService:
         self, req: ChatRequest
     ) -> dict[str, Any]:
         """Validate user, check crisis safety, fetch compact memory context, and build tool hooks."""
-        user = self.db.get_user(req.user_id)
-        if not user:
-            raise KeyError("User not found.")
+        t_prep0 = time.monotonic()
+        with self.db.connection_scope():
+            user = self.db.get_user(req.user_id)
+            if not user:
+                raise KeyError("User not found.")
 
-        is_incognito = (
-            user["incognito_default"] if req.is_incognito is None else req.is_incognito
-        )
-        persona = self.db.get_persona(req.user_id) or {
-            "traits": {"preferred_language": user["locale"]},
-            "interaction_count": 0,
-        }
-        traits = persona["traits"]
-        interaction_count = int(persona.get("interaction_count", 0))
-
-        safety = assess_message_safety(req.message, locale=user["locale"])
-        if safety.is_crisis and safety.support_card:
-            self.db.add_message(req.user_id, "user", req.message, is_incognito=True)
-            self.db.add_message(
-                req.user_id, "assistant", safety.support_card["message"], is_incognito=True
+            is_incognito = (
+                user["incognito_default"] if req.is_incognito is None else req.is_incognito
             )
-            return {
-                "crisis_response": ChatResponse(
-                    reply=safety.support_card["message"],
-                    is_incognito=True,
-                    crisis_support=safety.support_card,
-                    persona_traits=traits,
-                    retrieved_memory_count=0,
-                )
+            persona = self.db.get_persona(req.user_id) or {
+                "traits": {"preferred_language": user["locale"]},
+                "interaction_count": 0,
             }
+            traits = persona["traits"]
+            interaction_count = int(persona.get("interaction_count", 0))
 
-        all_memories = self.db.list_memories(req.user_id)
-        if len(all_memories) <= 12:
-            # All key memories fit cleanly in prompt without burning an embedding HTTP round-trip
-            retrieved_memories = all_memories[:8]
-        else:
-            query_emb = None
-            if req.message.strip():
-                try:
-                    query_emb = self.ai_client.embed_text(req.message)
-                except Exception:
-                    query_emb = None
-            retrieved_memories = self.db.search_memories(
-                req.user_id,
-                req.message or "general context",
-                query_embedding=query_emb,
-                limit=8,
+            safety = assess_message_safety(req.message, locale=user["locale"])
+            if safety.is_crisis and safety.support_card:
+                self.db.add_message(req.user_id, "user", req.message, is_incognito=True)
+                self.db.add_message(
+                    req.user_id, "assistant", safety.support_card["message"], is_incognito=True
+                )
+                return {
+                    "crisis_response": ChatResponse(
+                        reply=safety.support_card["message"],
+                        is_incognito=True,
+                        crisis_support=safety.support_card,
+                        persona_traits=traits,
+                        retrieved_memory_count=0,
+                    )
+                }
+
+            all_memories = self.db.list_memories(req.user_id)
+            if len(all_memories) <= 12:
+                # All key memories fit cleanly in prompt without burning an embedding HTTP round-trip
+                retrieved_memories = all_memories[:8]
+            else:
+                query_emb = None
+                if req.message.strip():
+                    try:
+                        query_emb = self.ai_client.embed_text(req.message)
+                    except Exception:
+                        query_emb = None
+                retrieved_memories = self.db.search_memories(
+                    req.user_id,
+                    req.message or "general context",
+                    query_embedding=query_emb,
+                    limit=8,
+                )
+
+            all_reminders = self.db.list_reminders(req.user_id)
+            active_reminders = [
+                r for r in all_reminders if r["status"] in {"pending", "snoozed"}
+            ]
+            base_dt = resolve_user_base_datetime(
+                req.client_timezone_iso, user.get("timezone_offset_minutes")
             )
+            today_str = base_dt.date().isoformat()
+            daily_plan_items = self.db.list_daily_plan_items(req.user_id, today_str)
+            prayer_schedule = get_prayer_schedule_for_user(
+                settings=self.db.get_prayer_settings(req.user_id),
+                timezone_offset_minutes=int(user.get("timezone_offset_minutes", 120) or 120),
+            )
+            older_messages, recent_messages = self.db.list_messages_for_context(
+                req.user_id, recent_limit=8, total_limit=20
+            )
+            older_context_summary = summarize_older_messages(older_messages)
 
-        all_reminders = self.db.list_reminders(req.user_id)
-        active_reminders = [
-            r for r in all_reminders if r["status"] in {"pending", "snoozed"}
-        ]
-        today_str = self.db.user_local_date(req.user_id)
-        daily_plan_items = self.db.list_daily_plan_items(req.user_id, today_str)
-        prayer_schedule = get_prayer_schedule_for_user(
-            settings=self.db.get_prayer_settings(req.user_id),
-            timezone_offset_minutes=int(user.get("timezone_offset_minutes", 120) or 120),
-        )
-        older_messages, recent_messages = self.db.list_messages_for_context(
-            req.user_id, recent_limit=10, total_limit=26
-        )
-        older_context_summary = summarize_older_messages(older_messages)
-        base_dt = resolve_user_base_datetime(
-            req.client_timezone_iso, user.get("timezone_offset_minutes")
-        )
-
-        has_push_subs = bool(self.db.list_push_subscriptions(req.user_id))
-        has_email_notif = bool(
-            user.get("email_notifications")
-            and (user.get("notification_email") or user.get("email"))
-        )
-        if req.notifications_ready is not None:
-            notifications_ready = bool(req.notifications_ready or has_email_notif)
-        else:
-            notifications_ready = bool(has_push_subs or has_email_notif)
+            has_push_subs = bool(self.db.list_push_subscriptions(req.user_id))
+            has_email_notif = bool(
+                user.get("email_notifications")
+                and (user.get("notification_email") or user.get("email"))
+            )
+            if req.notifications_ready is not None:
+                notifications_ready = bool(req.notifications_ready or has_email_notif)
+            else:
+                notifications_ready = bool(has_push_subs or has_email_notif)
+        prep_ms = int((time.monotonic() - t_prep0) * 1000)
+        prep_logger = getattr(self.ai_client, "event_logger", None)
+        if prep_logger is not None:
+            try:
+                prep_logger("chat_prep", "db_context", False, prep_ms)
+            except Exception:
+                pass
 
         system_prompt = build_dynamic_system_prompt(
             user=user,

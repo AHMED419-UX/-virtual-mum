@@ -221,7 +221,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       );
       widget.onCompleted(user, baseUrl);
     } catch (e) {
-      setState(() => _error = 'تعذر الاتصال بالخادم: $e');
+      setState(() => _error = friendlyUiError(e, fallback: 'تعذر الاتصال بالخادم، حاول مرة أخرى.'));
     } finally {
       if (mounted) {
         setState(() => _submitting = false);

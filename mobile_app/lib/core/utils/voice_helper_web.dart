@@ -39,8 +39,8 @@ Future<String> startVoiceRecordingPlatform() async {
     if (promise == null) return 'ERR:unsupported';
     final res = await promise.toDart;
     return res.toDart;
-  } catch (e) {
-    return 'ERR:$e';
+  } catch (_) {
+    return 'ERR:unavailable';
   }
 }
 
@@ -80,8 +80,8 @@ String speakTextPlatform(
       voiceGender.toJS,
       onEnded?.toJS,
     ).toDart;
-  } catch (e) {
-    return 'ERR:$e';
+  } catch (_) {
+    return 'ERR:unavailable';
   }
 }
 
@@ -96,8 +96,8 @@ String playAudioBase64Platform(
       mimeType.toJS,
       onEnded?.toJS,
     ).toDart;
-  } catch (e) {
-    return 'ERR:$e';
+  } catch (_) {
+    return 'ERR:unavailable';
   }
 }
 

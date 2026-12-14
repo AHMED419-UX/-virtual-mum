@@ -2473,6 +2473,81 @@ def test_stage2_stage3_plan_recurrence_preferences_and_weekly_review(tmp_path: P
     assert "المهام الطويلة اتأجلت" in (real_insights["gentle_suggestion"] or "")
 
 
+def test_db_connection_scope_reminder_idempotency_and_separated_timings(tmp_path: Path) -> None:
+    """Verify connection_scope reuse, POST /reminders client_request_id dedup, and non-PII latency events."""
+    db = Database(str(tmp_path / "perf.db"))
+    events: list[tuple[str, str, bool, int]] = []
+
+    class _TimedStreamAI:
+        def __init__(self) -> None:
+            self.event_logger = lambda et, mdl, fb, ms: events.append((et, mdl, fb, ms))
+
+        def embed_text(self, text: str) -> list[float] | None:
+            return None
+
+        def run_chat_turn(self, **kwargs: Any) -> str:
+            return "تمام!"
+
+        def run_chat_turn_stream(self, **kwargs: Any) -> Any:
+            events.append(("chat_stream_ttfb", "fake-model", False, 12))
+            yield "خطوة "
+            yield "واحدة."
+            events.append(("chat_stream", "fake-model", False, 24))
+
+        def evolve_persona_and_memories(self, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    app = create_app(
+        db=db,
+        ai_client=_TimedStreamAI(),
+        settings=Settings(
+            gemini_api_key="test",
+            sqlite_db_path=str(tmp_path / "perf.db"),
+            rate_limit_enabled=False,
+        ),
+    )
+    client = _AuthedClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "سامي", "user_gender": "male", "age": 22, "terms_accepted": True},
+    ).json()["user"]
+    uid = u["id"]
+
+    # 1. Nested connection_scope reuses one connection across multiple queries cleanly
+    with db.connection_scope():
+        u_fetched = db.get_user(uid)
+        with db.connection_scope():
+            rems_empty = db.list_reminders(uid)
+        assert u_fetched is not None
+        assert rems_empty == []
+
+    # 2. Retry on POST /reminders with identical client_request_id does NOT create duplicates
+    r_req = {
+        "user_id": uid,
+        "title": "شرب مية",
+        "due_at": "2026-12-20T15:00:00+02:00",
+        "client_request_id": "rem-retry-123",
+    }
+    first = client.post("/reminders", json=r_req)
+    second = client.post("/reminders", json=r_req)
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["deduplicated"] is False
+    assert second.json()["deduplicated"] is True
+    assert first.json()["reminder"]["id"] == second.json()["reminder"]["id"]
+    assert len(client.get(f"/users/{uid}/reminders").json()["reminders"]) == 1
+
+    # 3. Separated non-PII timings recorded during /chat/stream
+    stream_res = client.post(
+        "/chat/stream",
+        json={"user_id": uid, "message": "محتاج رسالة سرية خاصة جدًا", "client_request_id": "s-time-1"},
+    )
+    assert stream_res.status_code == 200
+    event_types = {e[0] for e in events}
+    assert {"chat_prep", "chat_stream_ttfb", "chat_stream"}.issubset(event_types)
+    assert all("سرية" not in str(e) for e in events)
+
+
+
 
 
 

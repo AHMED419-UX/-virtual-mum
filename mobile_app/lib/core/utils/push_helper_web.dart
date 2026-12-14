@@ -15,8 +15,8 @@ Future<String> requestBrowserNotificationPermissionPlatform() async {
     final promise = _vmRequestNotificationPermission();
     if (promise == null) return 'unsupported';
     return (await promise.toDart).toDart;
-  } catch (e) {
-    return 'error:$e';
+  } catch (_) {
+    return 'error';
   }
 }
 
@@ -26,8 +26,8 @@ Future<Map<String, dynamic>> getBrowserPushStatusPlatform() async {
     if (promise == null) return {'supported': false, 'subscribed': false};
     final raw = (await promise.toDart).toDart;
     return Map<String, dynamic>.from(jsonDecode(raw) as Map);
-  } catch (e) {
-    return {'supported': false, 'subscribed': false, 'reason': '$e'};
+  } catch (_) {
+    return {'supported': false, 'subscribed': false, 'reason': 'unavailable'};
   }
 }
 
@@ -39,7 +39,7 @@ Future<Map<String, dynamic>> subscribeBrowserWebPushPlatform(
     if (promise == null) return {'ok': false, 'reason': 'unsupported'};
     final raw = (await promise.toDart).toDart;
     return Map<String, dynamic>.from(jsonDecode(raw) as Map);
-  } catch (e) {
-    return {'ok': false, 'reason': '$e'};
+  } catch (_) {
+    return {'ok': false, 'reason': 'subscription_failed'};
   }
 }

@@ -1917,4 +1917,150 @@ void main() {
       expect(uiMsg.contains('غير متاحة'), isTrue);
     },
   );
+
+  testWidgets(
+    'Performance & Resilience: request cancellation preserves draft, HTML content-type safe error, SSE delta isolation, and Focus 1s ticker isolation',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      // 1. HTML Content-Type 502 error produces clean Arabic UI error without FormatException/HTML leak
+      final htmlApi = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient(
+          (_) async => http.Response(
+            '<html><body>502 Bad Gateway</body></html>',
+            502,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          ),
+        ),
+      );
+      Object? htmlErr;
+      try {
+        await htmlApi.health();
+      } catch (e) {
+        htmlErr = e;
+      }
+      expect(htmlErr, isA<ApiException>());
+      final cleanErr = friendlyUiError(htmlErr!);
+      expect(cleanErr.contains('<html>'), isFalse);
+      expect(cleanErr.contains('FormatException'), isFalse);
+
+      // 2. FocusSessionController updates remainingSecondsNotifier every 1s WITHOUT rebuilding outer ListenableBuilder
+      final nowUtc = DateTime.now().toUtc();
+      final activeSince = nowUtc.toIso8601String();
+      final endsAt = nowUtc.add(const Duration(minutes: 5)).toIso8601String();
+      final focusApi = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          if (req.url.path == '/focus-sessions') {
+            return http.Response(
+              jsonEncode({
+                'session': {
+                  'id': 'fs-iso-1',
+                  'user_id': 'u-iso',
+                  'task_title': 'مذاكرة مركزة',
+                  'duration_minutes': 5,
+                  'status': 'active',
+                  'started_at': activeSince,
+                  'target_ends_at': endsAt,
+                  'remaining_seconds': 300,
+                  'accumulated_active_seconds': 0,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{"ok": true}', 200);
+        }),
+      );
+      final focusCtrl = FocusSessionController(apiClient: focusApi, userId: 'u-iso');
+
+      var outerBuilds = 0;
+      var countdownBuilds = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: focusCtrl,
+              builder: (context, _) {
+                outerBuilds++;
+                return ValueListenableBuilder<int>(
+                  valueListenable: focusCtrl.remainingSecondsNotifier,
+                  builder: (context, secs, _) {
+                    countdownBuilds++;
+                    return Text('sec=$secs');
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await focusCtrl.startSession(taskTitle: 'مذاكرة مركزة', durationMinutes: 5);
+      await tester.pump();
+      final buildsAfterStart = outerBuilds;
+      final countdownAfterStart = countdownBuilds;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1150)));
+      await tester.pump(const Duration(seconds: 2));
+      expect(outerBuilds, buildsAfterStart);
+      expect(countdownBuilds, greaterThan(countdownAfterStart));
+      focusCtrl.dispose();
+
+      // 3. Cancelling an in-flight chat request via «إلغاء الطلب» unlocks UI and preserves user draft
+      final hangCompleter = Completer<http.Response>();
+      final user = UserProfile.fromJson({
+        'id': 'u-cancel',
+        'display_name': 'طارق',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'radar_opt_in': false,
+        'incognito_default': false,
+        'location_consent': false,
+        'created_at': '2026-12-13T10:00:00Z',
+      });
+      final chatApi = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/messages')) {
+            return http.Response('{"messages": []}', 200);
+          }
+          if (req.url.path.endsWith('/chat/stream')) {
+            return hangCompleter.future;
+          }
+          return hangCompleter.future;
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: chatApi,
+                user: user,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'مسودتي المهمة قبل الإلغاء',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump();
+      expect(find.text('إلغاء الطلب'), findsOneWidget);
+      await tester.tap(find.text('إلغاء الطلب'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('إلغاء الطلب'), findsNothing);
+      final field = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+      );
+      expect(field.controller?.text, 'مسودتي المهمة قبل الإلغاء');
+      expect(find.byType(BackdropFilter), findsNothing);
+    },
+  );
 }

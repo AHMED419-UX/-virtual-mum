@@ -161,6 +161,7 @@ class ReminderCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=250)
     due_at: str = Field(..., description="ISO-8601 timestamp")
     notes: Optional[str] = None
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class ReminderUpdateRequest(BaseModel):

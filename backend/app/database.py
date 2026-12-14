@@ -4,9 +4,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import queue
 import re
 import sqlite3
 import ssl
+import threading
+import time
 from typing import Any, Iterator, Mapping, Sequence
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
@@ -193,7 +196,9 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-def _parse_postgres_url(database_url: str) -> dict[str, Any]:
+def _parse_postgres_url(
+    database_url: str, ssl_context: ssl.SSLContext | None = None
+) -> dict[str, Any]:
     """Parse a postgresql:// or postgres:// URL into pg8000.dbapi.connect kwargs."""
     parsed = urlparse(database_url)
     query = parse_qs(parsed.query)
@@ -212,8 +217,12 @@ def _parse_postgres_url(database_url: str) -> dict[str, Any]:
         "timeout": 10,
     }
     if use_ssl:
-        kwargs["ssl_context"] = ssl.create_default_context()
+        kwargs["ssl_context"] = ssl_context or ssl.create_default_context()
     return kwargs
+
+
+_PG_SCHEMA_INIT_LOCK = threading.Lock()
+_PG_SCHEMA_INITIALIZED: set[str] = set()
 
 
 class _CompatCursor:
@@ -560,36 +569,157 @@ class Database:
         self._is_postgres = self.database_url.startswith(
             ("postgres://", "postgresql://")
         )
+        self._tls = threading.local()
+        self._pg_pool: queue.LifoQueue[tuple[Any, float]] = queue.LifoQueue(maxsize=4)
+        self._ssl_ctx = ssl.create_default_context() if self._is_postgres else None
+        self._pg_connect_kwargs = (
+            _parse_postgres_url(self.database_url, ssl_context=self._ssl_ctx)
+            if self._is_postgres
+            else {}
+        )
         self._init_schema()
 
     @property
     def backend_name(self) -> str:
         return "postgres" if self._is_postgres else "sqlite"
 
-    @contextmanager
-    def _conn(self) -> Iterator[_CompatConn]:
+    def _open_raw_conn(self) -> Any:
         if self._is_postgres:
             import pg8000.dbapi
 
-            raw_conn = pg8000.dbapi.connect(**_parse_postgres_url(self.database_url))
-        else:
-            raw_conn = sqlite3.connect(self.db_path, check_same_thread=False)
-            raw_conn.row_factory = sqlite3.Row
-            raw_conn.execute("PRAGMA foreign_keys = ON;")
-        wrapped = _CompatConn(raw_conn, self._is_postgres)
+            return pg8000.dbapi.connect(**self._pg_connect_kwargs)
+        raw_conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        raw_conn.row_factory = sqlite3.Row
+        raw_conn.execute("PRAGMA foreign_keys = ON;")
+        return raw_conn
+
+    def _checkout_pg_conn(self) -> Any:
+        while True:
+            try:
+                raw_conn, last_used = self._pg_pool.get_nowait()
+            except queue.Empty:
+                return self._open_raw_conn()
+            if time.monotonic() - last_used > 20.0:
+                try:
+                    cur = raw_conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                    return raw_conn
+                except Exception:
+                    try:
+                        raw_conn.close()
+                    except Exception:
+                        pass
+                    continue
+            return raw_conn
+
+    def _release_pg_conn(self, raw_conn: Any) -> None:
         try:
-            yield wrapped
+            self._pg_pool.put_nowait((raw_conn, time.monotonic()))
+        except queue.Full:
+            try:
+                raw_conn.close()
+            except Exception:
+                pass
+
+    @contextmanager
+    def connection_scope(self) -> Iterator[None]:
+        """Reuse one checked-out connection across consecutive queries on the same thread."""
+        active = getattr(self._tls, "scoped_conn", None)
+        if active is not None:
+            self._tls.scoped_depth += 1
+            try:
+                yield
+            finally:
+                self._tls.scoped_depth -= 1
+            return
+
+        raw_conn = (
+            self._checkout_pg_conn() if self._is_postgres else self._open_raw_conn()
+        )
+        wrapped = _CompatConn(raw_conn, self._is_postgres)
+        self._tls.scoped_conn = (raw_conn, wrapped)
+        self._tls.scoped_depth = 1
+        failed = False
+        try:
+            yield
             raw_conn.commit()
         except Exception:
+            failed = True
             try:
                 raw_conn.rollback()
             except Exception:
                 pass
             raise
         finally:
-            raw_conn.close()
+            self._tls.scoped_conn = None
+            self._tls.scoped_depth = 0
+            if self._is_postgres and not failed:
+                self._release_pg_conn(raw_conn)
+            else:
+                try:
+                    raw_conn.close()
+                except Exception:
+                    pass
+
+    @contextmanager
+    def _conn(self) -> Iterator[_CompatConn]:
+        scoped = getattr(self._tls, "scoped_conn", None)
+        if scoped is not None:
+            yield scoped[1]
+            return
+
+        if self._is_postgres:
+            raw_conn = self._checkout_pg_conn()
+        else:
+            raw_conn = self._open_raw_conn()
+        wrapped = _CompatConn(raw_conn, self._is_postgres)
+        failed = False
+        try:
+            yield wrapped
+            raw_conn.commit()
+        except Exception:
+            failed = True
+            try:
+                raw_conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            if self._is_postgres and not failed:
+                self._release_pg_conn(raw_conn)
+            else:
+                try:
+                    raw_conn.close()
+                except Exception:
+                    pass
 
     def _init_schema(self) -> None:
+        if self._is_postgres:
+            pg_key = f"{self._pg_connect_kwargs.get('host')}:{self._pg_connect_kwargs.get('port')}/{self._pg_connect_kwargs.get('database')}"
+            with _PG_SCHEMA_INIT_LOCK:
+                if pg_key in _PG_SCHEMA_INITIALIZED:
+                    return
+                with self._conn() as conn:
+                    existing_tables = {
+                        str(r["tablename"])
+                        for r in conn.execute(
+                            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                        ).fetchall()
+                    }
+                    for ddl in _SCHEMA_STATEMENTS:
+                        m = re.search(
+                            r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)",
+                            ddl,
+                            re.IGNORECASE,
+                        )
+                        if m and m.group(1).lower() in existing_tables:
+                            continue
+                        conn.execute(ddl)
+                    self._ensure_column_migrations(conn)
+                _PG_SCHEMA_INITIALIZED.add(pg_key)
+            return
+
         with self._conn() as conn:
             for ddl in _SCHEMA_STATEMENTS:
                 conn.execute(ddl)
@@ -629,10 +759,17 @@ class Database:
             ("daily_plan_items", "item_status", "TEXT NOT NULL DEFAULT 'unscheduled'"),
         )
         if self._is_postgres:
+            existing_cols: set[tuple[str, str]] = {
+                (str(r["table_name"]).lower(), str(r["column_name"]).lower())
+                for r in conn.execute(
+                    "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+                ).fetchall()
+            }
             for table, column, ddl_type in migrations:
-                conn.execute(
-                    f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl_type}"
-                )
+                if (table.lower(), column.lower()) not in existing_cols:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl_type}"
+                    )
         else:
             existing_by_table: dict[str, set[str]] = {}
             for table, column, ddl_type in migrations:

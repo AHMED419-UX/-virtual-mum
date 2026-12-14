@@ -1,5 +1,5 @@
 // Self-cleaning replacement for legacy flutter_service_worker.js so browsers stuck on an older
-// cached build immediately clear old Flutter caches, unregister the stale worker, and reload fresh assets.
+// cached build clear old Flutter caches and unregister the stale worker without forcing page reloads.
 self.addEventListener('install', function () {
   self.skipWaiting();
 });
@@ -17,15 +17,6 @@ self.addEventListener('activate', function (event) {
       } catch (_) {}
       try {
         await self.registration.unregister();
-      } catch (_) {}
-      try {
-        var allClients = await self.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true,
-        });
-        for (var i = 0; i < allClients.length; i++) {
-          allClients[i].navigate(allClients[i].url);
-        }
       } catch (_) {}
     })()
   );

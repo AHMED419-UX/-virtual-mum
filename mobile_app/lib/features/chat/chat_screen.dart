@@ -106,6 +106,12 @@ class _ChatScreenState extends State<ChatScreen> {
   CrisisSupportCard? _activeCrisisCard;
   final List<_QueuedChatItem> _sendQueue = [];
   int _reqSeq = 0;
+  int _historyLoadGen = 0;
+  String? _activeStreamMsgId;
+  ApiCancelToken? _activeStreamCancel;
+  final ValueNotifier<String> _streamingText = ValueNotifier<String>('');
+  int _lastStreamUiMs = 0;
+  int _lastScrollMs = 0;
   FocusSessionController? _ownedFocusController;
 
   FocusSessionController get _effectiveFocusController =>
@@ -176,6 +182,8 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     widget.clearSignal?.removeListener(_onExternalClear);
+    _activeStreamCancel?.cancel();
+    _streamingText.dispose();
     _stopWaitingTimers();
     _recordingTimer?.cancel();
     cancelVoiceRecording();
@@ -184,6 +192,17 @@ class _ChatScreenState extends State<ChatScreen> {
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _cancelActiveTurn() {
+    _activeStreamCancel?.cancel();
+    _stopWaitingTimers();
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _takingLong = false;
+      _sendQueue.clear();
+    });
   }
 
   void _startWaitingTimers() {
@@ -211,9 +230,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _loadHistory() async {
+    final gen = ++_historyLoadGen;
     try {
       final msgs = await widget.apiClient.getMessages(widget.user.id);
-      if (mounted) {
+      if (mounted && gen == _historyLoadGen) {
         setState(() {
           _messages
             ..clear()
@@ -222,7 +242,9 @@ class _ChatScreenState extends State<ChatScreen> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingHistory = false);
+      if (mounted && gen == _historyLoadGen) {
+        setState(() => _loadingHistory = false);
+      }
     }
   }
 
@@ -251,7 +273,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تغيير النمط: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تغيير النمط.'))),
         );
       }
     } finally {
@@ -317,7 +339,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المحادثة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف المحادثة.'))),
         );
       }
     }
@@ -543,7 +565,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر اختيار الصورة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر اختيار الصورة.'))),
         );
       }
     }
@@ -729,7 +751,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     if (res != 'OK' && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذر النطق الصوتي: $res')),
+        const SnackBar(content: Text('تعذر تشغيل النطق الصوتي في هذا المتصفح.')),
       );
     }
   }
@@ -813,6 +835,9 @@ class _ChatScreenState extends State<ChatScreen> {
     _startWaitingTimers();
     _scrollToBottom();
 
+    final cancelToken = ApiCancelToken();
+    _activeStreamCancel = cancelToken;
+
     try {
       ChatTurnResult? res;
       final canStream = imageB64 == null && voiceAudio == null;
@@ -820,6 +845,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
       if (canStream) {
         final buf = StringBuffer();
+        _streamingText.value = '';
+        _lastStreamUiMs = 0;
         try {
           await for (final ev in widget.apiClient.streamChat(
             userId: widget.user.id,
@@ -827,45 +854,48 @@ class _ChatScreenState extends State<ChatScreen> {
             isIncognito: _incognito,
             notificationsReady: _hasNotificationChannel,
             clientRequestId: item.clientRequestId,
+            cancelToken: cancelToken,
           )) {
-            if (!mounted) return;
+            if (!mounted || cancelToken.isCancelled) break;
             if (ev.type == 'delta' && (ev.textChunk ?? '').isNotEmpty) {
               buf.write(ev.textChunk);
+              final nowMs = DateTime.now().millisecondsSinceEpoch;
               if (streamMsgId == null) {
                 _stopWaitingTimers();
-                streamMsgId = 'stream-${DateTime.now().millisecondsSinceEpoch}';
+                streamMsgId = 'stream-$nowMs';
+                _activeStreamMsgId = streamMsgId;
+                _streamingText.value = buf.toString();
+                _lastStreamUiMs = nowMs;
                 setState(() {
                   _takingLong = false;
                   _messages.add(
                     ChatMessageModel(
                       id: streamMsgId!,
                       role: 'assistant',
-                      content: buf.toString(),
+                      content: '',
                       isIncognito: _incognito,
                       createdAt: DateTime.now().toIso8601String(),
                     ),
                   );
                 });
-              } else {
-                setState(() {
-                  final idx = _messages.indexWhere((m) => m.id == streamMsgId);
-                  if (idx >= 0) {
-                    _messages[idx] = ChatMessageModel(
-                      id: streamMsgId!,
-                      role: 'assistant',
-                      content: buf.toString(),
-                      isIncognito: _incognito,
-                      createdAt: _messages[idx].createdAt,
-                    );
-                  }
-                });
+                _scrollToBottom(throttled: true);
+              } else if (nowMs - _lastStreamUiMs >= 100) {
+                _lastStreamUiMs = nowMs;
+                _streamingText.value = buf.toString();
+                _scrollToBottom(throttled: true);
               }
-              _scrollToBottom();
             } else if (ev.type == 'done' && ev.doneResult != null) {
+              _streamingText.value = buf.toString();
               res = ev.doneResult;
             }
           }
-        } catch (_) {
+          if (streamMsgId != null && res == null) {
+            _streamingText.value = buf.toString();
+          }
+        } catch (e) {
+          if (cancelToken.isCancelled || e is ApiCancelledException) {
+            rethrow;
+          }
           // If stream fails before receiving text chunks, fall back transparently to /chat
           if (streamMsgId == null) {
             res = null;
@@ -875,6 +905,9 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
 
+      if (cancelToken.isCancelled) {
+        throw ApiCancelledException();
+      }
       res ??= await widget.apiClient.sendChat(
         userId: widget.user.id,
         message: text,
@@ -886,6 +919,9 @@ class _ChatScreenState extends State<ChatScreen> {
         audioBase64: voiceAudio?.base64Data,
         audioMimeType: voiceAudio?.mimeType,
       );
+      if (cancelToken.isCancelled) {
+        throw ApiCancelledException();
+      }
 
       final activeTurnReminders = [
         ...res.createdReminders,
@@ -961,17 +997,52 @@ class _ChatScreenState extends State<ChatScreen> {
         });
         _scrollToBottom();
       }
+    } on ApiCancelledException {
+      _stopWaitingTimers();
+      if (mounted) {
+        setState(() {
+          if (_controller.text.trim().isEmpty &&
+              text.isNotEmpty &&
+              _streamingText.value.trim().isEmpty) {
+            _controller.text = text;
+          }
+          if (_activeStreamMsgId != null) {
+            final idx = _messages.indexWhere((m) => m.id == _activeStreamMsgId);
+            if (idx >= 0) {
+              final partial = _streamingText.value.trim();
+              if (partial.isEmpty) {
+                _messages.removeAt(idx);
+              } else {
+                _messages[idx] = ChatMessageModel(
+                  id: _messages[idx].id,
+                  role: 'assistant',
+                  content: '$partial\n\n(تم إيقاف البث)',
+                  isIncognito: _incognito,
+                  createdAt: _messages[idx].createdAt,
+                );
+              }
+            }
+          }
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
           if (_controller.text.trim().isEmpty && text.isNotEmpty) {
             _controller.text = text;
           }
+          if (_activeStreamMsgId != null) {
+            final idx = _messages.indexWhere((m) => m.id == _activeStreamMsgId);
+            if (idx >= 0 && _streamingText.value.trim().isEmpty) {
+              _messages.removeAt(idx);
+            }
+          }
           _messages.add(
             ChatMessageModel(
               id: 'err-${DateTime.now().millisecondsSinceEpoch}',
               role: 'assistant',
-              content: 'تعذر إرسال الرسالة، تم الاحتفاظ بنصك للمحاولة مرة أخرى ($e).',
+              content:
+                  '${friendlyUiError(e, fallback: 'تعذر إرسال الرسالة، حاول مرة أخرى.')}\nتم الاحتفاظ بنصك للمحاولة مرة أخرى.',
               isIncognito: true,
               createdAt: DateTime.now().toIso8601String(),
               sendFailed: true,
@@ -984,12 +1055,17 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } finally {
       _stopWaitingTimers();
+      if (_activeStreamCancel == cancelToken) {
+        _activeStreamCancel = null;
+      }
+      _activeStreamMsgId = null;
       if (mounted) {
+        final hasQueued = !cancelToken.isCancelled && _sendQueue.isNotEmpty;
         setState(() {
           _sending = false;
           _takingLong = false;
         });
-        if (_sendQueue.isNotEmpty) {
+        if (hasQueued) {
           final next = _sendQueue.removeAt(0);
           unawaited(_dispatchTurn(next));
         }
@@ -997,12 +1073,19 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool throttled = false}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (throttled && nowMs - _lastScrollMs < 180) return;
+    _lastScrollMs = nowMs;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      if (throttled) {
+        _scrollController.jumpTo(maxExtent);
+      } else {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 250),
+          maxExtent,
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
       }
@@ -1213,7 +1296,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تعديل التذكير: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تعديل التذكير.'))),
         );
       }
     }
@@ -1254,7 +1337,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إلغاء التذكير: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إلغاء التذكير.'))),
         );
       }
     }
@@ -1696,17 +1779,21 @@ class _ChatScreenState extends State<ChatScreen> {
                               takingLong: _takingLong,
                               tipText: _kWaitingTipsAndFacts[_tipIndex],
                               maxWidth: bubbleMaxWidth,
+                              onCancel: _cancelActiveTurn,
                             ),
                           );
                         }
                         final msg = _messages[idx];
                         final isUser = msg.role == 'user';
-                        final canCollapse = _isLongAssistantReply(msg);
+                        final isStreamingMsg = msg.id == _activeStreamMsgId;
+                        final canCollapse =
+                            !isStreamingMsg && _isLongAssistantReply(msg);
                         final isExpanded = _expandedMsgIds.contains(msg.id);
                         final displayedText = (canCollapse && !isExpanded)
                             ? _buildShortPreview(msg.content)
                             : msg.content;
                         return RepaintBoundary(
+                          key: ValueKey(msg.id),
                           child: Align(
                             alignment: isUser
                                 ? AlignmentDirectional.centerEnd
@@ -1750,7 +1837,19 @@ class _ChatScreenState extends State<ChatScreen> {
                                         ),
                                       ),
                                     ),
-                                  _FormattedChatText(content: displayedText),
+                                  isStreamingMsg
+                                      ? ValueListenableBuilder<String>(
+                                          valueListenable: _streamingText,
+                                          builder: (context, liveText, _) =>
+                                              Text(
+                                                liveText,
+                                                style: TextStyle(
+                                                  height: 1.45,
+                                                  color: AppTheme.cream.withValues(alpha: 0.95),
+                                                ),
+                                              ),
+                                        )
+                                      : _FormattedChatText(content: displayedText),
                                   if (canCollapse)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 6),
@@ -2518,7 +2617,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           } catch (e) {
                             if (mounted) {
                               messenger.showSnackBar(
-                                SnackBar(content: Text('تعذر حفظ الخطة: $e')),
+                                SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ الخطة.'))),
                               );
                             }
                           }
@@ -2619,7 +2718,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     } catch (e) {
                       if (mounted) {
                         messenger.showSnackBar(
-                          SnackBar(content: Text('تعذر تأكيد التكرار: $e')),
+                          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تأكيد التكرار.'))),
                         );
                       }
                     }
@@ -2741,7 +2840,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     } catch (e) {
                       if (mounted) {
                         messenger.showSnackBar(
-                          SnackBar(content: Text('تعذر حفظ التفضيل: $e')),
+                          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ التفضيل.'))),
                         );
                       }
                     }
@@ -2768,11 +2867,13 @@ class _TypingIndicatorBubble extends StatefulWidget {
   final bool takingLong;
   final String tipText;
   final double maxWidth;
+  final VoidCallback? onCancel;
 
   const _TypingIndicatorBubble({
     required this.takingLong,
     required this.tipText,
     required this.maxWidth,
+    this.onCancel,
   });
 
   @override
@@ -2817,8 +2918,10 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 AnimatedBuilder(
                   animation: _anim,
@@ -2846,11 +2949,20 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
                     );
                   },
                 ),
-                const SizedBox(width: 8),
                 const Text(
                   'بيكتبلك...',
                   style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
                 ),
+                if (widget.onCancel != null)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      foregroundColor: AppTheme.mutedText,
+                    ),
+                    onPressed: widget.onCancel,
+                    child: const Text('إلغاء الطلب', style: TextStyle(fontSize: 11.5)),
+                  ),
               ],
             ),
             if (widget.takingLong) ...[
@@ -2889,12 +3001,16 @@ class _FormattedChatText extends StatelessWidget {
 
   const _FormattedChatText({required this.content});
 
+  static final RegExp _headingRe = RegExp(r'^\s{0,3}#{1,6}\s+');
+  static final RegExp _bulletRe = RegExp(r'^\s*[-*]\s+');
+  static final RegExp _boldRe = RegExp(r'\*\*(.+?)\*\*', dotAll: true);
+
   static String _normalizeMarkdownLines(String raw) {
     final lines = raw.split('\n');
     final out = <String>[];
     for (final line in lines) {
-      var trimmed = line.replaceFirst(RegExp(r'^\s{0,3}#{1,6}\s+'), '');
-      trimmed = trimmed.replaceFirst(RegExp(r'^\s*[-*]\s+'), '• ');
+      var trimmed = line.replaceFirst(_headingRe, '');
+      trimmed = trimmed.replaceFirst(_bulletRe, '• ');
       out.add(trimmed);
     }
     return out.join('\n');
@@ -2902,9 +3018,8 @@ class _FormattedChatText extends StatelessWidget {
 
   static List<TextSpan> _parseBoldSpans(String text, TextStyle baseStyle) {
     final spans = <TextSpan>[];
-    final pattern = RegExp(r'\*\*(.+?)\*\*', dotAll: true);
     int lastEnd = 0;
-    for (final match in pattern.allMatches(text)) {
+    for (final match in _boldRe.allMatches(text)) {
       if (match.start > lastEnd) {
         spans.add(TextSpan(text: text.substring(lastEnd, match.start)));
       }

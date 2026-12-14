@@ -19,6 +19,7 @@ class FocusSessionController extends ChangeNotifier {
   FocusSessionModel? _activeSession;
   bool _busy = false;
   int _displaySeconds = 0;
+  final ValueNotifier<int> remainingSecondsNotifier = ValueNotifier<int>(0);
   Timer? _ticker;
   bool _disposed = false;
 
@@ -106,13 +107,16 @@ class FocusSessionController extends ChangeNotifier {
   void _recomputeDisplay() {
     if (_activeSession == null) {
       _displaySeconds = 0;
+      remainingSecondsNotifier.value = 0;
       return;
     }
     _displaySeconds = _activeSession!.computeLiveRemainingSeconds();
+    remainingSecondsNotifier.value = _displaySeconds;
   }
 
   void _syncTicker() {
     _ticker?.cancel();
+    _ticker = null;
     if (_activeSession == null || _activeSession!.status != 'active') {
       return;
     }
@@ -121,11 +125,12 @@ class FocusSessionController extends ChangeNotifier {
       final nextSec = _activeSession!.computeLiveRemainingSeconds();
       if (nextSec != _displaySeconds) {
         _displaySeconds = nextSec;
-        if (!_disposed) notifyListeners();
+        remainingSecondsNotifier.value = nextSec;
       }
       if (nextSec <= 0) {
         _ticker?.cancel();
         _ticker = null;
+        if (!_disposed) notifyListeners();
       }
     });
   }
@@ -264,8 +269,6 @@ class FocusActiveBanner extends StatelessWidget {
         final sess = controller.activeSession;
         if (sess == null) return const SizedBox.shrink();
         final secs = controller.displaySeconds;
-        final minsStr = (secs ~/ 60).toString().padLeft(2, '0');
-        final secsStr = (secs % 60).toString().padLeft(2, '0');
         final isPaused = sess.status == 'paused';
         final isFinished = secs <= 0 && !isPaused;
         final accent = isFinished
@@ -327,13 +330,20 @@ class FocusActiveBanner extends StatelessWidget {
                             color: AppTheme.midnight.withValues(alpha: 0.85),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Text(
-                            '$minsStr:$secsStr',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 12.5,
-                              color: accent,
-                            ),
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: controller.remainingSecondsNotifier,
+                            builder: (context, liveSecs, _) {
+                              final mm = (liveSecs ~/ 60).toString().padLeft(2, '0');
+                              final ss = (liveSecs % 60).toString().padLeft(2, '0');
+                              return Text(
+                                '$mm:$ss',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                  color: accent,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       const SizedBox(width: 4),
@@ -1058,8 +1068,6 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
       builder: (context, _) {
         final sess = widget.focusController.activeSession;
         final secs = widget.focusController.displaySeconds;
-        final minsStr = (secs ~/ 60).toString().padLeft(2, '0');
-        final secsStr = (secs % 60).toString().padLeft(2, '0');
 
         return SafeArea(
           child: Padding(
@@ -1209,15 +1217,24 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                             ),
                           ],
                           const SizedBox(height: 14),
-                          Text(
-                            '$minsStr:$secsStr',
-                            style: TextStyle(
-                              fontSize: 44,
-                              fontWeight: FontWeight.w900,
-                              color: secs <= 0 && sess.status == 'active'
-                                  ? AppTheme.amberGlow
-                                  : AppTheme.teal,
-                            ),
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                widget.focusController.remainingSecondsNotifier,
+                            builder: (context, liveSecs, _) {
+                              final mm = (liveSecs ~/ 60).toString().padLeft(2, '0');
+                              final ss = (liveSecs % 60).toString().padLeft(2, '0');
+                              final finished = liveSecs <= 0 && sess.status == 'active';
+                              return Text(
+                                '$mm:$ss',
+                                style: TextStyle(
+                                  fontSize: 44,
+                                  fontWeight: FontWeight.w900,
+                                  color: finished
+                                      ? AppTheme.amberGlow
+                                      : AppTheme.teal,
+                                ),
+                              );
+                            },
                           ),
                           const SizedBox(height: 6),
                           Text(

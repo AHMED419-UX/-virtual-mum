@@ -120,6 +120,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   bool _speakingBrief = false;
   bool _loadingBriefVoice = false;
   String? _milestoneBanner;
+  int _allLoadGen = 0;
+  int _planLoadGen = 0;
 
   static const _moodOptions = [
     ('happy', '😊 سعيد'),
@@ -467,7 +469,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
       }
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(SnackBar(content: Text('تعذر نقل المهمة: $e')));
+        messenger.showSnackBar(
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر نقل المهمة، حاول مرة أخرى.'))),
+        );
       }
     }
   }
@@ -523,13 +527,14 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   }
 
   Future<void> _loadDailyPlanOnly(DateTime targetDate) async {
+    final gen = ++_planLoadGen;
     if (mounted) setState(() => _loadingPlan = true);
     try {
       final res = await widget.apiClient.getDailyPlan(
         widget.user.id,
         planDate: _formatDateIso(targetDate),
       );
-      if (mounted) {
+      if (mounted && gen == _planLoadGen) {
         setState(() {
           _selectedPlanDate = targetDate;
           _savedPlanItems = res.items;
@@ -539,7 +544,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingPlan = false);
+      if (mounted && gen == _planLoadGen) setState(() => _loadingPlan = false);
     }
   }
 
@@ -606,7 +611,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حفظ القائمة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ القائمة.'))),
         );
       }
     } finally {
@@ -717,7 +722,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حفظ إعدادات الصلاة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ إعدادات الصلاة.'))),
         );
       }
     } finally {
@@ -1156,6 +1161,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   }
 
   Future<void> _loadAll() async {
+    final gen = ++_allLoadGen;
     try {
       final dateStr = _formatDateIso(_selectedPlanDate);
       final pushFuture =
@@ -1174,7 +1180,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             .catchError((_) => null),
         pushFuture,
       ]);
-      if (mounted) {
+      if (mounted && gen == _allLoadGen) {
         final plan = results[4] as DailyPlanDayModel;
         final prayer = results[5] as PrayerScheduleModel?;
         final pushSt = results[6] as Map<String, dynamic>;
@@ -1200,7 +1206,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _allLoadGen) setState(() => _loading = false);
     }
   }
 
@@ -1223,7 +1229,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر الحفظ: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر الحفظ.'))),
         );
       }
     } finally {
@@ -1242,7 +1248,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إضافة العادة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إضافة العادة.'))),
         );
       }
     } finally {
@@ -1461,7 +1467,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                 } catch (e) {
                                   if (mounted) {
                                     messenger.showSnackBar(
-                                      SnackBar(content: Text('تعذر تسجيل العادة: $e')),
+                                      SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تسجيل العادة.'))),
                                     );
                                   }
                                 }
@@ -1478,7 +1484,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                           } catch (e) {
                             if (mounted) {
                               messenger.showSnackBar(
-                                SnackBar(content: Text('تعذر حذف العادة: $e')),
+                                SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف العادة.'))),
                               );
                             }
                           }

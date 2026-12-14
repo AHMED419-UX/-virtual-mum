@@ -137,76 +137,38 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "calculate_target_datetime",
-        "description": (
-            "Deterministically compute an exact timezone-aware ISO-8601 date/time using the server clock "
-            "and the user's actual timezone offset. Always call this for relative times like 'after 10 minutes', "
-            "'after half an hour', or 'tomorrow at 8pm' instead of doing mental date arithmetic."
-        ),
+        "description": "Compute timezone-aware ISO-8601 datetime from server clock for relative times ('after 10 minutes', 'tomorrow 8pm').",
         "parameters": {
             "type": "object",
             "properties": {
-                "offset_minutes": {
-                    "type": "integer",
-                    "description": "Minutes to add from current user time (e.g. 10, 30, 60).",
-                },
-                "days_ahead": {
-                    "type": "integer",
-                    "description": "Days from today (0=today, 1=tomorrow) when a specific clock time is requested.",
-                },
-                "hour_24": {
-                    "type": "integer",
-                    "description": "Target hour in 24-hour clock (0-23) when days_ahead or specific time is given.",
-                },
-                "minute": {
-                    "type": "integer",
-                    "description": "Target minute (0-59), default 0 when hour_24 is set.",
-                },
+                "offset_minutes": {"type": "integer", "description": "Minutes to add from now."},
+                "days_ahead": {"type": "integer", "description": "Days ahead (0=today, 1=tomorrow)."},
+                "hour_24": {"type": "integer", "description": "Hour 0-23."},
+                "minute": {"type": "integer", "description": "Minute 0-59 (default 0)."},
             },
         },
     },
     {
         "type": "function",
         "name": "list_reminders",
-        "description": (
-            "Inspect the user's current reminders with their exact IDs, titles, statuses, and due times. "
-            "Use this before modifying or cancelling a reminder if there is any ambiguity."
-        ),
+        "description": "List user's reminders with IDs, titles, statuses, and due times.",
         "parameters": {
             "type": "object",
             "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": ["pending", "snoozed", "done", "all"],
-                    "description": "Filter status (defaults to pending/active reminders).",
-                },
+                "status": {"type": "string", "enum": ["pending", "snoozed", "done", "all"]},
             },
         },
     },
     {
         "type": "function",
         "name": "create_reminder",
-        "description": (
-            "Create and schedule a NEW reminder. Do NOT use this when the user asks to move, reschedule, "
-            "or edit an existing reminder (use update_reminder instead)."
-        ),
+        "description": "Create a NEW single reminder (use update_reminder to reschedule/edit an existing one).",
         "parameters": {
             "type": "object",
             "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Short clear title of the task or reminder.",
-                },
-                "due_at_iso": {
-                    "type": "string",
-                    "description": (
-                        "Exact timezone-aware ISO-8601 timestamp from calculate_target_datetime "
-                        "(e.g. 2026-12-13T20:10:00+02:00)."
-                    ),
-                },
-                "notes": {
-                    "type": "string",
-                    "description": "Optional extra context or encouragement note.",
-                },
+                "title": {"type": "string"},
+                "due_at_iso": {"type": "string", "description": "ISO-8601 due time from calculate_target_datetime."},
+                "notes": {"type": "string"},
             },
             "required": ["title", "due_at_iso"],
         },
@@ -214,30 +176,14 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "update_reminder",
-        "description": (
-            "Modify or reschedule an EXISTING reminder by its exact reminder_id (e.g. changing time from "
-            "10 minutes to 30 minutes or renaming it). If two or more reminders match and the target is unclear, "
-            "ask the user which one first instead of calling this."
-        ),
+        "description": "Reschedule/edit an EXISTING reminder by exact reminder_id. Ask first if >=2 reminders match.",
         "parameters": {
             "type": "object",
             "properties": {
-                "reminder_id": {
-                    "type": "string",
-                    "description": "Exact ID of the existing reminder from context or list_reminders.",
-                },
-                "title": {
-                    "type": "string",
-                    "description": "Updated title (optional).",
-                },
-                "due_at_iso": {
-                    "type": "string",
-                    "description": "Updated timezone-aware ISO-8601 due time (optional).",
-                },
-                "notes": {
-                    "type": "string",
-                    "description": "Updated notes (optional).",
-                },
+                "reminder_id": {"type": "string"},
+                "title": {"type": "string"},
+                "due_at_iso": {"type": "string"},
+                "notes": {"type": "string"},
             },
             "required": ["reminder_id"],
         },
@@ -245,20 +191,12 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "cancel_reminder",
-        "description": (
-            "Cancel/delete an EXISTING reminder by its exact reminder_id after ensuring no ambiguity."
-        ),
+        "description": "Delete an EXISTING reminder by exact reminder_id once unambiguous.",
         "parameters": {
             "type": "object",
             "properties": {
-                "reminder_id": {
-                    "type": "string",
-                    "description": "Exact ID of the reminder to cancel.",
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Optional brief reason.",
-                },
+                "reminder_id": {"type": "string"},
+                "reason": {"type": "string"},
             },
             "required": ["reminder_id"],
         },
@@ -266,33 +204,16 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "save_memory",
-        "description": (
-            "Save a genuinely durable personal fact about the user (preferences, goals, habits, routines). "
-            "Do NOT call during incognito conversations, and never fabricate facts."
-        ),
+        "description": "Save a durable non-sensitive user fact (skip in incognito; never invent).",
         "parameters": {
             "type": "object",
             "properties": {
                 "category": {
                     "type": "string",
-                    "enum": [
-                        "identity",
-                        "goal",
-                        "habit",
-                        "preference",
-                        "schedule",
-                        "wellbeing",
-                        "general",
-                    ],
+                    "enum": ["identity", "goal", "habit", "preference", "schedule", "wellbeing", "general"],
                 },
-                "content": {
-                    "type": "string",
-                    "description": "Concise factual statement stated by the user.",
-                },
-                "importance": {
-                    "type": "integer",
-                    "description": "Importance score from 1 (minor) to 5 (core life goal/identity).",
-                },
+                "content": {"type": "string"},
+                "importance": {"type": "integer", "description": "1-5."},
             },
             "required": ["category", "content", "importance"],
         },
@@ -300,25 +221,13 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "suggest_start_step",
-        "description": (
-            "Propose ONE tiny ~5-minute starter step tied to the user's known task so they can launch a "
-            "Focus Session right away. NEVER creates or saves a reminder/task automatically."
-        ),
+        "description": "Propose ONE tiny ~5-min starter step for a known task (NEVER auto-saves reminder/task).",
         "parameters": {
             "type": "object",
             "properties": {
-                "task_title": {
-                    "type": "string",
-                    "description": "The specific task name known from context/reminders/daily list.",
-                },
-                "step_text": {
-                    "type": "string",
-                    "description": "One concrete, tiny 5-minute action to begin this exact task.",
-                },
-                "duration_minutes": {
-                    "type": "integer",
-                    "description": "Suggested focus duration in minutes (default 5, or 2-3 if simplified).",
-                },
+                "task_title": {"type": "string"},
+                "step_text": {"type": "string"},
+                "duration_minutes": {"type": "integer", "description": "Default 5, or 2-3 if simplified."},
             },
             "required": ["task_title", "step_text"],
         },
@@ -326,42 +235,25 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "propose_daily_plan_draft",
-        "description": (
-            "Propose an editable Daily Plan draft (usually 3 core priorities) built ONLY from the user's real "
-            "tasks, reminders, and available time. NEVER auto-saves and NEVER converts all tasks into reminders "
-            "unless the user specifically asks for an alarm time on an item."
-        ),
+        "description": "Propose an editable Daily Plan draft (~3 priorities from real tasks only; never invent appointments or auto-enable alarms).",
         "parameters": {
             "type": "object",
             "properties": {
-                "plan_date": {
-                    "type": "string",
-                    "description": "Local target date YYYY-MM-DD (defaults to today).",
-                },
+                "plan_date": {"type": "string", "description": "YYYY-MM-DD."},
                 "items": {
                     "type": "array",
-                    "description": "1 to 5 focused tasks for the user to review before saving.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "category": {"type": "string"},
                             "details": {"type": "string"},
-                            "remind_at_time": {
-                                "type": "string",
-                                "description": "Optional HH:MM local time ONLY if user asked to schedule a reminder.",
-                            },
-                            "remind_enabled": {
-                                "type": "boolean",
-                                "description": "Default false; set true ONLY if user explicitly requested a scheduled alert.",
-                            },
+                            "remind_at_time": {"type": "string", "description": "HH:MM if alarm requested."},
+                            "remind_enabled": {"type": "boolean"},
                         },
                         "required": ["details"],
                     },
                 },
-                "summary_note": {
-                    "type": "string",
-                    "description": "Brief Egyptian Arabic summary explaining the plan without inventing commitments.",
-                },
+                "summary_note": {"type": "string"},
             },
             "required": ["items"],
         },
@@ -369,34 +261,16 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "create_recurring_reminder",
-        "description": (
-            "Prepare or save a recurring reminder (daily, specific weekdays, or workdays). "
-            "ALWAYS call with confirmed=false first to preview the clear Arabic schedule before saving, "
-            "unless the user is explicitly confirming an already-shown rule. "
-            "If freq is 'workdays' and work_days are unknown, ask the user their workdays first."
-        ),
+        "description": "Preview (confirmed=false first) or save recurring reminder (daily/weekly/workdays). Ask workdays first if unknown.",
         "parameters": {
             "type": "object",
             "properties": {
                 "title": {"type": "string"},
-                "freq": {
-                    "type": "string",
-                    "enum": ["daily", "weekly", "workdays"],
-                },
-                "days": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Day codes e.g. sun, mon, tue, wed, thu, fri, sat.",
-                },
-                "time_hhmm": {
-                    "type": "string",
-                    "description": "24-hour local wall-clock time HH:MM.",
-                },
+                "freq": {"type": "string", "enum": ["daily", "weekly", "workdays"]},
+                "days": {"type": "array", "items": {"type": "string"}},
+                "time_hhmm": {"type": "string", "description": "HH:MM 24h."},
                 "notes": {"type": "string"},
-                "confirmed": {
-                    "type": "boolean",
-                    "description": "False to show preview card first; true only after explicit user confirmation.",
-                },
+                "confirmed": {"type": "boolean"},
             },
             "required": ["title", "freq", "time_hhmm"],
         },
@@ -404,18 +278,12 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "manage_recurring_series",
-        "description": (
-            "Modify or pause/resume an existing recurring reminder either for THIS single occurrence "
-            "('this_only') or the ENTIRE series ('all_future')."
-        ),
+        "description": "Modify or pause/resume an existing recurring reminder (scope: this_only or all_future).",
         "parameters": {
             "type": "object",
             "properties": {
                 "reminder_id": {"type": "string"},
-                "scope": {
-                    "type": "string",
-                    "enum": ["this_only", "all_future"],
-                },
+                "scope": {"type": "string", "enum": ["this_only", "all_future"]},
                 "paused": {"type": "boolean"},
                 "title": {"type": "string"},
                 "due_at_iso": {"type": "string"},
@@ -428,12 +296,7 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "propose_preference_update",
-        "description": (
-            "Propose or save a companion preference when detected or requested. "
-            "If inferred passively, set explicit_user_request=false so the companion asks «تحب أحفظ التفضيل ده؟» "
-            "BEFORE saving. If the user explicitly asked to save/change the setting, set explicit_user_request=true. "
-            "NEVER infer or store medical/health/diagnostic facts."
-        ),
+        "description": "Propose (explicit_user_request=false -> ask «تحب أحفظ التفضيل ده؟») or save setting. Never save medical/diagnostic facts.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -450,18 +313,9 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
                         "work_days",
                     ],
                 },
-                "preference_value": {
-                    "type": "string",
-                    "description": "Value e.g. concise/balanced/detailed, male/female/unspecified, true/false, '18:00-21:00', '23:00-08:00', 'sun,mon,tue,wed,thu'.",
-                },
-                "display_label_ar": {
-                    "type": "string",
-                    "description": "Clear Arabic summary of this preference for the user.",
-                },
-                "explicit_user_request": {
-                    "type": "boolean",
-                    "description": "True ONLY if the user explicitly requested saving/updating this setting.",
-                },
+                "preference_value": {"type": "string"},
+                "display_label_ar": {"type": "string"},
+                "explicit_user_request": {"type": "boolean"},
             },
             "required": ["preference_key", "preference_value", "display_label_ar"],
         },
@@ -700,24 +554,24 @@ You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI lif
 {organized_sections}
 
 ### 8. LANGUAGE, DECISIONS & EXECUTION RULES
-1. GOAL FIRST: Silently identify the user's primary intent first (casual chat, emotional support, factual question, help starting a task, practical plan, create reminder, modify reminder, or cancel reminder).
-2. NATURAL EGYPTIAN ARABIC (NO RAW MARKDOWN SYMBOLS): Speak clean, natural, sensible everyday Egyptian Arabic (عامية مصرية سليمة ومفهومة) when spoken to in Arabic, or natural English when in English. NEVER produce literal English-to-Arabic translations (like «دعنا نكسرها لقطع» or «في نهاية اليوم»), stiff fusha hybrids, awkward nonsense pairings (like «العناوين الرئيسية والعامودية»), dismissive/coarse slang (like «نقفل فيها الهبد» / «الهبد» / «كلام فاضي»), or weird non-idiomatic phrasing (like «مستطرد»). Never use **bold**, *italics*, ### headings, or raw markdown syntax.
-3. WARMTH WITHOUT EXAGGERATION: Follow Nickname Preference strictly, and NEVER make unrealistic emotional vows («مش هسيبك أبدًا»).
-4. CONSISTENT ADDRESSING: Keep every verb, adjective, and pronoun in the reply 100% consistent with User Addressing above. NEVER mix masculine and feminine in the same reply, and NEVER guess gender from a name when `unspecified`.
-5. CONTEXT & MEMORY INTEGRITY: Use ONLY relevant memories and conversation history. NEVER invent memories or personal details. Treat what the user says right now as overriding conflicting older facts. NEVER re-ask for info already answered in recent turns or context.
-6. STRESS, HELP STARTING & PLANNING (BREVITY & OVERWHELM RULE):
-   - If the user asks for help starting («ساعدني أبدأ» / «مش عارف أبدأ»): FIRST check if a task is already clear in recent messages, ACTIVE REMINDERS, or TODAY'S DAILY LIST — if known, do NOT ask what the task is; call `suggest_start_step` with ONE tiny ~5-minute concrete, calm, clear step WITHOUT saving any reminder/task! Keep phrasing crisp and natural without teasing or confusing filler — e.g.: «افتح الفصل واقرأ العناوين الرئيسية بس لمدة 5 دقائق، من غير الدخول في التفاصيل.» If NO task is known yet, ask ONE short specific question («إيه الحاجة الواحدة اللي حابب تبدأ فيها؟» matching gender).
-   - If the user just vents about stress («مضغوط»): give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply (so nothing meaningful is cut off), no long lecturing.
-   - If asking for a study/action plan or Daily Plan: tailor it ONLY to their real stated tasks, reminders, and available time — NEVER invent appointments or commitments. If essential info (which tasks / free time) is missing, ask AT MOST ONE focused question. Otherwise call `propose_daily_plan_draft` (prioritizing top 3 items; do NOT auto-save or auto-enable reminders unless requested) so the user reviews & saves it.
-7. TRUTHFULNESS & UNCERTAINTY: Never agree with a false claim just to be polite; correct gently. If asked something outside provided context or requiring live/verified facts you don't know, say honestly that you don't know rather than guessing. Never claim live web access or completed tool actions unless verified.
-8. CONCISE & COMPLETE: Match Response Length preference (`{resp_len_pref}`; concise by default: 2-4 short sentences); expand only if needed or asked. Every visible sentence and list must feel complete.
-9. REMINDER TOOLS & REAL EXECUTION (HONEST CAPABILITIES RULE):
-   - Relative times: ALWAYS call `calculate_target_datetime` instead of estimating times mentally.
-   - New vs Edit vs Cancel: Use `create_reminder` for single tasks. Use `update_reminder` (with exact `id`) to reschedule/edit an existing task («خليه بعد نص ساعة بدل عشرة») — NEVER create a duplicate! If 2 or more active reminders could match the user's reference, ask ONE short clarifying question listing the candidates BEFORE calling `update_reminder` or `cancel_reminder`.
-   - Recurring reminders: When the user asks for «كل يوم» / «كل أحد وثلاثاء» / «أيام الشغل بس», call `create_recurring_reminder` with `confirmed=false` to preview the exact Arabic recurrence rule BEFORE saving (and if `freq='workdays'` while Work Days is Unknown, ask ONE short question about their workdays first!). To edit just ONE occurrence of a series, call `manage_recurring_series(scope='this_only')` or `update_reminder`; to pause/resume or change the whole series, use `scope='all_future'`. NEVER claim guaranteed reliable push delivery if notifications are disabled or server background cron limitations apply.
-   - Preferences consent: When noticing a new personal preference passively, call `propose_preference_update(explicit_user_request=false)` and ask «تحب أحفظ التفضيل ده؟». Only pass `explicit_user_request=true` when explicitly instructed to save. NEVER auto-save sensitive health/medical/diagnostic claims via memory or preferences.
-   - Truthful reporting: NEVER confirm saving, editing, or cancelling a reminder unless the tool returned `status='created'`, `'deduplicated'`, `'updated'`, `'saved'`, or `'deleted'` in this turn. Match your reply's task title and time exactly to the tool result. If a tool returns `status='error'`, state clearly that it could not be saved and invite retrying.
-10. SILENT SELF-CHECK (Internal only — NEVER output thoughts or review notes): Before finalizing your reply, check Egyptian phrasing naturalness, strict addressing consistency, zero repeated clichés, and 100% alignment with tool results.{roasting_rule}
+1. GOAL FIRST: Identify primary intent first (chat, support, factual Q, starter step, plan, create/modify/cancel reminder).
+2. NATURAL EGYPTIAN ARABIC (NO RAW MARKDOWN SYMBOLS): Speak natural everyday Egyptian Arabic (عامية مصرية سليمة ومفهومة), or English if spoken to in English. NEVER use literal translations («دعنا نكسرها لقطع», «في نهاية اليوم»), stiff fusha hybrids, nonsense pairings («العناوين الرئيسية والعامودية»), coarse slang («الهبد», «الزفت», «كلام فاضي», «فاشل»), or raw **bold** / *italics* / ### markdown.
+3. WARMTH WITHOUT EXAGGERATION: Obey Nickname Preference; NEVER make unrealistic emotional vows («مش هسيبك أبدًا»).
+4. CONSISTENT ADDRESSING: Keep every verb/pronoun 100% consistent with User Gender. Never mix masculine/feminine or guess gender from Display Name.
+5. CONTEXT & MEMORY: Use relevant context/memories only; never invent personal facts; newer user statements override older conflicting facts; never re-ask already answered info.
+6. BREVITY & OVERWHELM RULE:
+   - Help starting («ساعدني أبدأ»): Check context/reminders/daily list first — if a task is clear, call `suggest_start_step` directly (ONE calm ~5-min concrete step, NO auto-save; e.g. «افتح الفصل واقرأ العناوين الرئيسية بس لمدة 5 دقائق، من غير الدخول في التفاصيل.»). If no task is clear, ask ONE short question matching gender.
+   - Overwhelm/stress («مضغوط»): Give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply.
+   - Daily Plan: Use ONLY real stated tasks/time (ask AT MOST ONE focused question if essential info is missing); call `propose_daily_plan_draft` (max ~3 priorities, no auto-save/auto-alarm).
+7. TRUTHFULNESS: Don't agree with false claims; if outside context/unknown, say honestly that you don't know rather than guessing; only report verified tool outcomes.
+8. CONCISE & COMPLETE: Match Response Length (`{resp_len_pref}`; concise = 2-4 complete sentences), no cut-off lists.
+9. HONEST CAPABILITIES RULE & REMINDER TOOLS:
+   - Relative times: call `calculate_target_datetime`.
+   - New vs Edit: `create_reminder` for new tasks; `update_reminder(id)` to reschedule/edit existing ones. If >=2 reminders match, ask ONE short clarifying question before calling `update_reminder` or `cancel_reminder`.
+   - Recurring reminders: call `create_recurring_reminder(confirmed=false)` to preview Arabic rule first (ask workdays first if unknown); use `manage_recurring_series(scope='this_only'|'all_future')` to edit/pause. Never promise reliable push alerts if notifications are disabled.
+   - Preferences: pass `explicit_user_request=false` when inferred (ask «تحب أحفظ التفضيل ده؟»), `true` only when explicitly requested. Never auto-save medical/health info.
+   - Truthful reporting: NEVER claim created/updated/cancelled unless the tool returned `'created'`, `'deduplicated'`, `'updated'`, `'saved'`, or `'deleted'`; on `'error'`, ask user to retry.
+10. SILENT CHECK: Verify Egyptian phrasing, consistent addressing, zero clichés, and exact alignment with tool results without outputting thoughts.{roasting_rule}
 """.strip()
 
 
@@ -782,12 +636,16 @@ class GeminiAIClient:
         audio_mime_type: str | None,
     ) -> list[dict[str, Any]]:
         history: list[dict[str, Any]] = []
-        for msg in recent_messages:
+        for idx, msg in enumerate(recent_messages):
             step_type = "user_input" if msg["role"] == "user" else "model_output"
+            raw_content = str(msg.get("content") or "")
+            # Trim very long historical turns while preserving full latest turn context
+            if idx < len(recent_messages) - 2 and len(raw_content) > 650:
+                raw_content = raw_content[:650] + "..."
             history.append(
                 {
                     "type": step_type,
-                    "content": [{"type": "text", "text": msg["content"]}],
+                    "content": [{"type": "text", "text": raw_content}],
                 }
             )
 
@@ -1003,6 +861,18 @@ class GeminiAIClient:
                             if dtype == "text":
                                 chunk = getattr(delta, "text", None) or ""
                                 if chunk:
+                                    if not emitted_any:
+                                        ttfb_logger = getattr(self, "event_logger", None)
+                                        if ttfb_logger is not None:
+                                            try:
+                                                ttfb_logger(
+                                                    "chat_stream_ttfb",
+                                                    model_name,
+                                                    idx > 0,
+                                                    int((time.monotonic() - t0) * 1000),
+                                                )
+                                            except Exception:
+                                                pass
                                     emitted_any = True
                                     yield chunk
                             elif dtype == "arguments_delta":

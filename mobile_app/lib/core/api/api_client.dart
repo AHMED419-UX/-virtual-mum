@@ -1,9 +1,47 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
 import '../utils/arabic_date.dart';
+
+class ApiCancelToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final fn in List<void Function()>.of(_listeners)) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+    _listeners.clear();
+  }
+
+  void onCancel(void Function() fn) {
+    if (_cancelled) {
+      fn();
+    } else {
+      _listeners.add(fn);
+    }
+  }
+  void removeCancelListener(void Function() fn) {
+    _listeners.remove(fn);
+  }
+}
+
+class ApiCancelledException implements Exception {
+  final String message;
+  ApiCancelledException([this.message = 'تم إلغاء الطلب.']);
+
+  @override
+  String toString() => message;
+}
 
 class ApiException implements Exception {
   final int statusCode;
@@ -16,16 +54,22 @@ class ApiException implements Exception {
 }
 
 /// Converts low-level network/JSON exceptions into simple, user-friendly Arabic text.
-String friendlyUiError(Object err, {String fallback = 'حصل عطل مؤقت، جرّب مرة أخرى بعد لحظة.'}) {
+String friendlyUiError(Object err, {String fallback = 'تعذر الاتصال، حاول مرة أخرى.'}) {
+  if (err is ApiCancelledException) {
+    return err.message;
+  }
   if (err is ApiException) {
     final msg = err.message.trim();
     if (msg.isNotEmpty) return msg;
   }
   if (err is TimeoutException) {
-    return 'الطلب استغرق وقتًا أطول من المعتاد، تأكد من الاتصال وجرّب مرة أخرى.';
+    return 'الطلب استغرق وقتًا أطول من المعتاد، تأكد من الاتصال وحاول مرة أخرى.';
+  }
+  if (err is http.ClientException) {
+    return 'تعذر الاتصال بالشبكة، تأكد من الإنترنت وحاول مرة أخرى.';
   }
   if (err is FormatException) {
-    return 'تعذر قراءة استجابة الخادم حاليًا، جرّب تحديث الصفحة والمحاولة من جديد.';
+    return 'تعذر قراءة استجابة الخادم حاليًا، حاول مرة أخرى.';
   }
   return fallback;
 }
@@ -137,6 +181,8 @@ class ChatStreamEvent {
 class VirtualMumApiClient {
   static const Duration _defaultTimeout = Duration(seconds: 12);
   static const Duration _chatTimeout = Duration(seconds: 45);
+  static const Duration _streamConnectTimeout = Duration(seconds: 18);
+  static const Duration _streamChunkIdleTimeout = Duration(seconds: 22);
   static const Map<String, String> _jsonHeaders = {
     'Content-Type': 'application/json',
   };
@@ -145,13 +191,22 @@ class VirtualMumApiClient {
   String? sessionToken;
   void Function()? onUnauthorized;
   final http.Client _client;
+  final bool _ownsClient;
 
   VirtualMumApiClient({
     required this.baseUrl,
     this.sessionToken,
     this.onUnauthorized,
     http.Client? client,
-  }) : _client = client ?? http.Client();
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
+
+  void _logDiagnostic(String method, String path, int? statusCode, String category) {
+    assert(() {
+      debugPrint('[VM-API] $method $path -> ${statusCode ?? 0} ($category)');
+      return true;
+    }());
+  }
 
   Map<String, String> _headers({bool json = false}) {
     return {
@@ -234,18 +289,65 @@ class VirtualMumApiClient {
   }
 
   Map<String, dynamic> _decode(http.Response res) {
+    final contentType = (res.headers['content-type'] ?? '').toLowerCase();
     final bodyText = utf8.decode(res.bodyBytes);
+    final trimmed = bodyText.trim();
+    final lowerHead = trimmed.length > 24
+        ? trimmed.substring(0, 24).toLowerCase()
+        : trimmed.toLowerCase();
+    if (contentType.contains('text/html') ||
+        lowerHead.startsWith('<!doctype') ||
+        lowerHead.startsWith('<html')) {
+      if (res.statusCode == 401 &&
+          !(res.request?.url.path.endsWith('/exchange') ?? false)) {
+        onUnauthorized?.call();
+      }
+      _logDiagnostic(
+        res.request?.method ?? 'HTTP',
+        res.request?.url.path ?? '',
+        res.statusCode,
+        'html_response',
+      );
+      final code = res.statusCode >= 400 ? res.statusCode : 502;
+      final msg = res.statusCode == 404
+          ? 'هذه الخدمة غير متاحة حاليًا على الخادم، جرّب تحديث الصفحة.'
+          : 'تعذر قراءة استجابة الخادم حاليًا، جرّب مرة أخرى بعد لحظة.';
+      throw ApiException(code, msg);
+    }
+    if (contentType.isNotEmpty &&
+        !contentType.contains('json') &&
+        trimmed.isNotEmpty &&
+        !trimmed.startsWith('{') &&
+        !trimmed.startsWith('[')) {
+      _logDiagnostic(
+        res.request?.method ?? 'HTTP',
+        res.request?.url.path ?? '',
+        res.statusCode,
+        'non_json_content_type',
+      );
+      final code = res.statusCode >= 400 ? res.statusCode : 502;
+      final msg = res.statusCode == 404
+          ? 'هذه الخدمة غير متاحة حاليًا على الخادم، جرّب تحديث الصفحة.'
+          : 'تعذر قراءة استجابة الخادم حاليًا، جرّب مرة أخرى بعد لحظة.';
+      throw ApiException(code, msg);
+    }
     dynamic decoded;
-    if (bodyText.trim().isEmpty) {
+    if (trimmed.isEmpty) {
       decoded = <String, dynamic>{};
     } else {
       try {
-        decoded = jsonDecode(bodyText);
+        decoded = jsonDecode(trimmed);
       } on FormatException {
         if (res.statusCode == 401 &&
             !(res.request?.url.path.endsWith('/exchange') ?? false)) {
           onUnauthorized?.call();
         }
+        _logDiagnostic(
+          res.request?.method ?? 'HTTP',
+          res.request?.url.path ?? '',
+          res.statusCode,
+          'invalid_json',
+        );
         final code = res.statusCode >= 400 ? res.statusCode : 502;
         final msg = res.statusCode == 404
             ? 'هذه الخدمة غير متاحة حاليًا على الخادم، جرّب تحديث الصفحة.'
@@ -494,7 +596,19 @@ class VirtualMumApiClient {
     String? imageMimeType,
     String? audioBase64,
     String? audioMimeType,
+    ApiCancelToken? cancelToken,
   }) async* {
+    if (cancelToken?.isCancelled == true) {
+      throw ApiCancelledException();
+    }
+    final reqClient = _ownsClient ? http.Client() : _client;
+    cancelToken?.onCancel(() {
+      if (_ownsClient) {
+        try {
+          reqClient.close();
+        } catch (_) {}
+      }
+    });
     final req = http.Request('POST', _uri('/chat/stream'));
     req.headers.addAll(_headers(json: true));
     req.body = jsonEncode({
@@ -509,34 +623,139 @@ class VirtualMumApiClient {
       'audio_mime_type': ?audioMimeType,
       'client_timezone_iso': formatLocalIsoWithOffset(DateTime.now()),
     });
-    final streamed = await _client.send(req).timeout(_chatTimeout);
-    if (streamed.statusCode >= 400) {
-      if (streamed.statusCode == 401) {
-        onUnauthorized?.call();
-      }
-      throw ApiException(streamed.statusCode, 'تعذر بدء البث المباشر');
+    final cancelSignal = Completer<void>();
+    void onStreamCancel() {
+      if (!cancelSignal.isCompleted) cancelSignal.complete();
     }
-    final lines = streamed.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
-    await for (final line in lines) {
-      final trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      final rawJson = trimmed.substring(5).trim();
-      if (rawJson.isEmpty) continue;
-      final parsed = Map<String, dynamic>.from(jsonDecode(rawJson) as Map);
-      final evType = parsed['type'] as String?;
-      if (evType == 'delta') {
-        final chunk = (parsed['text'] as String?) ?? '';
-        if (chunk.isNotEmpty) yield ChatStreamEvent.delta(chunk);
-      } else if (evType == 'done' && parsed['response'] is Map) {
-        yield ChatStreamEvent.done(
-          ChatTurnResult.fromJson(
-            Map<String, dynamic>.from(parsed['response'] as Map),
-          ),
-        );
-      } else if (evType == 'error') {
-        throw ApiException(503, (parsed['detail'] ?? 'Stream error').toString());
+    cancelToken?.onCancel(onStreamCancel);
+    try {
+      final streamed = await Future.any<http.StreamedResponse?>([
+        reqClient.send(req),
+        cancelSignal.future.then((_) => null),
+      ]).timeout(_streamConnectTimeout);
+      if (cancelToken?.isCancelled == true || streamed == null) {
+        throw ApiCancelledException();
+      }
+      if (streamed.statusCode >= 400) {
+        if (streamed.statusCode == 401) {
+          onUnauthorized?.call();
+        }
+        _logDiagnostic('POST', '/chat/stream', streamed.statusCode, 'stream_http_error');
+        throw ApiException(streamed.statusCode, 'تعذر بدء البث المباشر');
+      }
+      final ct = (streamed.headers['content-type'] ?? '').toLowerCase();
+      if (ct.contains('text/html')) {
+        _logDiagnostic('POST', '/chat/stream', 502, 'stream_html_body');
+        throw ApiException(502, 'تعذر الاتصال بالخادم، حاول مرة أخرى.');
+      }
+      final controller = StreamController<ChatStreamEvent>();
+      Timer? idleTimer;
+      StreamSubscription<String>? sub;
+      var closed = false;
+      late void Function() onCancelled;
+
+      void finishClean([Object? err]) {
+        if (closed) return;
+        closed = true;
+        idleTimer?.cancel();
+        cancelToken?.removeCancelListener(onCancelled);
+        if (err != null && !controller.isClosed) {
+          controller.addError(err);
+        }
+        if (!controller.isClosed) {
+          controller.close();
+        }
+      }
+
+      onCancelled = () {
+        sub?.cancel();
+        finishClean(ApiCancelledException());
+      };
+
+      void resetIdleTimer() {
+        idleTimer?.cancel();
+        idleTimer = Timer(_streamChunkIdleTimeout, () {
+          sub?.cancel();
+          if (_ownsClient) {
+            try {
+              reqClient.close();
+            } catch (_) {}
+          }
+          finishClean(
+            TimeoutException('انقطع الاتصال بالبث المباشر أثناء الانتظار.', _streamChunkIdleTimeout),
+          );
+        });
+      }
+
+      // Wire cancellation and stream subscription cleanly
+      sub = streamed.stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            (line) {
+              resetIdleTimer();
+              if (cancelToken?.isCancelled == true) {
+                onCancelled();
+                return;
+              }
+              final trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) return;
+              final rawJson = trimmed.substring(5).trim();
+              if (rawJson.isEmpty) return;
+              try {
+                final parsed = Map<String, dynamic>.from(jsonDecode(rawJson) as Map);
+                final evType = parsed['type'] as String?;
+                if (evType == 'delta') {
+                  final chunk = (parsed['text'] as String?) ?? '';
+                  if (chunk.isNotEmpty && !controller.isClosed) {
+                    controller.add(ChatStreamEvent.delta(chunk));
+                  }
+                } else if (evType == 'done' && parsed['response'] is Map) {
+                  if (!controller.isClosed) {
+                    controller.add(
+                      ChatStreamEvent.done(
+                        ChatTurnResult.fromJson(
+                          Map<String, dynamic>.from(parsed['response'] as Map),
+                        ),
+                      ),
+                    );
+                  }
+                } else if (evType == 'error') {
+                  finishClean(
+                    ApiException(503, (parsed['detail'] ?? 'تعذر إكمال الرد، حاول مرة أخرى.').toString()),
+                  );
+                }
+              } catch (e) {
+                finishClean(e);
+              }
+            },
+            onError: (Object err) => finishClean(err),
+            onDone: () => finishClean(),
+            cancelOnError: true,
+          );
+      controller.onCancel = () {
+        idleTimer?.cancel();
+        cancelToken?.removeCancelListener(onCancelled);
+        sub?.cancel();
+      };
+      // Replace connect cancel listener with stream listener cleanly
+      cancelToken?.removeCancelListener(onStreamCancel);
+      cancelToken?.onCancel(onCancelled);
+      resetIdleTimer();
+      yield* controller.stream;
+    } on ApiCancelledException {
+      rethrow;
+    } catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        throw ApiCancelledException();
+      }
+      rethrow;
+    } finally {
+      cancelToken?.removeCancelListener(onStreamCancel);
+      if (_ownsClient) {
+        try {
+          reqClient.close();
+        } catch (_) {}
       }
     }
   }
@@ -554,6 +773,7 @@ class VirtualMumApiClient {
     required String title,
     required String dueAtIso,
     String? notes,
+    String? clientRequestId,
   }) async {
     final res = await _post(
       '/reminders',
@@ -562,6 +782,7 @@ class VirtualMumApiClient {
         'title': title,
         'due_at': dueAtIso,
         'notes': ?notes,
+        'client_request_id': ?clientRequestId,
       },
     );
     return _decode(res);
@@ -572,12 +793,14 @@ class VirtualMumApiClient {
     required String title,
     required String dueAtIso,
     String? notes,
+    String? clientRequestId,
   }) async {
     final data = await createReminderWithStatus(
       userId: userId,
       title: title,
       dueAtIso: dueAtIso,
       notes: notes,
+      clientRequestId: clientRequestId,
     );
     return ReminderModel.fromJson(Map<String, dynamic>.from(data['reminder'] as Map));
   }

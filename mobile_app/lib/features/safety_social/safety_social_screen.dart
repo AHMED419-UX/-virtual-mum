@@ -44,6 +44,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   bool _loading = true;
   bool _sosSending = false;
   bool _radarLoading = false;
+  int _allLoadGen = 0;
   late bool _locationConsent;
   late bool _radarOptIn;
   late bool _ageVerified18;
@@ -105,7 +106,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حفظ البيانات: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ البيانات.'))),
         );
       }
     }
@@ -132,6 +133,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
   }
 
   Future<void> _loadAll() async {
+    final gen = ++_allLoadGen;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -161,7 +163,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
         goalsFut,
         blockedFut,
       ]);
-      if (mounted) {
+      if (mounted && gen == _allLoadGen) {
         setState(() {
           _contacts = results[0] as List<EmergencyContactModel>;
           _friendships = results[1] as List<FriendshipModel>;
@@ -172,7 +174,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _allLoadGen) {
         setState(() {
           _loading = false;
           _loadError =
@@ -194,7 +196,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تحديث الإذن: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث الإذن.'))),
         );
       }
     }
@@ -220,7 +222,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تحديث الرادار: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث الرادار.'))),
         );
       }
     }
@@ -242,7 +244,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تحديث تأكيد العمر: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث تأكيد العمر.'))),
         );
       }
     }
@@ -260,7 +262,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تحديث الإعداد: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث الإعداد.'))),
         );
       }
     }
@@ -282,7 +284,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حظر المستخدم: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حظر المستخدم.'))),
         );
       }
     }
@@ -353,7 +355,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('تعذر إرسال البلاغ: $e')),
+            SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إرسال البلاغ.'))),
           );
         }
       }
@@ -390,7 +392,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تصدير البيانات: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تصدير البيانات.'))),
         );
       }
     }
@@ -426,7 +428,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف الحساب: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف الحساب.'))),
         );
       }
     }
@@ -537,7 +539,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إرسال SOS: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إرسال SOS، اتصل بالطوارئ مباشرة إذا كنت في خطر.'))),
         );
       }
     } finally {
@@ -588,7 +590,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('خطأ في الرادار: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تحديث الرادار، حاول مرة أخرى.'))),
         );
       }
     } finally {
@@ -606,7 +608,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إضافة الهدف: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إضافة الهدف.'))),
         );
       }
     }
@@ -898,7 +900,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                   if (mounted) {
                                     messenger.showSnackBar(
                                       SnackBar(
-                                        content: Text('تعذر حذف جهة الاتصال: $e'),
+                                        content: Text(friendlyUiError(e, fallback: 'تعذر حذف جهة الاتصال.')),
                                       ),
                                     );
                                   }
@@ -1086,7 +1088,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                         if (mounted) {
                                           messenger.showSnackBar(
                                             SnackBar(
-                                              content: Text('تعذر إرسال الطلب: $e'),
+                                              content: Text(friendlyUiError(e, fallback: 'تعذر إرسال الطلب.')),
                                             ),
                                           );
                                         }
@@ -1152,7 +1154,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                             } catch (e) {
                               if (mounted) {
                                 messenger.showSnackBar(
-                                  SnackBar(content: Text('تعذر إلغاء الحظر: $e')),
+                                  SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إلغاء الحظر.'))),
                                 );
                               }
                             }
@@ -1204,7 +1206,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                         if (mounted) {
                                           messenger.showSnackBar(
                                             SnackBar(
-                                              content: Text('تعذر قبول الطلب: $e'),
+                                              content: Text(friendlyUiError(e, fallback: 'تعذر قبول الطلب.')),
                                             ),
                                           );
                                         }
@@ -1231,7 +1233,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                         if (mounted) {
                                           messenger.showSnackBar(
                                             SnackBar(
-                                              content: Text('تعذر رفض الطلب: $e'),
+                                              content: Text(friendlyUiError(e, fallback: 'تعذر رفض الطلب.')),
                                             ),
                                           );
                                         }
@@ -1258,7 +1260,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                         if (mounted) {
                                           messenger.showSnackBar(
                                             SnackBar(
-                                              content: Text('تعذر تحديث المشاركة: $e'),
+                                              content: Text(friendlyUiError(e, fallback: 'تعذر تحديث المشاركة.')),
                                             ),
                                           );
                                         }

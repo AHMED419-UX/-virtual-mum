@@ -57,7 +57,10 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     _loadData();
   }
 
+  int _dataLoadGen = 0;
+
   Future<void> _loadData() async {
+    final gen = ++_dataLoadGen;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -69,7 +72,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
         widget.apiClient.getPersona(widget.user.id),
         widget.apiClient.getMemories(widget.user.id),
       ]);
-      if (mounted) {
+      if (mounted && gen == _dataLoadGen) {
         setState(() {
           _persona = results[0] as PersonaProfile;
           _memories = results[1] as List<MemoryModel>;
@@ -78,7 +81,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _dataLoadGen) {
         setState(() {
           _loading = false;
           _loadError = 'تعذر تحميل معلوماتك المحفوظة حالياً — تحقق من الاتصال.';
@@ -157,7 +160,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('تعذر حفظ المعلومة: $e')),
+            SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ المعلومة.'))),
           );
         }
       }
@@ -171,7 +174,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المعلومة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف المعلومة.'))),
         );
       }
     }
@@ -191,7 +194,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إعادة الضبط: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر إعادة الضبط.'))),
         );
       }
     }
@@ -233,7 +236,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المعلومات: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف المعلومات.'))),
         );
       }
     }
@@ -275,7 +278,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المحادثة: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف المحادثة.'))),
         );
       }
     }
@@ -555,7 +558,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                             } catch (e) {
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('تعذر تغيير النمط: $e')),
+                                  SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تغيير النمط.'))),
                                 );
                               }
                             }

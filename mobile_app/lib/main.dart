@@ -214,7 +214,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme(),
       home: AmbientMotionScope(
-        enabled: widget.enableAmbientMotion,
+        enabled: widget.enableAmbientMotion && !kIsWeb,
         child: CosmicAuroraBackdrop(
           roastingMode: _user?.baselineRole == 'roasting_mum',
           child: Directionality(
@@ -537,7 +537,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
-          SnackBar(content: Text('تعذر تفعيل الإشعارات: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تفعيل الإشعارات.'))),
         );
       }
     } finally {

@@ -851,6 +851,17 @@ def create_app(
         user = database.get_user(req.user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
+        idem_key = f"rem:{req.client_request_id.strip()}" if req.client_request_id and req.client_request_id.strip() else None
+        if idem_key:
+            cached = database.get_idempotent_chat_response(req.user_id, idem_key)
+            if cached is not None and isinstance(cached.get("reminder"), dict):
+                return {**cached, "deduplicated": True}
+        dup = database.find_duplicate_pending_reminder(req.user_id, req.title, req.due_at)
+        if dup is not None:
+            payload = {"reminder": dup, "email_notification": None, "deduplicated": True}
+            if idem_key:
+                database.save_idempotent_chat_response(req.user_id, idem_key, payload)
+            return payload
         rem = database.create_reminder(
             user_id=req.user_id,
             title=req.title,
@@ -867,7 +878,10 @@ def create_app(
             )
             if email_res.get("sent"):
                 rem = database.mark_reminder_email_sent(rem["id"]) or rem
-        return {"reminder": rem, "email_notification": email_res}
+        payload = {"reminder": rem, "email_notification": email_res, "deduplicated": False}
+        if idem_key:
+            database.save_idempotent_chat_response(req.user_id, idem_key, payload)
+        return payload
 
     @app.patch("/reminders/{reminder_id}")
     def update_reminder(

@@ -106,7 +106,7 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حفظ التفضيل: $e')),
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حفظ التفضيل.'))),
         );
       }
     } finally {
