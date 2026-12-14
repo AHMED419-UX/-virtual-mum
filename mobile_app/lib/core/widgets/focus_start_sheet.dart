@@ -64,6 +64,17 @@ class FocusSessionController extends ChangeNotifier {
     }
   }
 
+  /// Sync immediately when mobile screen unlocks or browser tab regains focus.
+  Future<void> onAppResumed() async {
+    if (_disposed) return;
+    if (_activeSession != null) {
+      _recomputeDisplay();
+      _syncTicker();
+      notifyListeners();
+    }
+    await restore();
+  }
+
   Future<void> _setActive(
     FocusSessionModel session, {
     bool persistCache = true,
@@ -264,37 +275,40 @@ class FocusActiveBanner extends StatelessWidget {
             ? 'انتهى الوقت — سجل النتيجة'
             : (isPaused ? 'موقوفة مؤقتًا' : 'جلسة تركيز شغالة');
 
-        return Semantics(
-          button: true,
-          label: 'جلسة التركيز الحالية ${sess.taskTitle}',
-          child: InkWell(
-            onTap: onOpenSheet,
-            child: Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(14, 6, 14, 2),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.14),
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Semantics(
+              button: true,
+              label: 'جلسة التركيز الحالية ${sess.taskTitle}',
+              child: InkWell(
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: accent.withValues(alpha: 0.45)),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isFinished
-                        ? Icons.flag_circle_rounded
-                        : (isPaused ? Icons.pause_circle_rounded : Icons.timer_rounded),
-                    color: accent,
-                    size: 20,
+                onTap: onOpenSheet,
+                child: Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: accent.withValues(alpha: 0.45)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          sess.taskTitle,
+                  child: Row(
+                    children: [
+                      Icon(
+                        isFinished
+                            ? Icons.flag_circle_rounded
+                            : (isPaused
+                                ? Icons.pause_circle_rounded
+                                : Icons.timer_rounded),
+                        color: accent,
+                        size: 19,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${sess.taskTitle} • $statusText',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -303,34 +317,39 @@ class FocusActiveBanner extends StatelessWidget {
                             color: AppTheme.cream,
                           ),
                         ),
-                        Text(
-                          statusText,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: accent,
-                            fontWeight: FontWeight.w600,
+                      ),
+                      const SizedBox(width: 8),
+                      if (!isFinished)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppTheme.midnight.withValues(alpha: 0.85),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$minsStr:$secsStr',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12.5,
+                              color: accent,
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppTheme.midnight.withValues(alpha: 0.8),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      isFinished ? 'تسجيل النتيجة' : '$minsStr:$secsStr',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                        color: accent,
+                      const SizedBox(width: 4),
+                      Text(
+                        isFinished ? 'سجّل' : 'التفاصيل',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
                       ),
-                    ),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 16, color: accent),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -350,6 +369,7 @@ Future<void> showHelpMeStartSheet({
   String sourceType = 'chat',
   String? sourceId,
   StartSuggestionModel? preloadedSuggestion,
+  int? initialSelectedMinutes,
   bool initialShrink = false,
   bool notificationsEnabled = false,
   Future<bool> Function()? onEnableNotificationsRequested,
@@ -369,6 +389,7 @@ Future<void> showHelpMeStartSheet({
       sourceType: sourceType,
       sourceId: sourceId,
       preloadedSuggestion: preloadedSuggestion,
+      initialSelectedMinutes: initialSelectedMinutes,
       initialShrink: initialShrink,
       notificationsEnabled: notificationsEnabled,
       onEnableNotificationsRequested: onEnableNotificationsRequested,
@@ -420,6 +441,7 @@ class _HelpMeStartSheetBody extends StatefulWidget {
   final String sourceType;
   final String? sourceId;
   final StartSuggestionModel? preloadedSuggestion;
+  final int? initialSelectedMinutes;
   final bool initialShrink;
   final bool notificationsEnabled;
   final Future<bool> Function()? onEnableNotificationsRequested;
@@ -432,6 +454,7 @@ class _HelpMeStartSheetBody extends StatefulWidget {
     required this.sourceType,
     this.sourceId,
     this.preloadedSuggestion,
+    this.initialSelectedMinutes,
     required this.initialShrink,
     required this.notificationsEnabled,
     this.onEnableNotificationsRequested,
@@ -453,7 +476,8 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
     super.initState();
     if (widget.preloadedSuggestion != null && !widget.initialShrink) {
       _suggestion = widget.preloadedSuggestion;
-      _selectedMinutes = _suggestion!.suggestedMinutes;
+      _selectedMinutes =
+          widget.initialSelectedMinutes ?? _suggestion!.suggestedMinutes;
     } else {
       _fetchSuggestion(
         taskTitle: widget.initialTaskTitle,
@@ -725,16 +749,31 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'مدة جلسة التركيز:',
-                  style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                  'اختار مدة الجلسة (مقترح 5 د، وتقدر تغيّرها لـ 10 أو 25):',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.cream),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    for (final m in const [2, 5, 10, 25])
+                    if (_suggestion!.suggestedMinutes < 5 || _selectedMinutes < 5)
                       ChoiceChip(
-                        label: Text('$m د'),
+                        label: Text('${_suggestion!.suggestedMinutes < 5 ? _suggestion!.suggestedMinutes : _selectedMinutes} د (أصغر)'),
+                        selected: _selectedMinutes < 5,
+                        onSelected: (_) => setState(
+                          () => _selectedMinutes = _suggestion!.suggestedMinutes < 5
+                              ? _suggestion!.suggestedMinutes
+                              : 2,
+                        ),
+                      ),
+                    for (final m in const [5, 10, 25])
+                      ChoiceChip(
+                        label: Text(
+                          m == 5 && _suggestion!.suggestedMinutes == 5
+                              ? '5 د (مقترحة)'
+                              : '$m د',
+                        ),
                         selected: _selectedMinutes == m,
                         onSelected: (_) => setState(() => _selectedMinutes = m),
                       ),

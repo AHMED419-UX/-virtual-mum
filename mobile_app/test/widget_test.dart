@@ -1024,6 +1024,7 @@ void main() {
       var failSecondCall = false;
       final capturedBodies = <Map<String, dynamic>>[];
       final capturedActionBodies = <Map<String, dynamic>>[];
+      final focusActions = <String>[];
       var duplicateReminderCreates = 0;
 
       final nowUtc = DateTime.now().toUtc();
@@ -1109,8 +1110,23 @@ void main() {
         }
         if (path.contains('/focus-sessions/fs-1') && request.method == 'PATCH') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
-          final act = body['action'];
-          if (act == 'finish') {
+          final act = (body['action'] ?? '').toString();
+          focusActions.add('$act:${body['outcome'] ?? ''}');
+          if (act == 'pause' && activeSessionPayload != null) {
+            activeSessionPayload = {
+              ...activeSessionPayload!,
+              'status': 'paused',
+              'paused_at': nowUtc.toIso8601String(),
+              'remaining_seconds': 480,
+            };
+          } else if (act == 'resume' && activeSessionPayload != null) {
+            activeSessionPayload = {
+              ...activeSessionPayload!,
+              'status': 'active',
+              'paused_at': null,
+              'remaining_seconds': 480,
+            };
+          } else if (act == 'finish') {
             final finished = {
               ...?activeSessionPayload,
               'status': 'completed',
@@ -1211,9 +1227,16 @@ void main() {
             child: Scaffold(
               body: Column(
                 children: [
-                  FocusActiveBanner(
-                    controller: focusController,
-                    onOpenSheet: () {},
+                  Builder(
+                    builder: (bannerCtx) => FocusActiveBanner(
+                      controller: focusController,
+                      onOpenSheet: () => showFocusSessionSheet(
+                        context: bannerCtx,
+                        focusController: focusController,
+                        apiClient: api,
+                        userId: user.id,
+                      ),
+                    ),
                   ),
                   Expanded(
                     child: ChatScreen(
@@ -1291,8 +1314,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('المهمة: مذاكرة فيزياء'), findsOneWidget);
       expect(find.textContaining('اقرأ أول صفحة'), findsOneWidget);
+      expect(find.text('5 د (مقترحة)'), findsOneWidget);
+      expect(find.text('10 د'), findsOneWidget);
+      expect(find.text('25 د'), findsOneWidget);
       expect(find.text('صغّر الخطوة'), findsOneWidget);
       expect(find.text('غيّر المهمة'), findsOneWidget);
+
+      // Verify easy duration change 5 -> 10 before launching, plus shrink step
+      await tester.tap(find.text('10 د'));
+      await tester.pumpAndSettle();
+      expect(find.text('ابدأ جلسة تركيز (10 د)'), findsOneWidget);
 
       await tester.tap(find.text('صغّر الخطوة'));
       await tester.pumpAndSettle();
@@ -1307,13 +1338,44 @@ void main() {
       expect(find.text('محتاج وقت كمان'), findsOneWidget);
       expect(find.text('ما قدرتش أبدأ — صغّر الخطوة'), findsOneWidget);
 
-      // Close sheet -> persistent FocusActiveBanner stays live across tabs
+      // Pause -> Resume -> onAppResumed() -> Close -> persistent FocusActiveBanner
+      await tester.tap(find.text('إيقاف مؤقت'));
+      await tester.pumpAndSettle();
+      expect(find.text('استكمال'), findsOneWidget);
+      await tester.tap(find.text('استكمال'));
+      await tester.pumpAndSettle();
+      expect(find.text('إيقاف مؤقت'), findsOneWidget);
+      await focusController.onAppResumed();
+      await tester.pump();
+
       await tester.tap(find.byIcon(Icons.close_rounded).last);
       await tester.pumpAndSettle();
-      expect(find.text('جلسة تركيز شغالة'), findsOneWidget);
+      expect(find.textContaining('جلسة تركيز شغالة'), findsOneWidget);
 
-      // Finish session & confirm model timestamp pause/resume invariant math directly
-      await focusController.finish('done');
+      // Verify end outcomes: 'محتاج وقت كمان', 'ما قدرتش أبدأ', 'خلصت ✅'
+      await tester.tap(find.textContaining('جلسة تركيز شغالة'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('محتاج وقت كمان'));
+      await tester.pumpAndSettle();
+      expect(focusActions, contains('pause:'));
+      expect(focusActions, contains('resume:'));
+      expect(focusActions, contains('finish:need_more_time'));
+
+      await tester.tap(find.text('ابدأ الجلسة الآن (10 د)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ما قدرتش أبدأ — صغّر الخطوة'));
+      await tester.pumpAndSettle();
+      expect(focusActions, contains('finish:could_not_start'));
+      expect(find.textContaining('لمدة دقيقتين فقط'), findsOneWidget);
+
+      await tester.tap(find.textContaining('ابدأ جلسة تركيز'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('خلصت ✅'));
+      await tester.pumpAndSettle();
+      expect(focusActions, contains('finish:done'));
+      expect(focusController.hasActiveOrPaused, isFalse);
+
+      // Confirm model timestamp pause/resume invariant math directly
       final baseT = DateTime.utc(2026, 12, 13, 18, 0, 0);
       final pausedSess = FocusSessionModel(
         id: 'fs-math',

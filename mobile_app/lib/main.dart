@@ -263,7 +263,7 @@ class _HomeShell extends StatefulWidget {
   State<_HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<_HomeShell> {
+class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   final Set<int> _loadedTabs = {0};
   final ValueNotifier<int> _remindersRefresh = ValueNotifier<int>(0);
@@ -281,6 +281,7 @@ class _HomeShellState extends State<_HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _focusController = FocusSessionController(
       apiClient: widget.apiClient,
       userId: widget.user.id,
@@ -339,7 +340,15 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_focusController.onAppResumed());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _dueCheckTimer?.cancel();
     _focusController.dispose();
     _remindersRefresh.dispose();

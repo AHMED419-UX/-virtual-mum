@@ -99,6 +99,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<String> _savedRecurrenceMsgIds = {};
   final Set<String> _savedPrefMsgIds = {};
   final Set<String> _dismissedCardMsgIds = {};
+  final Map<String, int> _suggestionMinutesByMsgId = {};
+  bool _showQuickChips = true;
   bool _micExplainedOnce = false;
   bool _pushGrantedLocal = false;
   CrisisSupportCard? _activeCrisisCard;
@@ -1478,109 +1480,149 @@ class _ChatScreenState extends State<ChatScreen> {
           constraints: const BoxConstraints(maxWidth: 780),
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-                child: Row(
+              Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.midnight.withValues(alpha: 0.42),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                      child: Row(
                         children: [
-                          Text(
-                            'أهلاً ${widget.user.displayName} 👋',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'أهلاً ${widget.user.displayName} 👋',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  _incognito
+                                      ? 'الوضع المتخفي مفعّل (بدون حفظ)'
+                                      : _isRoasting
+                                          ? 'وضع العصبي 🔥 شغّال'
+                                          : 'رفيقك اليومي للتركيز والتذكيرات',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _incognito || _isRoasting
+                                        ? AppTheme.amberGlow
+                                        : AppTheme.mutedText,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _incognito
-                                ? 'الوضع المتخفي مفعّل (بدون حفظ)'
-                                : _isRoasting
-                                    ? 'وضع العصبي 🔥 شغّال'
-                                    : 'اسألني أو قل لي "فكرني..."',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _incognito || _isRoasting
-                                  ? AppTheme.amberGlow
-                                  : AppTheme.mutedText,
-                              fontSize: 11.5,
+                          if (_messages.isNotEmpty)
+                            IconButton(
+                              tooltip: _showQuickChips
+                                  ? 'إخفاء الاختصارات'
+                                  : 'عرض الاختصارات',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => setState(
+                                  () => _showQuickChips = !_showQuickChips),
+                              icon: Icon(
+                                _showQuickChips
+                                    ? Icons.expand_less_rounded
+                                    : Icons.expand_more_rounded,
+                                size: 20,
+                                color: AppTheme.mutedText,
+                              ),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: _openCustomizerSheet,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.cream,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.18),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 7,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(
+                              Icons.tune_rounded,
+                              size: 16,
+                              color: AppTheme.teal,
+                            ),
+                            label: const Text(
+                              'تخصيص المساعد',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w600),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    OutlinedButton.icon(
-                      onPressed: _openCustomizerSheet,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.cream,
-                        side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.18),
+                    if (_showQuickChips || _messages.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: SizedBox(
+                          height: 34,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            children: [
+                              _QuickChip(
+                                label: 'ساعدني أبدأ ⚡',
+                                onTap: () => showHelpMeStartSheet(
+                                  context: context,
+                                  apiClient: widget.apiClient,
+                                  userId: widget.user.id,
+                                  focusController: _effectiveFocusController,
+                                  notificationsEnabled: _hasNotificationChannel,
+                                  onEnableNotificationsRequested:
+                                      widget.onEnableNotificationsRequested,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _QuickChip(
+                                label: 'فكرني بكرة الساعة 8 أذاكر',
+                                onTap: () =>
+                                    _send('فكرني بكرة الساعة 8 أذاكر'),
+                              ),
+                              const SizedBox(width: 8),
+                              _QuickChip(
+                                label: 'رتب لي يومي',
+                                onTap: () => _send(
+                                    'أنا مضغوط النهارده، ساعدني أرتب يومي'),
+                              ),
+                              const SizedBox(width: 8),
+                              _QuickChip(
+                                label: 'شجعني على طريقتك 😂',
+                                onTap: () => _send(
+                                    'مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
+                              ),
+                              const SizedBox(width: 8),
+                              _QuickChip(
+                                label: 'بتتذكر عني إيه؟',
+                                onTap: () =>
+                                    _send('إيه الحاجات اللي فاكرها عني؟'),
+                              ),
+                            ],
+                          ),
                         ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        visualDensity: VisualDensity.compact,
                       ),
-                      icon: const Icon(
-                        Icons.tune_rounded,
-                        size: 17,
-                        color: AppTheme.teal,
-                      ),
-                      label: const Text(
-                        'تخصيص المساعد',
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
                   ],
                 ),
               ),
-        SizedBox(
-          height: 38,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              _QuickChip(
-                label: 'ساعدني أبدأ ⚡',
-                onTap: () => showHelpMeStartSheet(
-                  context: context,
-                  apiClient: widget.apiClient,
-                  userId: widget.user.id,
-                  focusController: _effectiveFocusController,
-                  notificationsEnabled: _hasNotificationChannel,
-                  onEnableNotificationsRequested:
-                      widget.onEnableNotificationsRequested,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _QuickChip(
-                label: 'فكرني بكرة الساعة 8 أذاكر',
-                onTap: () => _send('فكرني بكرة الساعة 8 أذاكر'),
-              ),
-              const SizedBox(width: 8),
-              _QuickChip(
-                label: 'رتب لي يومي',
-                onTap: () => _send('أنا مضغوط النهارده، ساعدني أرتب يومي'),
-              ),
-              const SizedBox(width: 8),
-              _QuickChip(
-                label: 'شجعني على طريقتك 😂',
-                onTap: () => _send('مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
-              ),
-              const SizedBox(width: 8),
-              _QuickChip(
-                label: 'بتتذكر عني إيه؟',
-                onTap: () => _send('إيه الحاجات اللي فاكرها عني؟'),
-              ),
-            ],
-          ),
-        ),
         if (_activeCrisisCard != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -1778,74 +1820,157 @@ class _ChatScreenState extends State<ChatScreen> {
                                             ),
                                           ),
                                           const SizedBox(height: 8),
-                                          Wrap(
-                                            spacing: 8,
-                                            runSpacing: 6,
-                                            children: [
-                                              FilledButton.icon(
-                                                style: FilledButton.styleFrom(
-                                                  visualDensity: VisualDensity.compact,
-                                                ),
-                                                onPressed: () => showHelpMeStartSheet(
-                                                  context: context,
-                                                  apiClient: widget.apiClient,
-                                                  userId: widget.user.id,
-                                                  focusController:
-                                                      _effectiveFocusController,
-                                                  preloadedSuggestion:
-                                                      msg.startSuggestion,
-                                                  notificationsEnabled:
-                                                      _hasNotificationChannel,
-                                                  onEnableNotificationsRequested:
-                                                      widget
-                                                          .onEnableNotificationsRequested,
-                                                ),
-                                                icon: const Icon(
-                                                  Icons.play_arrow_rounded,
-                                                  size: 16,
-                                                ),
-                                                label: const Text('ابدأ جلسة تركيز'),
-                                              ),
-                                              OutlinedButton(
-                                                style: OutlinedButton.styleFrom(
-                                                  visualDensity: VisualDensity.compact,
-                                                ),
-                                                onPressed: () => showHelpMeStartSheet(
-                                                  context: context,
-                                                  apiClient: widget.apiClient,
-                                                  userId: widget.user.id,
-                                                  focusController:
-                                                      _effectiveFocusController,
-                                                  initialTaskTitle: msg
-                                                      .startSuggestion!.taskTitle,
-                                                  initialShrink: true,
-                                                  notificationsEnabled:
-                                                      _hasNotificationChannel,
-                                                  onEnableNotificationsRequested:
-                                                      widget
-                                                          .onEnableNotificationsRequested,
-                                                ),
-                                                child: const Text('صغّر الخطوة'),
-                                              ),
-                                              TextButton(
-                                                style: TextButton.styleFrom(
-                                                  visualDensity: VisualDensity.compact,
-                                                ),
-                                                onPressed: () => showHelpMeStartSheet(
-                                                  context: context,
-                                                  apiClient: widget.apiClient,
-                                                  userId: widget.user.id,
-                                                  focusController:
-                                                      _effectiveFocusController,
-                                                  notificationsEnabled:
-                                                      _hasNotificationChannel,
-                                                  onEnableNotificationsRequested:
-                                                      widget
-                                                          .onEnableNotificationsRequested,
-                                                ),
-                                                child: const Text('غيّر المهمة'),
-                                              ),
-                                            ],
+                                          Builder(
+                                            builder: (ctx) {
+                                              final chosenMins =
+                                                  _suggestionMinutesByMsgId[msg.id] ??
+                                                      msg.startSuggestion!
+                                                          .suggestedMinutes;
+                                              return Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  Wrap(
+                                                    spacing: 6,
+                                                    runSpacing: 4,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      const Text(
+                                                        'المدة:',
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          color:
+                                                              AppTheme.mutedText,
+                                                        ),
+                                                      ),
+                                                      for (final m
+                                                          in const [5, 10, 25])
+                                                        ChoiceChip(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          label: Text(
+                                                            m == 5 &&
+                                                                    msg.startSuggestion!
+                                                                            .suggestedMinutes ==
+                                                                        5
+                                                                ? '5 د (مقترحة)'
+                                                                : '$m د',
+                                                            style:
+                                                                const TextStyle(
+                                                              fontSize: 11,
+                                                            ),
+                                                          ),
+                                                          selected:
+                                                              chosenMins == m,
+                                                          onSelected: (_) =>
+                                                              setState(() {
+                                                            _suggestionMinutesByMsgId[
+                                                                msg.id] = m;
+                                                          }),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                  Wrap(
+                                                    spacing: 8,
+                                                    runSpacing: 6,
+                                                    children: [
+                                                      FilledButton.icon(
+                                                        style: FilledButton
+                                                            .styleFrom(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                        ),
+                                                        onPressed: () =>
+                                                            showHelpMeStartSheet(
+                                                          context: context,
+                                                          apiClient:
+                                                              widget.apiClient,
+                                                          userId:
+                                                              widget.user.id,
+                                                          focusController:
+                                                              _effectiveFocusController,
+                                                          preloadedSuggestion: msg
+                                                              .startSuggestion,
+                                                          initialSelectedMinutes:
+                                                              chosenMins,
+                                                          notificationsEnabled:
+                                                              _hasNotificationChannel,
+                                                          onEnableNotificationsRequested:
+                                                              widget
+                                                                  .onEnableNotificationsRequested,
+                                                        ),
+                                                        icon: const Icon(
+                                                          Icons
+                                                              .play_arrow_rounded,
+                                                          size: 16,
+                                                        ),
+                                                        label: Text(
+                                                            'ابدأ جلسة تركيز ($chosenMins د)'),
+                                                      ),
+                                                      OutlinedButton(
+                                                        style: OutlinedButton
+                                                            .styleFrom(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                        ),
+                                                        onPressed: () =>
+                                                            showHelpMeStartSheet(
+                                                          context: context,
+                                                          apiClient:
+                                                              widget.apiClient,
+                                                          userId:
+                                                              widget.user.id,
+                                                          focusController:
+                                                              _effectiveFocusController,
+                                                          initialTaskTitle: msg
+                                                              .startSuggestion!
+                                                              .taskTitle,
+                                                          initialShrink: true,
+                                                          notificationsEnabled:
+                                                              _hasNotificationChannel,
+                                                          onEnableNotificationsRequested:
+                                                              widget
+                                                                  .onEnableNotificationsRequested,
+                                                        ),
+                                                        child: const Text(
+                                                            'صغّر الخطوة'),
+                                                      ),
+                                                      TextButton(
+                                                        style: TextButton
+                                                            .styleFrom(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                        ),
+                                                        onPressed: () =>
+                                                            showHelpMeStartSheet(
+                                                          context: context,
+                                                          apiClient:
+                                                              widget.apiClient,
+                                                          userId:
+                                                              widget.user.id,
+                                                          focusController:
+                                                              _effectiveFocusController,
+                                                          notificationsEnabled:
+                                                              _hasNotificationChannel,
+                                                          onEnableNotificationsRequested:
+                                                              widget
+                                                                  .onEnableNotificationsRequested,
+                                                        ),
+                                                        child: const Text(
+                                                            'غيّر المهمة'),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              );
+                                            },
                                           ),
                                         ],
                                       ),
