@@ -2078,6 +2078,19 @@ def test_stage1_help_start_focus_sessions_snooze_and_idempotency(tmp_path: Path)
     ).json()
     assert hs_shrunk["suggested_minutes"] == 2
     assert len(hs_shrunk["step_text"]) > 10
+    assert "العناوين الرئيسية" in hs_known["step_text"]
+    assert "العامودية" not in hs_known["step_text"]
+    assert "الهبد" not in hs_known["step_text"]
+
+    from app.services.chat_service import polish_reply_consistency
+    cleaned_lingo = polish_reply_consistency(
+        "اقرأ العناوين الرئيسية والعامودية ونقفل فيها الهبد.",
+        user_gender="male",
+        allow_nicknames=False,
+    )
+    assert "العامودية" not in cleaned_lingo
+    assert "الهبد" not in cleaned_lingo
+    assert "العناوين الرئيسية" in cleaned_lingo
 
     # 3. Chat client_request_id idempotency prevents duplicate reminders/messages on retry
     u_male = client.post(

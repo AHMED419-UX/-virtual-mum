@@ -687,12 +687,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(saveDailyPlanCalls, 1);
 
-      // Verify Prayer Times card + next prayer countdown + notification toggle
+      // Verify secondary Daily Hub sections start collapsed so Daily Plan stays uncluttered, then expand & verify each
       await tester.scrollUntilVisible(
         find.text('مواقيت الصلاة'),
         120,
         scrollable: dailyScroll,
       );
+      expect(find.text('5:09 ص'), findsNothing); // Collapsed by default!
+      await tester.ensureVisible(find.text('عرض ▾').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('عرض ▾').first); // Expands مواقيت الصلاة
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text('5:09 ص'),
         120,
@@ -715,6 +720,15 @@ void main() {
       expect(find.text('قبل بـ 10 د'), findsOneWidget);
 
       await tester.scrollUntilVisible(
+        find.text('أذكاري'),
+        180,
+        scrollable: dailyScroll,
+      );
+      await tester.ensureVisible(find.text('عرض ▾').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('عرض ▾').first); // Expands أذكاري
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
         find.text('تصفير العداد'),
         180,
         scrollable: dailyScroll,
@@ -727,6 +741,15 @@ void main() {
       expect(tapAzkarCalls, 1);
       expect(find.text('1'), findsWidgets);
 
+      await tester.scrollUntilVisible(
+        find.text('ملخص اليوم الصوتي'),
+        220,
+        scrollable: dailyScroll,
+      );
+      await tester.ensureVisible(find.text('عرض ▾').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('عرض ▾').first); // Expands ملخص اليوم الصوتي
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text('اسمع رسالة الصباح 🎧'),
         240,
@@ -1812,6 +1835,24 @@ void main() {
         prefPayloads.any((p) => p['clear_quiet_hours'] == true),
         isTrue,
       );
+
+      // 5. Verify non-JSON HTML 404/502 response converts to friendly Arabic error (NEVER raw FormatException)
+      final badApi = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient(
+          (_) async => http.Response('The page could not be found\n\nNOT_FOUND', 404),
+        ),
+      );
+      Object? caughtErr;
+      try {
+        await badApi.startFocusSession(userId: 'u-s2', taskTitle: 'تجربة', durationMinutes: 5);
+      } catch (e) {
+        caughtErr = e;
+      }
+      expect(caughtErr, isA<ApiException>());
+      final uiMsg = friendlyUiError(caughtErr!);
+      expect(uiMsg.contains('FormatException'), isFalse);
+      expect(uiMsg.contains('غير متاحة'), isTrue);
     },
   );
 }

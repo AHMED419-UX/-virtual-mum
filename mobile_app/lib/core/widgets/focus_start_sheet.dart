@@ -502,7 +502,10 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = 'تعذر تحضير خطوة البداية: $e';
+          _error = friendlyUiError(
+            e,
+            fallback: 'تعذر تحضير خطوة البداية حاليًا، جرّب مرة أخرى.',
+          );
         });
       }
     }
@@ -547,7 +550,10 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
       );
     } catch (e) {
       if (mounted) {
-        setState(() => _error = 'تعذر بدء الجلسة: $e');
+        setState(() => _error = friendlyUiError(
+              e,
+              fallback: 'تعذر بدء جلسة التركيز حاليًا، جرّب مرة أخرى.',
+            ));
       }
     }
   }
@@ -876,14 +882,35 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
         stepText: widget.stepText,
       );
     } catch (e) {
-      if (mounted) setState(() => _error = 'تعذر بدء الجلسة: $e');
+      if (mounted) {
+        setState(() => _error = friendlyUiError(
+              e,
+              fallback: 'تعذر بدء جلسة التركيز حاليًا، جرّب مرة أخرى.',
+            ));
+      }
     } finally {
       if (mounted) setState(() => _starting = false);
     }
   }
 
+  Future<void> _runControllerAction(Future<void> Function() fn) async {
+    try {
+      await fn();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = friendlyUiError(e));
+      }
+    }
+  }
+
   Future<void> _handleDoneOutcome(FocusSessionModel sess) async {
-    final finished = await widget.focusController.finish('done');
+    FocusSessionModel? finished;
+    try {
+      finished = await widget.focusController.finish('done');
+    } catch (e) {
+      if (mounted) setState(() => _error = friendlyUiError(e));
+      return;
+    }
     if (!mounted || finished == null) return;
 
     // Timer completion NEVER auto-completes the task without explicit user confirmation.
@@ -925,7 +952,12 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
 
   Future<void> _handleNeedMoreTime(FocusSessionModel sess) async {
     final hostContext = Navigator.of(context).context;
-    await widget.focusController.finish('need_more_time');
+    try {
+      await widget.focusController.finish('need_more_time');
+    } catch (e) {
+      if (mounted) setState(() => _error = friendlyUiError(e));
+      return;
+    }
     if (!mounted) return;
     Navigator.pop(context);
     if (!hostContext.mounted) return;
@@ -946,7 +978,12 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
 
   Future<void> _handleCouldNotStart(FocusSessionModel sess) async {
     final hostContext = Navigator.of(context).context;
-    await widget.focusController.finish('could_not_start');
+    try {
+      await widget.focusController.finish('could_not_start');
+    } catch (e) {
+      if (mounted) setState(() => _error = friendlyUiError(e));
+      return;
+    }
     if (!mounted) return;
     Navigator.pop(context);
     if (!hostContext.mounted) return;
@@ -1170,9 +1207,9 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                             child: OutlinedButton.icon(
                               onPressed: widget.focusController.busy
                                   ? null
-                                  : () => sess.status == 'paused'
+                                  : () => _runControllerAction(() => sess.status == 'paused'
                                       ? widget.focusController.resume()
-                                      : widget.focusController.pause(),
+                                      : widget.focusController.pause()),
                               icon: Icon(
                                 sess.status == 'paused'
                                     ? Icons.play_arrow_rounded
@@ -1191,9 +1228,13 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                               ),
                               onPressed: widget.focusController.busy
                                   ? null
-                                  : () async {
-                                      await widget.focusController.finish('ended_early');
-                                      if (context.mounted) Navigator.pop(context);
+                                  : () {
+                                      final nav = Navigator.of(context);
+                                      _runControllerAction(() async {
+                                        await widget.focusController
+                                            .finish('ended_early');
+                                        if (mounted) nav.pop();
+                                      });
                                     },
                               icon: const Icon(Icons.stop_rounded),
                               label: const Text('إنهاء'),

@@ -111,6 +111,8 @@
     { "source": "/memories/(.*)", "destination": "/api/index" },
     { "source": "/reminders", "destination": "/api/index" },
     { "source": "/reminders/(.*)", "destination": "/api/index" },
+    { "source": "/focus-sessions", "destination": "/api/index" },
+    { "source": "/focus-sessions/(.*)", "destination": "/api/index" },
     { "source": "/emergency-contacts", "destination": "/api/index" },
     { "source": "/emergency-contacts/(.*)", "destination": "/api/index" },
     { "source": "/sos/(.*)", "destination": "/api/index" },

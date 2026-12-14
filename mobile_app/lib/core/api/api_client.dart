@@ -15,6 +15,21 @@ class ApiException implements Exception {
   String toString() => 'ApiException($statusCode): $message';
 }
 
+/// Converts low-level network/JSON exceptions into simple, user-friendly Arabic text.
+String friendlyUiError(Object err, {String fallback = 'حصل عطل مؤقت، جرّب مرة أخرى بعد لحظة.'}) {
+  if (err is ApiException) {
+    final msg = err.message.trim();
+    if (msg.isNotEmpty) return msg;
+  }
+  if (err is TimeoutException) {
+    return 'الطلب استغرق وقتًا أطول من المعتاد، تأكد من الاتصال وجرّب مرة أخرى.';
+  }
+  if (err is FormatException) {
+    return 'تعذر قراءة استجابة الخادم حاليًا، جرّب تحديث الصفحة والمحاولة من جديد.';
+  }
+  return fallback;
+}
+
 class ChatTurnResult {
   final String reply;
   final bool isIncognito;
@@ -220,8 +235,24 @@ class VirtualMumApiClient {
 
   Map<String, dynamic> _decode(http.Response res) {
     final bodyText = utf8.decode(res.bodyBytes);
-    final dynamic decoded =
-        bodyText.isEmpty ? <String, dynamic>{} : jsonDecode(bodyText);
+    dynamic decoded;
+    if (bodyText.trim().isEmpty) {
+      decoded = <String, dynamic>{};
+    } else {
+      try {
+        decoded = jsonDecode(bodyText);
+      } on FormatException {
+        if (res.statusCode == 401 &&
+            !(res.request?.url.path.endsWith('/exchange') ?? false)) {
+          onUnauthorized?.call();
+        }
+        final code = res.statusCode >= 400 ? res.statusCode : 502;
+        final msg = res.statusCode == 404
+            ? 'هذه الخدمة غير متاحة حاليًا على الخادم، جرّب تحديث الصفحة.'
+            : 'تعذر قراءة استجابة الخادم حاليًا، جرّب مرة أخرى بعد لحظة.';
+        throw ApiException(code, msg);
+      }
+    }
     if (res.statusCode >= 400) {
       if (res.statusCode == 401 &&
           !(res.request?.url.path.endsWith('/exchange') ?? false)) {
@@ -233,7 +264,10 @@ class VirtualMumApiClient {
         _extractErrorMessage(rawDetail, res.statusCode),
       );
     }
-    return Map<String, dynamic>.from(decoded as Map);
+    if (decoded is! Map) {
+      throw ApiException(502, 'تنسيق استجابة غير متوقع من الخادم، حاول مرة أخرى.');
+    }
+    return Map<String, dynamic>.from(decoded);
   }
 
   Future<Map<String, dynamic>> health() async {

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/models/models.dart';
@@ -86,6 +87,14 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   bool _showAllPlanItems = false;
   bool? _weeklyReviewLocalOverride;
   bool _togglingWeekly = false;
+  bool _showPrayerSection = true;
+  bool _prayerExpanded = false;
+  bool _showAzkarSection = true;
+  bool _azkarExpanded = false;
+  bool _showBriefSection = true;
+  bool _briefExpanded = false;
+  bool _showWellbeingSection = true;
+  bool _wellbeingExpanded = false;
   PrayerScheduleModel? _prayerSchedule;
   bool _savingPrayer = false;
   bool _pushGranted = false;
@@ -126,7 +135,134 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     final now = DateTime.now();
     _selectedPlanDate = DateTime(now.year, now.month, now.day);
     widget.refreshTrigger?.addListener(_onExternalRefresh);
+    _loadSectionPrefs();
     _loadAll();
+  }
+
+  Future<void> _loadSectionPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = widget.user.id;
+      if (!mounted) return;
+      setState(() {
+        _showPrayerSection = prefs.getBool('hub_show_prayer_$uid') ?? true;
+        _showAzkarSection = prefs.getBool('hub_show_azkar_$uid') ?? true;
+        _showBriefSection = prefs.getBool('hub_show_brief_$uid') ?? true;
+        _showWellbeingSection = prefs.getBool('hub_show_wellbeing_$uid') ?? true;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _setSectionVisible(String key, bool visible) async {
+    setState(() {
+      if (key == 'prayer') {
+        _showPrayerSection = visible;
+        if (!visible) _prayerExpanded = false;
+      } else if (key == 'azkar') {
+        _showAzkarSection = visible;
+        if (!visible) _azkarExpanded = false;
+      } else if (key == 'brief') {
+        _showBriefSection = visible;
+        if (!visible) _briefExpanded = false;
+      } else if (key == 'wellbeing') {
+        _showWellbeingSection = visible;
+        if (!visible) _wellbeingExpanded = false;
+      }
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('hub_show_${key}_${widget.user.id}', visible);
+    } catch (_) {}
+  }
+
+  Widget _buildCollapsibleSection({
+    required String sectionKey,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String summary,
+    required bool expanded,
+    required VoidCallback onToggleExpand,
+    required Widget expandedChild,
+  }) {
+    if (expanded) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Spacer(),
+              TextButton.icon(
+                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                onPressed: onToggleExpand,
+                icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 17),
+                label: Text('طي $title', style: const TextStyle(fontSize: 11.5)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: AppTheme.mutedText,
+                ),
+                onPressed: () => _setSectionVisible(sectionKey, false),
+                icon: const Icon(Icons.visibility_off_outlined, size: 15),
+                label: const Text('إخفاء', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ),
+          expandedChild,
+        ],
+      );
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(icon, color: iconColor, size: 19),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (summary.isNotEmpty)
+                    Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppTheme.mutedText,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              onPressed: onToggleExpand,
+              child: const Text('عرض ▾'),
+            ),
+            IconButton(
+              tooltip: 'إخفاء $title',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _setSectionVisible(sectionKey, false),
+              icon: const Icon(
+                Icons.visibility_off_outlined,
+                size: 17,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -2293,42 +2429,128 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               ),
               const SizedBox(height: 12),
               dailyPlanListWidget,
-              if (_prayerSchedule != null) ...[
-                const SizedBox(height: 12),
-                _buildPrayerCard(),
-              ],
-              if (_azkar.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                azkarWidget,
-              ],
-              const SizedBox(height: 12),
-              briefWidget,
-          milestoneWidget,
-          const SizedBox(height: 14),
-          if (isWide)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: habitsWidget),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    children: [
-                      moodWidget,
-                      const SizedBox(height: 14),
-                      insightsWidget,
-                    ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    'أقسام يومي الإضافية:',
+                    style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
                   ),
+                  if (_prayerSchedule != null)
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('مواقيت الصلاة 🕌',
+                          style: TextStyle(fontSize: 11.5)),
+                      selected: _showPrayerSection,
+                      onSelected: (v) => _setSectionVisible('prayer', v),
+                    ),
+                  if (_azkar.isNotEmpty)
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('أذكاري 🌙',
+                          style: TextStyle(fontSize: 11.5)),
+                      selected: _showAzkarSection,
+                      onSelected: (v) => _setSectionVisible('azkar', v),
+                    ),
+                  if (_brief != null)
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('ملخص اليوم ☀️',
+                          style: TextStyle(fontSize: 11.5)),
+                      selected: _showBriefSection,
+                      onSelected: (v) => _setSectionVisible('brief', v),
+                    ),
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    label: const Text('العادات والمزاج 🔥',
+                        style: TextStyle(fontSize: 11.5)),
+                    selected: _showWellbeingSection,
+                    onSelected: (v) => _setSectionVisible('wellbeing', v),
+                  ),
+                ],
+              ),
+              if (_prayerSchedule != null && _showPrayerSection) ...[
+                const SizedBox(height: 10),
+                _buildCollapsibleSection(
+                  sectionKey: 'prayer',
+                  icon: Icons.mosque_rounded,
+                  iconColor: AppTheme.teal,
+                  title: 'مواقيت الصلاة',
+                  summary: _prayerSchedule?.nextPrayer != null
+                      ? 'القادمة: ${_prayerSchedule!.nextPrayer!.nameAr} (${_prayerSchedule!.nextPrayer!.time12})'
+                      : _prayerSchedule!.settings.cityName,
+                  expanded: _prayerExpanded,
+                  onToggleExpand: () =>
+                      setState(() => _prayerExpanded = !_prayerExpanded),
+                  expandedChild: _buildPrayerCard(),
                 ),
               ],
-            )
-          else ...[
-            habitsWidget,
-            const SizedBox(height: 14),
-            moodWidget,
-            const SizedBox(height: 14),
-            insightsWidget,
-          ],
+              if (_azkar.isNotEmpty && _showAzkarSection) ...[
+                const SizedBox(height: 10),
+                _buildCollapsibleSection(
+                  sectionKey: 'azkar',
+                  icon: Icons.nights_stay_outlined,
+                  iconColor: AppTheme.amberGlow,
+                  title: 'أذكاري',
+                  summary: 'كملت $completedAzkarCount من ${_azkar.length} أذكار',
+                  expanded: _azkarExpanded,
+                  onToggleExpand: () =>
+                      setState(() => _azkarExpanded = !_azkarExpanded),
+                  expandedChild: azkarWidget,
+                ),
+              ],
+              if (_brief != null && _showBriefSection) ...[
+                const SizedBox(height: 10),
+                _buildCollapsibleSection(
+                  sectionKey: 'brief',
+                  icon: _brief!.period == 'morning'
+                      ? Icons.wb_sunny_rounded
+                      : Icons.nights_stay_rounded,
+                  iconColor: AppTheme.coral,
+                  title: 'ملخص اليوم الصوتي',
+                  summary: _brief!.headline,
+                  expanded: _briefExpanded,
+                  onToggleExpand: () =>
+                      setState(() => _briefExpanded = !_briefExpanded),
+                  expandedChild: briefWidget,
+                ),
+              ],
+              milestoneWidget,
+              if (_showWellbeingSection) ...[
+                const SizedBox(height: 10),
+                _buildCollapsibleSection(
+                  sectionKey: 'wellbeing',
+                  icon: Icons.local_fire_department_rounded,
+                  iconColor: AppTheme.coral,
+                  title: 'العادات والمزاج',
+                  summary: '${_habits.length} عادات • سجل مزاجك اليومي',
+                  expanded: _wellbeingExpanded,
+                  onToggleExpand: () =>
+                      setState(() => _wellbeingExpanded = !_wellbeingExpanded),
+                  expandedChild: isWide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: habitsWidget),
+                            const SizedBox(width: 14),
+                            Expanded(child: moodWidget),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            habitsWidget,
+                            const SizedBox(height: 12),
+                            moodWidget,
+                          ],
+                        ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              insightsWidget,
         ],
       ),
         ),
