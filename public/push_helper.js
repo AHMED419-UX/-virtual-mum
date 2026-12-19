@@ -70,13 +70,32 @@
     return reg;
   }
 
+  function classifySubscribeError(err, permission) {
+    var raw = String(err || '');
+    var name = (err && err.name) ? String(err.name) : '';
+    var lower = raw.toLowerCase();
+    if (permission === 'denied' || name === 'NotAllowedError' || lower.indexOf('denied') !== -1 || lower.indexOf('permission') !== -1) {
+      return 'denied';
+    }
+    if (name === 'AbortError' || lower.indexOf('push service error') !== -1 || lower.indexOf('registration failed') !== -1) {
+      return 'push_service_blocked';
+    }
+    if (name === 'InvalidStateError') {
+      return 'sw_invalid_state';
+    }
+    if (name === 'NotSupportedError') {
+      return 'unsupported';
+    }
+    return 'subscription_failed';
+  }
+
   window.vmGetPushStatus = async function () {
     try {
       if (isIosNonStandalone()) {
-        return JSON.stringify({ supported: false, permission: 'ios_homescreen', subscribed: false });
+        return JSON.stringify({ supported: false, permission: 'ios_homescreen', subscribed: false, localReady: false });
       }
       if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-        return JSON.stringify({ supported: false, permission: 'unsupported', subscribed: false });
+        return JSON.stringify({ supported: false, permission: 'unsupported', subscribed: false, localReady: false });
       }
       var reg = await navigator.serviceWorker.getRegistration('/');
       var sub = reg ? await reg.pushManager.getSubscription() : null;
@@ -84,10 +103,40 @@
         supported: true,
         permission: Notification.permission,
         subscribed: !!sub,
+        localReady: Notification.permission === 'granted',
         endpoint: sub ? sub.endpoint : null,
       });
-    } catch (e) {
-      return JSON.stringify({ supported: false, permission: 'error', subscribed: false, reason: String(e) });
+    } catch (_) {
+      return JSON.stringify({ supported: false, permission: 'error', subscribed: false, localReady: false, reason: 'unavailable' });
+    }
+  };
+
+  window.vmShowLocalNotification = async function (title, body, tag) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') {
+        return false;
+      }
+      if ('serviceWorker' in navigator) {
+        var reg = await navigator.serviceWorker.getRegistration('/');
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title || 'Virtual Mum ❤️', {
+            body: body || '',
+            icon: '/icons/Icon-192.png',
+            badge: '/icons/Icon-192.png',
+            tag: tag || 'virtual-mum-local',
+            data: { url: '/' },
+          });
+          return true;
+        }
+      }
+      new Notification(title || 'Virtual Mum ❤️', {
+        body: body || '',
+        icon: '/icons/Icon-192.png',
+        tag: tag || 'virtual-mum-local',
+      });
+      return true;
+    } catch (_) {
+      return false;
     }
   };
 
@@ -108,26 +157,30 @@
   };
 
   window.vmSubscribeWebPush = async function (vapidPublicKey) {
+    var permission = 'default';
     try {
       if (isIosNonStandalone()) {
-        return JSON.stringify({ ok: false, reason: 'ios_homescreen' });
+        return JSON.stringify({ ok: false, reason: 'ios_homescreen', permission: 'default' });
       }
       if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-        return JSON.stringify({ ok: false, reason: 'unsupported' });
+        return JSON.stringify({ ok: false, reason: 'unsupported', permission: 'unsupported' });
       }
       // Request permission BEFORE any async network or SW step to keep transient user activation alive.
-      var permission = Notification.permission;
+      permission = Notification.permission;
       if (permission === 'default') {
         permission = await Notification.requestPermission();
       }
       if (permission !== 'granted') {
-        return JSON.stringify({ ok: false, reason: permission || 'denied' });
+        return JSON.stringify({ ok: false, reason: permission || 'denied', permission: permission || 'denied' });
       }
       if (!vapidPublicKey) {
-        return JSON.stringify({ ok: false, reason: 'missing_vapid_key' });
+        return JSON.stringify({ ok: false, reason: 'missing_vapid_key', permission: permission });
       }
 
       var reg = await ensurePushRegistration();
+      if (!reg || !reg.pushManager) {
+        return JSON.stringify({ ok: false, reason: 'sw_invalid_state', permission: permission });
+      }
       var appServerKey = urlBase64ToUint8Array(vapidPublicKey);
       var subscription = await reg.pushManager.getSubscription();
       if (!subscription) {
@@ -145,7 +198,11 @@
               applicationServerKey: appServerKey,
             });
           } else {
-            throw subErr;
+            return JSON.stringify({
+              ok: false,
+              reason: classifySubscribeError(subErr, permission),
+              permission: permission,
+            });
           }
         }
       }
@@ -153,17 +210,22 @@
       var p256dh = subscription.getKey('p256dh');
       var auth = subscription.getKey('auth');
       if (!p256dh || !auth) {
-        return JSON.stringify({ ok: false, reason: 'missing_keys' });
+        return JSON.stringify({ ok: false, reason: 'missing_keys', permission: permission });
       }
       return JSON.stringify({
         ok: true,
+        permission: permission,
         endpoint: subscription.endpoint,
         p256dh: arrayBufferToBase64Url(p256dh),
         auth: arrayBufferToBase64Url(auth),
         userAgent: navigator.userAgent || '',
       });
     } catch (e) {
-      return JSON.stringify({ ok: false, reason: String(e) });
+      return JSON.stringify({
+        ok: false,
+        reason: classifySubscribeError(e, permission),
+        permission: permission,
+      });
     }
   };
 })();

@@ -112,6 +112,21 @@ class AppTheme {
           const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
         ),
       ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: cardElevated,
+        contentTextStyle: const TextStyle(
+          color: cream,
+          fontSize: 13.5,
+          height: 1.45,
+        ),
+        actionTextColor: teal,
+        closeIconColor: mutedText,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+        ),
+      ),
     );
   }
 }

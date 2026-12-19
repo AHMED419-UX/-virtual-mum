@@ -1340,21 +1340,29 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                 ),
                 const SizedBox(height: 10),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _ageCtrl,
                         keyboardType: TextInputType.number,
                         decoration: const InputDecoration(
-                          labelText: 'السن (يُحدّد أسلوب الكلام والأمان)',
-                          isDense: true,
+                          labelText: 'السن',
+                          helperText: 'يُحدّد أسلوب الكلام والأمان',
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 10),
-                    FilledButton(
-                      onPressed: _saveIdentityProfile,
-                      child: const Text('حفظ'),
+                    SizedBox(
+                      height: 48,
+                      child: FilledButton(
+                        onPressed: _saveIdentityProfile,
+                        child: const Text('حفظ'),
+                      ),
                     ),
                   ],
                 ),

@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:virtual_mum_app/core/api/api_client.dart';
 import 'package:virtual_mum_app/core/models/models.dart';
+import 'package:virtual_mum_app/core/theme/app_theme.dart';
 import 'package:virtual_mum_app/core/utils/arabic_date.dart';
+import 'package:virtual_mum_app/core/utils/push_helper.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
 import 'package:virtual_mum_app/core/widgets/focus_start_sheet.dart';
 import 'package:virtual_mum_app/features/chat/chat_screen.dart';
@@ -2061,6 +2063,23 @@ void main() {
       );
       expect(field.controller?.text, 'مسودتي المهمة قبل الإلغاء');
       expect(find.byType(BackdropFilter), findsNothing);
+
+      // 4. Push error classification never leaks raw JS AbortError and dark SnackBar theme is floating
+      final pushBlockedLocal = pushErrorFeedback(
+        'AbortError: Registration failed - push service error',
+        localReady: true,
+      );
+      expect(pushBlockedLocal, isNot(contains('AbortError')));
+      expect(pushBlockedLocal, isNot(contains('Registration failed')));
+      expect(pushBlockedLocal, contains('Brave'));
+      expect(pushErrorFeedback('push_service_blocked'), isNotEmpty);
+      expect(pushErrorFeedback('denied'), contains('سماح'));
+      expect(pushErrorFeedback('ios_homescreen'), contains('iPhone'));
+      expect(pushErrorFeedback('weird_unknown_reason'), isNot(contains('weird_unknown_reason')));
+
+      final theme = AppTheme.darkTheme();
+      expect(theme.snackBarTheme.behavior, SnackBarBehavior.floating);
+      expect(theme.snackBarTheme.backgroundColor, AppTheme.cardElevated);
     },
   );
 }

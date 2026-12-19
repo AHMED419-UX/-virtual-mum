@@ -638,18 +638,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }
   }
 
-  String _pushPermissionFeedback(String reason) {
-    switch (reason) {
-      case 'denied':
-        return 'إذن الإشعارات مرفوض في المتصفح (أو وضع التصفح الخفي). افتح إعدادات الموقع بجانب الرابط واجعل الإشعارات "سماح" ثم اضغط هنا.';
-      case 'default':
-        return 'لم يتم قبول إذن الإشعارات بعد — اضغط "سماح / Allow" عند ظهور نافذة المتصفح.';
-      case 'ios_homescreen':
-        return 'على iPhone/iPad: اضغط مشاركة ثم "إضافة للشاشة الرئيسية" وافتح التطبيق لتفعيل الإشعارات.';
-      default:
-        return 'تعذر تفعيل إشعارات المتصفح حاليًا — تأكد من دعم المتصفح وإذونات الموقع.';
-    }
-  }
+  String _pushPermissionFeedback(String reason, {bool localReady = false}) =>
+      pushErrorFeedback(reason, localReady: localReady);
 
   Future<void> _enableWebPush() async {
     final messenger = ScaffoldMessenger.of(context);
@@ -686,8 +676,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
         }
       } else if (mounted) {
         final reason = subRes['reason']?.toString() ?? 'unknown';
+        final localReady = (subRes['permission']?.toString() ?? perm) == 'granted';
         messenger.showSnackBar(
-          SnackBar(content: Text(_pushPermissionFeedback(reason))),
+          SnackBar(
+            duration: const Duration(seconds: 7),
+            content: Text(_pushPermissionFeedback(reason, localReady: localReady)),
+          ),
         );
       }
     } catch (e) {

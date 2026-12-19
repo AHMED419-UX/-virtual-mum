@@ -11,3 +11,11 @@ Future<Map<String, dynamic>> subscribeBrowserWebPushPlatform(
 ) async {
   return {'ok': false, 'reason': 'unsupported'};
 }
+
+Future<bool> showBrowserLocalNotificationPlatform(
+  String title,
+  String body,
+  String tag,
+) async {
+  return false;
+}

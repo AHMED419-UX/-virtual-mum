@@ -10,6 +10,13 @@ external JSPromise<JSString>? _vmGetPushStatus();
 @JS('vmRequestNotificationPermission')
 external JSPromise<JSString>? _vmRequestNotificationPermission();
 
+@JS('vmShowLocalNotification')
+external JSPromise<JSBoolean>? _vmShowLocalNotification(
+  JSString title,
+  JSString body,
+  JSString tag,
+);
+
 Future<String> requestBrowserNotificationPermissionPlatform() async {
   try {
     final promise = _vmRequestNotificationPermission();
@@ -41,5 +48,19 @@ Future<Map<String, dynamic>> subscribeBrowserWebPushPlatform(
     return Map<String, dynamic>.from(jsonDecode(raw) as Map);
   } catch (_) {
     return {'ok': false, 'reason': 'subscription_failed'};
+  }
+}
+
+Future<bool> showBrowserLocalNotificationPlatform(
+  String title,
+  String body,
+  String tag,
+) async {
+  try {
+    final promise = _vmShowLocalNotification(title.toJS, body.toJS, tag.toJS);
+    if (promise == null) return false;
+    return (await promise.toDart).toDart;
+  } catch (_) {
+    return false;
   }
 }

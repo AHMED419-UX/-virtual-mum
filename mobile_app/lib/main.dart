@@ -495,12 +495,9 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
       final perm = await requestBrowserNotificationPermission();
       if (perm != 'granted') {
         if (mounted) {
-          final msg = perm == 'denied'
-              ? 'إذن الإشعارات مرفوض في المتصفح (أو التصفح الخفي) — افتح إعدادات الموقع واجعله "سماح".'
-              : perm == 'ios_homescreen'
-                  ? 'على iPhone/iPad أضف التطبيق للشاشة الرئيسية أولاً لتفعيل الإشعارات.'
-                  : 'لم يتم قبول إذن الإشعارات بعد ($perm).';
-          messenger.showSnackBar(SnackBar(content: Text(msg)));
+          messenger.showSnackBar(
+            SnackBar(content: Text(pushErrorFeedback(perm))),
+          );
         }
         return false;
       }
@@ -530,9 +527,20 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
         return true;
       } else if (mounted) {
         final reason = subRes['reason']?.toString() ?? 'unknown';
+        final localReady = (subRes['permission']?.toString() ?? perm) == 'granted';
+        if (localReady) {
+          setState(() {
+            _showPushNudge = false;
+            _pushNotificationsReady = true;
+          });
+        }
         messenger.showSnackBar(
-          SnackBar(content: Text('تعذر إكمال اشتراك الإشعارات ($reason).')),
+          SnackBar(
+            duration: const Duration(seconds: 7),
+            content: Text(pushErrorFeedback(reason, localReady: localReady)),
+          ),
         );
+        return localReady;
       }
     } catch (e) {
       if (mounted) {
@@ -553,6 +561,14 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
       if (dueList.isNotEmpty && mounted) {
         final first = Map<String, dynamic>.from(dueList.first as Map);
         _remindersRefresh.value++;
+        if (kIsWeb && _pushNotificationsReady) {
+          await showBrowserLocalNotification(
+            title: '⏰ حان الآن موعد التذكير',
+            body: first['title']?.toString() ?? 'لديك تذكير مستحق الآن',
+            tag: 'vm-due-${first['id'] ?? 'now'}',
+          );
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             duration: const Duration(seconds: 6),
@@ -676,7 +692,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
           ],
         ),
         actions: [
-          if (_showPushNudge && kIsWeb)
+          if (_showPushNudge && kIsWeb && _tabIndex == 1)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 6),
               child: TextButton.icon(
