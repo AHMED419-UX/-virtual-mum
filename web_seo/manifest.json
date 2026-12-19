@@ -1,0 +1,36 @@
+{
+  "name": "Virtual Mum",
+  "short_name": "Virtual Mum",
+  "start_url": "/app/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F4F3FF",
+  "theme_color": "#5B46F6",
+  "description": "رفيقك الشخصي الذكي بالذكاء الاصطناعي — محادثة بالعامية المصرية، شخصية متكيفة، ذاكرة منظمة، وتذكيرات ذكية.",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/icons/Icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/Icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/Icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/Icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

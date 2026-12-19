@@ -338,7 +338,7 @@ def create_app(
                     detail="GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured yet.",
                 )
             return RedirectResponse(
-                url=f"{app_origin}/?auth_error=google_oauth_not_configured",
+                url=f"{app_origin}/app/?auth_error=google_oauth_not_configured",
                 status_code=302,
             )
 
@@ -400,11 +400,11 @@ def create_app(
         )
         if error:
             return RedirectResponse(
-                url=f"{app_origin}/?auth_error={quote_plus(error)}", status_code=302
+                url=f"{app_origin}/app/?auth_error={quote_plus(error)}", status_code=302
             )
         if not code or not state_data:
             return RedirectResponse(
-                url=f"{app_origin}/?auth_error=invalid_oauth_state", status_code=302
+                url=f"{app_origin}/app/?auth_error=invalid_oauth_state", status_code=302
             )
         try:
             profile = oauth_client.fetch_user_profile(
@@ -435,11 +435,11 @@ def create_app(
                 {"user_id": user["id"]}, cfg.effective_oauth_secret, ttl_seconds=300
             )
             return RedirectResponse(
-                url=f"{app_origin}/?google_token={quote_plus(token)}", status_code=302
+                url=f"{app_origin}/app/?google_token={quote_plus(token)}", status_code=302
             )
         except Exception:
             return RedirectResponse(
-                url=f"{app_origin}/?auth_error=google_exchange_failed", status_code=302
+                url=f"{app_origin}/app/?auth_error=google_exchange_failed", status_code=302
             )
 
     @app.post("/auth/google/exchange")

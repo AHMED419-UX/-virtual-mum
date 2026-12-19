@@ -109,7 +109,8 @@ class EmailService:
                 else f"أهلاً {name} ❤️ حفظت لك التذكير الجديد ده في جدولك:"
             )
 
-        clean_app_url = (self.settings.public_app_url or app_url).strip() or app_url
+        raw_url = (self.settings.public_app_url or app_url).strip() or app_url
+        clean_app_url = raw_url if raw_url.rstrip("/").endswith("/app") else f"{raw_url.rstrip('/')}/app/"
         text_lines = [
             lead,
             "",
@@ -164,7 +165,8 @@ class EmailService:
             return {"sent": False, "reason": "gmail_not_configured", "recipient": recipient}
 
         name = (user.get("display_name") or "صديقي").strip()
-        clean_app_url = (self.settings.public_app_url or app_url).strip() or app_url
+        raw_url = (self.settings.public_app_url or app_url).strip() or app_url
+        clean_app_url = raw_url if raw_url.rstrip("/").endswith("/app") else f"{raw_url.rstrip('/')}/app/"
         subject = "✅ تفعيل إشعارات Gmail من Virtual Mum"
         text_body = (
             f"أهلاً {name}!\n"

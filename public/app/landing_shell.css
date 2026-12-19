@@ -1,5 +1,5 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 html,
@@ -7,10 +7,10 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: radial-gradient(circle at 80% 15%, rgba(250, 136, 113, 0.16), transparent 45%),
-    radial-gradient(circle at 20% 85%, rgba(139, 92, 246, 0.16), transparent 45%),
-    #050817;
-  color: #F8F0E6;
+  background: radial-gradient(circle at 85% 12%, rgba(91, 70, 246, 0.14), transparent 44%),
+    radial-gradient(circle at 15% 82%, rgba(251, 146, 60, 0.12), transparent 44%),
+    #F4F3FF;
+  color: #0F172A;
   font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
 }
 
@@ -22,20 +22,20 @@ body {
 }
 
 .vm-shell-card {
-  background: rgba(22, 32, 64, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(91, 70, 246, 0.14);
+  border-radius: 24px;
   padding: 26px 24px;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.08);
 }
 
 .vm-shell-badge {
   display: inline-block;
   padding: 5px 14px;
   border-radius: 999px;
-  background: rgba(250, 136, 113, 0.15);
-  border: 1px solid rgba(250, 136, 113, 0.4);
-  color: #FA8871;
+  background: #EDE9FE;
+  border: 1px solid rgba(91, 70, 246, 0.28);
+  color: #5B46F6;
   font-size: 0.88rem;
   font-weight: 700;
   margin-bottom: 12px;
@@ -43,15 +43,15 @@ body {
 
 #vm-shell h1 {
   margin: 0 0 10px;
-  font-size: 1.9rem;
+  font-size: 1.85rem;
   line-height: 1.3;
-  color: #F8F0E6;
+  color: #0F172A;
 }
 
 .vm-shell-lead {
   margin: 0 0 18px;
-  color: #CBD5E1;
-  font-size: 1.04rem;
+  color: #52607A;
+  font-size: 1.02rem;
 }
 
 .vm-shell-status {
@@ -59,12 +59,12 @@ body {
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  border-radius: 12px;
-  background: rgba(45, 212, 191, 0.12);
-  border: 1px solid rgba(45, 212, 191, 0.35);
-  color: #2DD4BF;
+  border-radius: 999px;
+  background: #D1FAE5;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #047857;
   font-size: 0.94rem;
-  font-weight: 600;
+  font-weight: 700;
   margin-bottom: 20px;
 }
 
@@ -76,22 +76,22 @@ body {
 }
 
 .vm-shell-item {
-  background: rgba(11, 17, 43, 0.72);
-  border: 1px solid rgba(165, 180, 206, 0.16);
-  border-radius: 14px;
+  background: #F8F7FF;
+  border: 1px solid rgba(91, 70, 246, 0.12);
+  border-radius: 16px;
   padding: 14px 16px;
 }
 
 .vm-shell-item h2 {
   margin: 0 0 6px;
   font-size: 1rem;
-  color: #FA8871;
+  color: #5B46F6;
 }
 
 .vm-shell-item p {
   margin: 0;
   font-size: 0.9rem;
-  color: #A5B4CE;
+  color: #52607A;
 }
 
 .vm-shell-links {
@@ -99,12 +99,13 @@ body {
   flex-wrap: wrap;
   gap: 14px;
   padding-top: 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(91, 70, 246, 0.12);
   font-size: 0.9rem;
 }
 
 .vm-shell-links a {
-  color: #2DD4BF;
+  color: #5B46F6;
+  font-weight: 700;
   text-decoration: none;
 }
 
@@ -116,8 +117,8 @@ body {
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.38);
-  color: #FDE68A;
+  background: #FEF3C7;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  color: #92400E;
   font-size: 0.92rem;
 }

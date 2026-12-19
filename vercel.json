@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
   "headers": [
     {
       "source": "/(.*)",
@@ -104,7 +105,7 @@
       ]
     },
     {
-      "source": "/(index.html|flutter_bootstrap.js|flutter_service_worker.js|sw_cleanup.js|shell_boot.js|landing_shell.css|push_helper.js|version.json)",
+      "source": "/(index.html|landing.css|landing.js|contact.js|flutter_bootstrap.js|flutter_service_worker.js|sw_cleanup.js|shell_boot.js|landing_shell.css|push_helper.js|version.json)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -113,7 +114,16 @@
       ]
     },
     {
-      "source": "/main.dart.js",
+      "source": "/app/(index.html|flutter_bootstrap.js|flutter_service_worker.js|sw_cleanup.js|shell_boot.js|landing_shell.css|push_helper.js|version.json)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/app/main.dart.js",
       "headers": [
         {
           "key": "Cache-Control",

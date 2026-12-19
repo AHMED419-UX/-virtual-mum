@@ -1,79 +1,59 @@
-"""Standalone bilingual legal, privacy, terms, and contact web pages."""
+"""Standalone semantic SEO legal, privacy, terms, and contact web pages."""
 
 
-def _wrap_legal_html(*, title: str, subtitle: str, body_html: str) -> str:
+def _wrap_legal_html(
+    *,
+    title: str,
+    subtitle: str,
+    description: str,
+    canonical_path: str,
+    body_html: str,
+    extra_scripts: str = "",
+) -> str:
+    canonical_url = f"https://virtual-mum.vercel.app{canonical_path}"
     return f"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title} — Virtual Mum</title>
-  <style>
-    :root {{
-      color-scheme: dark;
-      --bg: #050817;
-      --card: #121a35;
-      --border: rgba(255,255,255,0.12);
-      --coral: #FA8871;
-      --teal: #2DD4BF;
-      --text: #F8F0E6;
-      --muted: #9EB0CE;
-    }}
-    body {{
-      margin: 0;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-      background: radial-gradient(circle at top right, rgba(250,136,113,0.18), transparent 40%),
-                  radial-gradient(circle at bottom left, rgba(45,212,191,0.14), transparent 45%),
-                  var(--bg);
-      color: var(--text);
-      line-height: 1.7;
-      min-height: 100vh;
-    }}
-    .wrap {{ max-width: 820px; margin: 0 auto; padding: 28px 18px 48px; }}
-    .nav {{ display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 24px; }}
-    .brand {{ font-weight: 800; font-size: 20px; color: var(--text); text-decoration: none; }}
-    .links {{ display: flex; gap: 14px; flex-wrap: wrap; }}
-    .links a {{ color: var(--teal); text-decoration: none; font-size: 14px; font-weight: 600; }}
-    .card {{
-      background: rgba(18, 26, 53, 0.88);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 24px;
-      margin-bottom: 18px;
-    }}
-    h1 {{ margin: 0 0 6px; font-size: 26px; color: var(--coral); }}
-    h2 {{ margin: 20px 0 8px; font-size: 18px; color: var(--teal); }}
-    p, li {{ color: #E2E8F0; font-size: 15px; }}
-    .muted {{ color: var(--muted); font-size: 13px; }}
-    input, select, textarea {{
-      width: 100%; box-sizing: border-box; margin-top: 6px; margin-bottom: 14px;
-      background: #1C274D; color: var(--text); border: 1px solid var(--border);
-      border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit;
-    }}
-    button {{
-      background: linear-gradient(90deg, #FA8871, #8B5CF6);
-      color: white; border: none; border-radius: 12px; padding: 12px 22px;
-      font-weight: 700; cursor: pointer; font-size: 15px;
-    }}
-  </style>
+  <meta name="description" content="{description}" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="{canonical_url}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{title} — Virtual Mum" />
+  <meta property="og:description" content="{description}" />
+  <meta property="og:url" content="{canonical_url}" />
+  <meta property="og:image" content="https://virtual-mum.vercel.app/og-preview.jpg" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="stylesheet" href="/landing.css" />
+  <script src="/landing.js" defer></script>{extra_scripts}
 </head>
 <body>
-  <div class="wrap">
-    <div class="nav">
-      <a class="brand" href="/">❤️ Virtual Mum</a>
-      <div class="links">
-        <a href="/">العودة للتطبيق</a>
+  <header class="vm-header">
+    <div class="vm-nav-wrap">
+      <a class="vm-brand" href="/"><span class="vm-mini-orb" aria-hidden="true"></span><span>Virtual Mum</span></a>
+      <nav class="vm-nav-links" aria-label="التنقل الرئيسي">
+        <a href="/">الرئيسية</a>
+        <a href="/features">المزايا</a>
+        <a href="/adaptive-personality">تطور الشخصية</a>
         <a href="/privacy">سياسة الخصوصية</a>
         <a href="/terms">شروط الاستخدام</a>
         <a href="/contact">تواصل معنا</a>
+      </nav>
+      <div class="vm-nav-actions">
+        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">🌙 ليلي</button>
+        <a class="vm-btn-primary vm-btn-sm" href="/app/" data-returning-label="متابعة محادثتك">ابدأ المحادثة</a>
       </div>
     </div>
-    <div class="card">
-      <h1>{title}</h1>
-      <p class="muted">{subtitle}</p>
+  </header>
+  <main class="vm-container vm-section">
+    <article class="vm-card">
+      <h1 style="margin-top:0;color:var(--accent)">{title}</h1>
+      <p style="color:var(--text-muted);font-size:0.94rem">{subtitle}</p>
       {body_html}
-    </div>
-  </div>
+    </article>
+  </main>
 </body>
 </html>"""
 
@@ -82,6 +62,8 @@ def render_privacy_policy_html() -> str:
     return _wrap_legal_html(
         title="سياسة الخصوصية",
         subtitle="آخر تحديث: ديسمبر 2026 — كيفية جمع وحماية والتحكم في بياناتك داخل Virtual Mum",
+        description="سياسة الخصوصية لتطبيق Virtual Mum: ما البيانات التي يتم حفظها، استخدامها، وحقوق التعديل والحذف والتصدير واختيارية الموقع.",
+        canonical_path="/privacy",
         body_html="""
 <h2>1. البيانات التي نجمعها وسبب كل صلاحية</h2>
 <ul>
@@ -100,7 +82,7 @@ def render_privacy_policy_html() -> str:
   <li>حق <strong>حذف الحساب نهائياً</strong> وإزالة كل الرسائل والذكريات والتذكيرات وسجلات الرادار فوراً.</li>
 </ul>
 <h2>4. التواصل للخصوصية</h2>
-<p>لأي استفسار عن الخصوصية: <a href="/contact" style="color:#2DD4BF">نموذج التواصل</a> أو البريد: <a href="mailto:support@virtualmum.app" style="color:#2DD4BF">support@virtualmum.app</a></p>
+<p>لأي استفسار عن الخصوصية: <a href="/contact">نموذج التواصل</a> أو البريد: <a href="mailto:support@virtualmum.app">support@virtualmum.app</a></p>
 """,
     )
 
@@ -109,6 +91,8 @@ def render_terms_html() -> str:
     return _wrap_legal_html(
         title="شروط الاستخدام",
         subtitle="آخر تحديث: ديسمبر 2026 — القواعد والضوابط المنظمة لاستخدام Virtual Mum",
+        description="شروط الاستخدام والأهلية القانونية وقواعد الأمان في تطبيق Virtual Mum.",
+        canonical_path="/terms",
         body_html="""
 <h2>1. الأهلية والسن القانوني</h2>
 <ul>
@@ -133,54 +117,39 @@ def render_contact_html() -> str:
     return _wrap_legal_html(
         title="تواصل معنا والدعم",
         subtitle="للدعم الفني، الإبلاغ عن إساءة، أو طلبات الخصوصية وحذف البيانات",
+        description="تواصل مع فريق Virtual Mum للدعم الفني، البلاغات، أو طلبات الخصوصية وحذف البيانات.",
+        canonical_path="/contact",
+        extra_scripts='\n  <script src="/contact.js" defer></script>',
         body_html="""
-<p>البريد المباشر للدعم والأمان: <a href="mailto:support@virtualmum.app" style="color:#2DD4BF">support@virtualmum.app</a></p>
-<form id="contactForm">
-  <label>الاسم</label>
+<style>
+  .vm-form label { display: block; font-weight: 700; margin-top: 12px; }
+  .vm-form input, .vm-form select, .vm-form textarea {
+    width: 100%; box-sizing: border-box; margin-top: 6px; margin-bottom: 10px;
+    background: var(--card-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 11px 14px; font-size: 0.95rem; font-family: inherit;
+  }
+  .vm-form button {
+    background: var(--cta-bg); color: var(--cta-text); border: none; border-radius: 999px;
+    padding: 12px 24px; font-weight: 800; cursor: pointer; font-size: 0.96rem; margin-top: 6px;
+  }
+</style>
+<p>البريد المباشر للدعم والأمان: <a href="mailto:support@virtualmum.app">support@virtualmum.app</a></p>
+<form id="contactForm" class="vm-form">
+  <label for="cName">الاسم</label>
   <input id="cName" required maxlength="100" placeholder="اسمك" />
-  <label>البريد الإلكتروني للرد</label>
+  <label for="cEmail">البريد الإلكتروني للرد</label>
   <input id="cEmail" type="email" maxlength="254" placeholder="name@example.com" />
-  <label>نوع الطلب</label>
+  <label for="cCat">نوع الطلب</label>
   <select id="cCat">
     <option value="support">دعم فني / استفسار عام</option>
     <option value="privacy">طلب خصوصية / بيانات</option>
     <option value="abuse_report">الإبلاغ عن إساءة أو مستخدم</option>
     <option value="feedback">اقتراح تطوير</option>
   </select>
-  <label>الرسالة</label>
+  <label for="cMsg">الرسالة</label>
   <textarea id="cMsg" rows="4" required minlength="5" maxlength="3000" placeholder="اكتب تفاصيل رسالتك هنا..."></textarea>
   <button type="submit">إرسال الرسالة</button>
-  <p id="cStatus" class="muted" style="margin-top:12px"></p>
+  <p id="cStatus" style="margin-top:12px;color:var(--text-muted)"></p>
 </form>
-<script>
-document.getElementById('contactForm').addEventListener('submit', async function(e) {
-  e.preventDefault();
-  var st = document.getElementById('cStatus');
-  st.textContent = 'جاري الإرسال...';
-  try {
-    var r = await fetch('/contact', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        name: document.getElementById('cName').value,
-        email: document.getElementById('cEmail').value || null,
-        category: document.getElementById('cCat').value,
-        message: document.getElementById('cMsg').value
-      })
-    });
-    if (r.ok) {
-      st.style.color = '#2DD4BF';
-      st.textContent = 'تم استلام رسالتك بنجاح! شكراً لتواصلك ❤️';
-      document.getElementById('contactForm').reset();
-    } else {
-      st.style.color = '#EF4444';
-      st.textContent = 'تعذر الإرسال، يرجى المحاولة عبر البريد أعلاه.';
-    }
-  } catch (err) {
-    st.style.color = '#EF4444';
-    st.textContent = 'حدث خطأ في الاتصال.';
-  }
-});
-</script>
 """,
     )

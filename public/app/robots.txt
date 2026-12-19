@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Disallow: /users
+Disallow: /chat
+Disallow: /memories
+Disallow: /reminders
+Disallow: /focus-sessions
+Disallow: /emergency-contacts
+Disallow: /sos/
+Disallow: /radar/
+Disallow: /friends/
+Disallow: /admin/
+Disallow: /auth/
+
+Sitemap: https://virtual-mum.vercel.app/sitemap.xml

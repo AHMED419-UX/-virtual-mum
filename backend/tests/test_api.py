@@ -600,6 +600,7 @@ def test_google_oauth_sync_and_gmail_notifications(tmp_path: Path) -> None:
     )
     assert cb_resp.status_code == 302
     cb_loc = urlparse(cb_resp.headers["location"])
+    assert cb_loc.path == "/app/"
     token = parse_qs(cb_loc.query)["google_token"][0]
 
     # 3. Exchange short-lived token for persisted Google user profile
@@ -1316,13 +1317,16 @@ def test_audit_checklist_fixes_false_reminder_ics_streak_and_google_sync(tmp_pat
     assert g2["voice_gender"] == "male"
 
     # 6. Support email defaults to product domain instead of personal Gmail & /contact is pure Arabic
-    assert "support@virtualmum.app" in client.get("/privacy").text
+    privacy_html = client.get("/privacy").text
+    assert "support@virtualmum.app" in privacy_html
+    assert 'rel="canonical"' in privacy_html
     contact_html = client.get("/contact").text
     assert "support@virtualmum.app" in contact_html
+    assert "/contact.js" in contact_html
     assert "تواصل معنا والدعم" in contact_html
     assert "Contact & Safety" not in contact_html
-    assert "Privacy Policy" not in client.get("/privacy").text
-    assert "dfknsdfndslfjwqwp" not in client.get("/privacy").text
+    assert "Privacy Policy" not in privacy_html
+    assert "dfknsdfndslfjwqwp" not in privacy_html
 
     # 7. Verify concise no-markdown & honest-capabilities prompt guardrails
     from app.gemini_service import build_dynamic_system_prompt

@@ -20,14 +20,14 @@ self.addEventListener('push', function (event) {
     icon: '/icons/Icon-192.png',
     badge: '/icons/Icon-192.png',
     tag: data.tag || 'virtual-mum-reminder',
-    data: { url: data.url || '/' },
+    data: { url: data.url || '/app/' },
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  var targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  var targetUrl = (event.notification.data && event.notification.data.url) || '/app/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
       for (var i = 0; i < list.length; i++) {
