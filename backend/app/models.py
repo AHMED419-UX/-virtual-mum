@@ -11,7 +11,15 @@ UserGender = Literal["male", "female", "unspecified"]
 VoiceGender = Literal["female", "male"]
 ReminderStatus = Literal["pending", "done", "passed", "snoozed"]
 MemoryCategory = Literal[
-    "identity", "goal", "habit", "preference", "schedule", "wellbeing", "general"
+    "identity",
+    "interest",
+    "goal",
+    "habit",
+    "preference",
+    "event",
+    "schedule",
+    "wellbeing",
+    "general",
 ]
 
 

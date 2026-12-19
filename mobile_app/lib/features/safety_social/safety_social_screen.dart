@@ -639,7 +639,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const CircularProgressIndicator(color: AppTheme.teal),
+              CircularProgressIndicator(color: AppTheme.of(context).teal),
               const SizedBox(height: 14),
               const Text(
                 'بنجهّز إعدادات الأمان…',
@@ -647,9 +647,12 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               ),
               if (showRadar && !showSafety) ...[
                 const SizedBox(height: 4),
-                const Text(
+                Text(
                   'جاري فحص صلاحيات الرادار والأصدقاء',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  style: TextStyle(
+                    color: AppTheme.of(context).textMuted,
+                    fontSize: 12,
+                  ),
                 ),
               ],
             ],
@@ -668,39 +671,43 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               if (showSafety && !showRadar)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 12),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      const Text(
                         'الأمان والخصوصية',
                         style: TextStyle(
                             fontSize: 21, fontWeight: FontWeight.w800),
                       ),
                       Text(
                         'النجدة، جهات الاتصال الموثوقة، وتصدير أو حذف بياناتك',
-                        style:
-                            TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                        style: TextStyle(
+                          color: AppTheme.of(context).textMuted,
+                          fontSize: 12.5,
+                        ),
                       ),
                     ],
                   ),
                 )
               else if (showRadar && !showSafety)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 12),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      const Text(
                         'رادار الأصدقاء',
                         style: TextStyle(
                             fontSize: 21, fontWeight: FontWeight.w800),
                       ),
                       Text(
                         'تواصل اختياري مع أصدقاء قريبين ومشاركة أهدافك بأمان',
-                        style:
-                            TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                        style: TextStyle(
+                          color: AppTheme.of(context).textMuted,
+                          fontSize: 12.5,
+                        ),
                       ),
                     ],
                   ),
@@ -708,31 +715,34 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               if (_loading) ...[
                 const LinearProgressIndicator(minHeight: 3),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'بنجهّز إعدادات الأمان…',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  style: TextStyle(
+                    color: AppTheme.of(context).textMuted,
+                    fontSize: 12,
+                  ),
                 ),
                 const SizedBox(height: 10),
               ],
               if (_loadError != null) ...[
                 Card(
-                  color: AppTheme.amberGlow.withValues(alpha: 0.14),
+                  color: AppTheme.of(context).amberGlow.withValues(alpha: 0.14),
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           children: [
                             Icon(Icons.wifi_off_rounded,
-                                color: AppTheme.amberGlow),
-                            SizedBox(width: 8),
+                                color: AppTheme.of(context).amberGlow),
+                            const SizedBox(width: 8),
                             Text(
                               'تعذر التحميل',
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
-                                color: AppTheme.amberGlow,
+                                color: AppTheme.of(context).amberGlow,
                               ),
                             ),
                           ],
@@ -776,9 +786,12 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  const Text(
+                  Text(
                     'إرسال موقعك لجهات الاتصال الموثوقة + البحث عن أقرب مستشفى. ليس بديلاً عن خدمات الطوارئ الرسمية.',
-                    style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    style: TextStyle(
+                      color: AppTheme.of(context).textMuted,
+                      fontSize: 12,
+                    ),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -925,11 +938,11 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.radar_rounded, color: AppTheme.teal),
-                      SizedBox(width: 8),
-                      Text(
+                      Icon(Icons.radar_rounded, color: AppTheme.of(context).teal),
+                      const SizedBox(width: 8),
+                      const Text(
                         'رادار الأصدقاء والأهداف المشتركة',
                         style: TextStyle(
                           fontSize: 17,
@@ -946,17 +959,17 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: AppTheme.teal.withValues(alpha: 0.10),
+                        color: AppTheme.of(context).teal.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: AppTheme.teal.withValues(alpha: 0.30),
+                          color: AppTheme.of(context).teal.withValues(alpha: 0.30),
                         ),
                       ),
                       child: Text(
                         radarRequirementHint,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11.5,
-                          color: AppTheme.mutedText,
+                          color: AppTheme.of(context).textMuted,
                           height: 1.4,
                         ),
                       ),
@@ -985,8 +998,8 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                   ElevatedButton.icon(
                     onPressed: _radarLoading ? null : _scanRadar,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.teal,
-                      foregroundColor: AppTheme.midnight,
+                      backgroundColor: AppTheme.of(context).primary,
+                      foregroundColor: AppTheme.of(context).onPrimary,
                     ),
                     icon: const Icon(Icons.wifi_tethering),
                     label: Text(
@@ -1058,8 +1071,8 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                                       ),
                                       Text(
                                         u.currentGoal ?? 'متصل عبر Virtual Mum',
-                                        style: const TextStyle(
-                                          color: AppTheme.mutedText,
+                                        style: TextStyle(
+                                          color: AppTheme.of(context).textMuted,
                                           fontSize: 12,
                                         ),
                                       ),
@@ -1378,17 +1391,86 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.verified_user_outlined, color: AppTheme.teal),
-                      SizedBox(width: 8),
-                      Text(
+                      Icon(
+                        Icons.verified_user_outlined,
+                        color: AppTheme.of(context).teal,
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
                         'الخصوصية، الشروط، والدعم',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.of(context).cardElevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppTheme.of(context).borderSubtle,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'إجابات واضحة حول خصوصيتك وأمان حسابك:',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.of(context).primary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final qa in const [
+                          (
+                            '• ما البيانات التي يتم حفظها؟',
+                            'الاسم، السن وطريقة المخاطبة، التذكيرات، والتفضيلات أو الذكريات التي توافق عليها، وسجل المحادثات (باستثناء «الوضع المتخفي»). الصور والصوت تُعالج للرد في جلستك فقط.',
+                          ),
+                          (
+                            '• كيف يتم استخدامها؟',
+                            'لتخصيص أسلوب الرد ومتابعة مهامك والتذكير بها — لا تُباع بياناتك ولا تُستخدم لأي إعلانات.',
+                          ),
+                          (
+                            '• هل يمكن حذفها؟',
+                            'نعم بالكامل: يمكنك حذف أي معلومة منفردة من «معلوماتي»، أو مسح المحادثة، أو تصدير بياناتك JSON وحذف الحساب نهائياً من الأزرار بالأسفل.',
+                          ),
+                          (
+                            '• هل مشاركة الموقع اختيارية؟',
+                            'نعم 100% ومغلقة افتراضياً؛ لا يُطلب الموقع إلا إذا فعّلتَ «نداء الطوارئ SOS» أو «رادار الأصدقاء» (18+ فقط).',
+                          ),
+                          (
+                            '• كيف يتم تأمين الحساب؟',
+                            'اتصال مشفّر بالكامل عبر HTTPS/TLS، توكن مصادقة خاص بكل جلسة، وعزل تام لبيانات كل مستخدم عن غيره مع ربط اختياري بحساب Google.',
+                          ),
+                        ]) ...[
+                          Text(
+                            qa.$1,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.of(context).textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            qa.$2,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.of(context).textMuted,
+                              height: 1.45,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -1405,7 +1487,7 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                       Expanded(
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
-                            backgroundColor: AppTheme.danger,
+                            backgroundColor: AppTheme.of(context).danger,
                           ),
                           onPressed: _deleteAccount,
                           icon: const Icon(Icons.delete_forever_rounded, size: 18),

@@ -593,6 +593,8 @@ void main() {
       expect(find.text('المهمة: مذاكرة الفيزياء', findRichText: true), findsOneWidget);
       expect(find.textContaining('الموعد:', findRichText: true), findsOneWidget);
       expect(find.textContaining('حالة التنبيه:'), findsOneWidget);
+      expect(find.text('تمت'), findsOneWidget);
+      expect(find.text('تأجيل'), findsOneWidget);
 
       // Test interactive reminder card Edit & Cancel actions
       await tester.tap(find.text('تعديل الموعد'));
@@ -618,6 +620,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('لوحة التذكيرات الذكية'), findsOneWidget);
+      expect(find.text('مهام متأخرة'), findsOneWidget);
+      expect(find.text('مهام اليوم'), findsOneWidget);
+      expect(find.text('مهام قادمة'), findsOneWidget);
+      expect(find.text('مهام مكتملة'), findsOneWidget);
       expect(find.text('إعدادات التنبيهات'), findsOneWidget);
       expect(find.text('اليوم'), findsOneWidget);
       expect(find.text('تمت'), findsWidgets);
@@ -770,6 +777,11 @@ void main() {
       expect(find.text('شفافية الخصوصية: ما يُحفظ و ما لا يُحفظ'), findsOneWidget);
       expect(find.text('حذف كل المعلومات المحفوظة'), findsOneWidget);
       expect(find.text('إعادة ضبط أسلوب الرد'), findsOneWidget);
+      expect(find.textContaining('1. Understand'), findsOneWidget);
+      expect(find.textContaining('2. Learn'), findsOneWidget);
+      expect(find.textContaining('3. Adapt'), findsOneWidget);
+      expect(find.textContaining('4. Improve'), findsOneWidget);
+      expect(find.text('كيف تتطور؟'), findsOneWidget);
       final memScroll = find.descendant(
         of: find.byType(MemoryVaultScreen),
         matching: find.byType(Scrollable),
@@ -779,6 +791,11 @@ void main() {
         250,
         scrollable: memScroll,
       );
+      expect(find.textContaining('المعلومات الشخصية'), findsWidgets);
+      expect(find.textContaining('الاهتمامات'), findsWidgets);
+      expect(find.textContaining('الأهداف'), findsWidgets);
+      expect(find.textContaining('التفضيلات'), findsWidgets);
+      expect(find.textContaining('المناسبات المهمة'), findsWidgets);
       expect(
         find.text('لسه مفيش معلومات محفوظة. تقدر تضيف تفضيلات تساعدنا نفهمك'),
         findsOneWidget,
@@ -794,6 +811,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('نظام الطوارئ والنجدة'), findsOneWidget);
       expect(find.text('رادار الأصدقاء والأهداف المشتركة'), findsNothing);
+      final safetyScroll = find.descendant(
+        of: find.byType(SafetySocialScreen),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('• ما البيانات التي يتم حفظها؟'),
+        220,
+        scrollable: safetyScroll,
+      );
+      expect(find.text('• ما البيانات التي يتم حفظها؟'), findsOneWidget);
+      expect(find.text('• كيف يتم استخدامها؟'), findsOneWidget);
+      expect(find.text('• هل يمكن حذفها؟'), findsOneWidget);
+      expect(find.text('• هل مشاركة الموقع اختيارية؟'), findsOneWidget);
+      expect(find.text('• كيف يتم تأمين الحساب؟'), findsOneWidget);
 
       await tester.tap(
         find.descendant(
@@ -823,6 +854,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
+      // Light pastel is default, and 1-tap theme toggle switches to Dark and back cleanly
+      expect(
+        Theme.of(tester.element(find.byType(NavigationRail))).brightness,
+        Brightness.light,
+      );
+      await tester.tap(find.byIcon(Icons.dark_mode_rounded));
+      await tester.pumpAndSettle();
+      expect(
+        Theme.of(tester.element(find.byType(NavigationRail))).brightness,
+        Brightness.dark,
+      );
+      await tester.tap(find.byIcon(Icons.light_mode_rounded));
+      await tester.pumpAndSettle();
+      expect(
+        Theme.of(tester.element(find.byType(NavigationRail))).brightness,
+        Brightness.light,
+      );
 
       // Verify relative reminder card formatting
       final soonDue = DateTime.now().add(const Duration(minutes: 10)).toIso8601String();

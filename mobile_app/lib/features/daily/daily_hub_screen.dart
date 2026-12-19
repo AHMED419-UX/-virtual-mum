@@ -203,7 +203,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               TextButton.icon(
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
-                  foregroundColor: AppTheme.mutedText,
+                  foregroundColor: AppTheme.of(context).textMuted,
                 ),
                 onPressed: () => _setSectionVisible(sectionKey, false),
                 icon: const Icon(Icons.visibility_off_outlined, size: 15),
@@ -238,9 +238,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       summary,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
-                        color: AppTheme.mutedText,
+                        color: AppTheme.of(context).textMuted,
                       ),
                     ),
                 ],
@@ -255,10 +255,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               tooltip: 'إخفاء $title',
               visualDensity: VisualDensity.compact,
               onPressed: () => _setSectionVisible(sectionKey, false),
-              icon: const Icon(
+              icon: Icon(
                 Icons.visibility_off_outlined,
                 size: 17,
-                color: AppTheme.mutedText,
+                color: AppTheme.of(context).textMuted,
               ),
             ),
           ],
@@ -411,9 +411,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               'نقل المهمة لا يُسجل كفشل — اختر اليوم الأنسب لاستكمالها:',
-              style: TextStyle(fontSize: 12.5, color: AppTheme.mutedText),
+              style: TextStyle(fontSize: 12.5, color: AppTheme.of(ctx).textMuted),
             ),
             const SizedBox(height: 12),
             FilledButton.tonal(
@@ -885,16 +885,16 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.schedule_rounded,
-                        color: AppTheme.teal, size: 19),
+                    Icon(Icons.schedule_rounded,
+                        color: AppTheme.of(context).teal, size: 19),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'الصلاة القادمة: ${nextP.nameAr} — ${nextP.time12}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 13.5,
-                          color: AppTheme.cream,
+                          color: AppTheme.of(context).textPrimary,
                         ),
                       ),
                     ),
@@ -905,13 +905,13 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: AppTheme.teal,
+                          color: AppTheme.of(context).teal,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           nextP.remainingLabel!,
                           style: const TextStyle(
-                            color: AppTheme.deepSpace,
+                            color: Colors.white,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -924,6 +924,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             const SizedBox(height: 12),
             LayoutBuilder(
               builder: (ctx, box) {
+                final pal = AppTheme.of(ctx);
                 final cols = box.maxWidth >= 560 ? 3 : 2;
                 final cellW = (box.maxWidth - (cols - 1) * 8) / cols;
                 return Wrap(
@@ -942,13 +943,11 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: isNext
-                            ? AppTheme.teal.withValues(alpha: 0.12)
-                            : AppTheme.deepSpace.withValues(alpha: 0.48),
+                            ? pal.teal.withValues(alpha: 0.12)
+                            : pal.cardElevated,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: isNext
-                              ? AppTheme.teal
-                              : Colors.white.withValues(alpha: 0.10),
+                          color: isNext ? pal.teal : pal.borderSubtle,
                         ),
                       ),
                       child: Row(
@@ -962,17 +961,15 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
-                                    color: isNext
-                                        ? AppTheme.teal
-                                        : AppTheme.cream,
+                                    color: isNext ? pal.teal : pal.textPrimary,
                                   ),
                                 ),
                                 Text(
                                   p.time12,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w800,
-                                    color: AppTheme.cream,
+                                    color: pal.textPrimary,
                                   ),
                                 ),
                               ],
@@ -1009,9 +1006,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                     ? Icons.notifications_active_rounded
                                     : Icons.notifications_none_rounded,
                                 size: 18,
-                                color: notifyOn
-                                    ? AppTheme.teal
-                                    : AppTheme.mutedText,
+                                color: notifyOn ? pal.teal : pal.textMuted,
                               ),
                             ),
                         ],
@@ -1033,9 +1028,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 'إشعارات أوقات الصلاة 🔔',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 'يُرسل تنبيه في ميعاد الصلاة وتُضاف تلقائياً للتذكيرات',
-                style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                style: TextStyle(fontSize: 11.5, color: AppTheme.of(context).textMuted),
               ),
             ),
             if (settings.notifyEnabled) ...[
@@ -1044,9 +1039,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text(
+                  Text(
                     'وقت التنبيه:',
-                    style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                    style: TextStyle(fontSize: 12, color: AppTheme.of(context).textMuted),
                   ),
                   for (final mins in const [0, 5, 10, 15])
                     ChoiceChip(
@@ -1276,6 +1271,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final pal = AppTheme.of(context);
     final todayStr = _todayIsoDate();
     final isWide = MediaQuery.sizeOf(context).width >= 880;
     final activeMilestone = _milestoneBanner ?? _brief?.streakMilestone;
@@ -1283,7 +1279,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     final briefWidget = _brief == null
         ? const SizedBox.shrink()
         : Card(
-            color: AppTheme.cardElevated,
+            color: pal.cardSurface,
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -1429,9 +1425,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             ),
             const SizedBox(height: 10),
             if (_habits.isEmpty)
-              const Text(
+              Text(
                 'أضف عادتك الأولى لبدء عداد الأيام المتتالية (مفاجأة عند 7 أيام 🔥)',
-                style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                style: TextStyle(color: pal.textMuted, fontSize: 12),
               )
             else
               ..._habits.map((h) {
@@ -1441,7 +1437,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   title: Text(h.title, style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(
                     'السلسلة الحالية: 🔥 ${h.currentStreak} يوم • الأعلى: ${h.bestStreak}',
-                    style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    style: TextStyle(color: pal.textMuted, fontSize: 12),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1509,9 +1505,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               'سجل يومك ومزاجك',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
             ),
-            const Text(
+            Text(
               'تأمل ذاتي غير تشخيصي يساعد في متابعة طاقتك وإنتاجيتك',
-              style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
+              style: TextStyle(color: pal.textMuted, fontSize: 11),
             ),
             const SizedBox(height: 10),
             Wrap(
@@ -1626,9 +1622,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                     ],
                   ),
                   if (!weeklyEnabled)
-                    const Text(
+                    Text(
                       'المراجعة الأسبوعية متوقفة حاليًا — يمكنك تفعيلها في أي وقت لعرض ملخص أرقامك المسجلة بدون ضغط.',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                      style: TextStyle(color: pal.textMuted, fontSize: 12),
                     )
                   else ...[
                     const SizedBox(height: 8),
@@ -1662,14 +1658,14 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppTheme.deepSpace.withValues(alpha: 0.45),
+                          color: pal.cardElevated,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white12),
+                          border: Border.all(color: pal.borderSubtle),
                         ),
-                        child: const Text(
+                        child: Text(
                           'لسه البيانات المسجلة الأسبوع ده محدودة — غياب التسجيل مش تقصير، سجل مهامك وجلساتك براحتك وقت ما تحب.',
                           style: TextStyle(
-                              fontSize: 12, color: AppTheme.mutedText),
+                              fontSize: 12, color: pal.textMuted),
                         ),
                       )
                     else if (_insights!.gentleSuggestion != null)
@@ -1677,16 +1673,16 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppTheme.teal.withValues(alpha: 0.12),
+                          color: pal.teal.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                              color: AppTheme.teal.withValues(alpha: 0.35)),
+                              color: pal.teal.withValues(alpha: 0.35)),
                         ),
                         child: Text(
                           '💡 اقتراح عملي للأسبوع القادم: ${_insights!.gentleSuggestion}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12.5,
-                            color: AppTheme.cream,
+                            color: pal.textPrimary,
                           ),
                         ),
                       ),
@@ -1717,10 +1713,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
         : categoriesUsed.join(' • ');
 
     final dailyPlanListWidget = Card(
-      color: const Color(0xFF10282C),
+      color: pal.isDark ? const Color(0xFF10282C) : pal.cardSurface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.36)),
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: pal.teal.withValues(alpha: 0.36)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1736,18 +1732,18 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                     children: [
                       Text(
                         dayTitleLabel,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
-                          color: AppTheme.cream,
+                          color: pal.textPrimary,
                         ),
                       ),
                       const SizedBox(height: 3),
                       Text(
                         categoriesSubtitle,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12.5,
-                          color: AppTheme.teal,
+                          color: pal.teal,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1768,8 +1764,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    foregroundColor: AppTheme.cream,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                    foregroundColor: pal.textPrimary,
+                    side: BorderSide(color: pal.borderStrong),
                   ),
                   onPressed: _loadingPlan
                       ? null
@@ -1794,8 +1790,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    foregroundColor: AppTheme.cream,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                    foregroundColor: pal.textPrimary,
+                    side: BorderSide(color: pal.borderStrong),
                   ),
                   onPressed: _loadingPlan
                       ? null
@@ -1814,9 +1810,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               spacing: 8,
               runSpacing: 4,
               children: [
-                const Text(
+                Text(
                   '🎯 أولويات اليوم (3 أولويات أساسية افتراضيًا — يمكنك التعديل والترتيب):',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  style: TextStyle(color: pal.textMuted, fontSize: 12),
                 ),
                 if (_draftPlanRows.length > 3)
                   TextButton(
@@ -1834,22 +1830,22 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             ),
             const SizedBox(height: 12),
             if (_loadingPlan)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CircularProgressIndicator(color: AppTheme.teal)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator(color: pal.teal)),
               )
             else if (_draftPlanRows.isEmpty)
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: AppTheme.deepSpace.withValues(alpha: 0.45),
+                  color: pal.cardElevated,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+                  border: Border.all(color: pal.borderSubtle),
                 ),
-                child: const Text(
+                child: Text(
                   'لسه مفيش مهام لليوم ده.\nاضغط "+ ضيف مهمة" واكتب أولوياتك (وتقدر تسيبها بلا موعد أو تفعّل التذكير لها).',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.mutedText, height: 1.5),
+                  style: TextStyle(color: pal.textMuted, height: 1.5),
                 ),
               )
             else
@@ -1868,10 +1864,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                             ? '⏰ مهمة مجدولة (${_formatTime12h(row.remindAtTime)})'
                             : '○ مهمة بلا موعد');
                     final statusColor = row.isDone
-                        ? AppTheme.teal
+                        ? pal.teal
                         : (row.remindEnabled && row.remindAtTime != null
-                            ? AppTheme.amberGlow
-                            : AppTheme.mutedText);
+                            ? pal.amberGlow
+                            : pal.textMuted);
                     final dropdownItems = <String>{
                       ..._presetCategories,
                       if (row.category.trim().isNotEmpty) row.category.trim(),
@@ -1880,12 +1876,12 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       margin: const EdgeInsets.only(bottom: 10),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: AppTheme.deepSpace.withValues(alpha: 0.50),
+                        color: pal.cardElevated,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
                           color: row.isDone
-                              ? AppTheme.teal.withValues(alpha: 0.45)
-                              : Colors.white.withValues(alpha: 0.12),
+                              ? pal.teal.withValues(alpha: 0.45)
+                              : pal.borderSubtle,
                         ),
                       ),
                       child: Column(
@@ -2005,9 +2001,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                               decoration: row.isDone
                                   ? TextDecoration.lineThrough
                                   : null,
-                              color: row.isDone
-                                  ? AppTheme.mutedText
-                                  : AppTheme.cream,
+                              color: row.isDone ? pal.textMuted : pal.textPrimary,
                             ),
                             decoration: const InputDecoration(
                               hintText:
@@ -2025,13 +2019,12 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                 style: OutlinedButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                   foregroundColor: row.remindEnabled
-                                      ? AppTheme.teal
-                                      : AppTheme.mutedText,
+                                      ? pal.teal
+                                      : pal.textMuted,
                                   side: BorderSide(
-                                    color: (row.remindEnabled
-                                            ? AppTheme.teal
-                                            : Colors.white)
-                                        .withValues(alpha: 0.25),
+                                    color: row.remindEnabled
+                                        ? pal.teal.withValues(alpha: 0.45)
+                                        : pal.borderSubtle,
                                   ),
                                 ),
                                 onPressed: () => _pickReminderTime(row),
@@ -2045,11 +2038,11 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Text(
+                                  Text(
                                     'فكّرني 🔔',
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: AppTheme.mutedText,
+                                      color: pal.textMuted,
                                     ),
                                   ),
                                   Switch(
@@ -2143,8 +2136,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   child: OutlinedButton.icon(
                     onPressed: _addBlankPlanRow,
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.cream,
-                      side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.45)),
+                      foregroundColor: pal.textPrimary,
+                      side: BorderSide(color: pal.teal.withValues(alpha: 0.45)),
                     ),
                     icon: const Icon(Icons.add_rounded, size: 18),
                     label: const Text('+ ضيف مهمة'),
@@ -2157,8 +2150,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                         ? null
                         : () => setState(_rebuildDraftRowsFromSaved),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.cream,
-                      side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                      foregroundColor: pal.textPrimary,
+                      side: BorderSide(color: pal.borderStrong),
                     ),
                     icon: const Icon(Icons.restore_rounded, size: 18),
                     label: const Text('رجّع الأصل'),
@@ -2175,8 +2168,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                         ? null
                         : () => setState(_rebuildDraftRowsFromSaved),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.mutedText,
-                      side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                      foregroundColor: pal.textMuted,
+                      side: BorderSide(color: pal.borderSubtle),
                     ),
                     child: const Text('إلغاء'),
                   ),
@@ -2187,12 +2180,12 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   child: ElevatedButton.icon(
                     onPressed: _savingPlan ? null : _saveDailyPlan,
                     icon: _savingPlan
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: AppTheme.deepSpace,
+                              color: pal.onCtaPill,
                             ),
                           )
                         : const Icon(Icons.save_rounded, size: 18),
@@ -2216,10 +2209,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
     final azkarWidget = activeZekr == null
         ? const SizedBox.shrink()
         : Card(
-            color: const Color(0xFF10282C),
+            color: pal.isDark ? const Color(0xFF10282C) : pal.cardSurface,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.30)),
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: pal.teal.withValues(alpha: 0.30)),
             ),
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -2228,8 +2221,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.nights_stay_outlined,
-                          color: AppTheme.amberGlow, size: 20),
+                      Icon(Icons.nights_stay_outlined,
+                          color: pal.amberGlow, size: 20),
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
@@ -2242,8 +2235,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       ),
                       Text(
                         'كملت $completedAzkarCount من ${_azkar.length} أذكار',
-                        style: const TextStyle(
-                          color: AppTheme.teal,
+                        style: TextStyle(
+                          color: pal.teal,
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
                         ),
@@ -2251,9 +2244,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                     ],
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'دوس على العداد كل مرة تقول الذكر... ربنا يتقبل منك 🤍',
-                    style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    style: TextStyle(color: pal.textMuted, fontSize: 12),
                   ),
                   const SizedBox(height: 10),
                   SingleChildScrollView(
@@ -2281,12 +2274,12 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: AppTheme.deepSpace.withValues(alpha: 0.50),
+                      color: pal.cardElevated,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: activeZekr.isCompleted
-                            ? AppTheme.teal
-                            : Colors.white.withValues(alpha: 0.12),
+                            ? pal.teal
+                            : pal.borderSubtle,
                       ),
                     ),
                     child: Row(
@@ -2310,9 +2303,8 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                                 : 1))
                                         .clamp(0.0, 1.0),
                                     strokeWidth: 5.5,
-                                    backgroundColor:
-                                        Colors.white.withValues(alpha: 0.12),
-                                    color: AppTheme.teal,
+                                    backgroundColor: pal.borderSubtle,
+                                    color: pal.teal,
                                   ),
                                 ),
                                 Column(
@@ -2320,17 +2312,17 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                   children: [
                                     Text(
                                       '${activeZekr.count}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 20,
                                         fontWeight: FontWeight.w800,
-                                        color: AppTheme.cream,
+                                        color: pal.textPrimary,
                                       ),
                                     ),
                                     Text(
                                       'من ${activeZekr.target}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 10.5,
-                                        color: AppTheme.mutedText,
+                                        color: pal.textMuted,
                                       ),
                                     ),
                                   ],
@@ -2346,18 +2338,18 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                             children: [
                               Text(
                                 activeZekr.title,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w800,
-                                  color: AppTheme.cream,
+                                  color: pal.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 activeZekr.subtitle,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11.5,
-                                  color: AppTheme.mutedText,
+                                  color: pal.textMuted,
                                   height: 1.4,
                                 ),
                               ),
@@ -2398,18 +2390,18 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
+                        const Text(
                           'يومي',
                           style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(
                           'خطتك ومهامك لليوم',
-                          style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                          style: TextStyle(color: pal.textMuted, fontSize: 12.5),
                         ),
                       ],
                     ),
@@ -2441,9 +2433,9 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text(
+                  Text(
                     'أقسام يومي الإضافية:',
-                    style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                    style: TextStyle(fontSize: 11.5, color: pal.textMuted),
                   ),
                   if (_prayerSchedule != null)
                     FilterChip(
@@ -2573,28 +2565,30 @@ class _StatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = AppTheme.of(context);
     return Container(
       width: 148,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.cardElevated,
-        borderRadius: BorderRadius.circular(12),
+        color: pal.cardElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: pal.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.w800,
-              color: AppTheme.teal,
+              color: pal.teal,
             ),
           ),
           const SizedBox(height: 4),
           Text(
             label,
-            style: const TextStyle(color: AppTheme.mutedText, fontSize: 11),
+            style: TextStyle(color: pal.textMuted, fontSize: 11),
           ),
         ],
       ),
@@ -2615,14 +2609,16 @@ class _CalendarTearOffBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = AppTheme.of(context);
     return Container(
       width: 58,
       decoration: BoxDecoration(
-        color: AppTheme.cream,
-        borderRadius: BorderRadius.circular(10),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: pal.borderSubtle),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.25),
+            color: pal.shadowColor,
             blurRadius: 8,
             offset: const Offset(0, 3),
           ),

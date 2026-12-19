@@ -13,14 +13,14 @@ Future<void> showPrivacyPolicySheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: AppTheme.midnight,
+    backgroundColor: AppTheme.of(context).surfaceElevated,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _LegalSheetContent(
       title: 'سياسة الخصوصية',
       icon: Icons.privacy_tip_outlined,
-      accent: AppTheme.teal,
+      accent: AppTheme.of(ctx).teal,
       webPath: '/privacy',
       baseUrl: baseUrl,
       sections: const [
@@ -62,14 +62,14 @@ Future<void> showTermsOfServiceSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: AppTheme.midnight,
+    backgroundColor: AppTheme.of(context).surfaceElevated,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _LegalSheetContent(
       title: 'شروط الاستخدام',
       icon: Icons.gavel_rounded,
-      accent: AppTheme.coral,
+      accent: AppTheme.of(ctx).coral,
       webPath: '/terms',
       baseUrl: baseUrl,
       sections: const [
@@ -151,7 +151,7 @@ class _LegalSheetContent extends StatelessWidget {
                 width: 44,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: Colors.white24,
+                  color: AppTheme.of(context).borderStrong,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),

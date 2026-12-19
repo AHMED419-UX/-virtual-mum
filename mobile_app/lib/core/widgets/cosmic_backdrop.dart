@@ -76,6 +76,7 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -87,6 +88,7 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
                 painter: _AuroraCosmosPainter(
                   progress: _controller.value,
                   roastingMode: widget.roastingMode,
+                  isDark: p.isDark,
                 ),
                 isComplex: true,
                 willChange: _motionActive,
@@ -100,7 +102,7 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
             child: IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: AppTheme.deepSpace.withValues(alpha: 0.56),
+                  color: p.canvasBg.withValues(alpha: p.isDark ? 0.56 : 0.35),
                 ),
               ),
             ),
@@ -114,10 +116,12 @@ class _CosmicAuroraBackdropState extends State<CosmicAuroraBackdrop>
 class _AuroraCosmosPainter extends CustomPainter {
   final double progress;
   final bool roastingMode;
+  final bool isDark;
 
   const _AuroraCosmosPainter({
     required this.progress,
     required this.roastingMode,
+    required this.isDark,
   });
 
   @override
@@ -125,14 +129,18 @@ class _AuroraCosmosPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final theta = progress * 2 * math.pi;
 
-    // Deep cosmos gradient base
+    // Gradient backdrop (Airy pastel aurora on Light, deep cosmos on Dark)
     final basePaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: roastingMode
-            ? const [Color(0xFF0A0614), Color(0xFF190C1C), Color(0xFF0A0D1D)]
-            : const [Color(0xFF050817), Color(0xFF0B112B), Color(0xFF0D182F)],
+        colors: isDark
+            ? (roastingMode
+                ? const [Color(0xFF0A0614), Color(0xFF190C1C), Color(0xFF0A0D1D)]
+                : const [Color(0xFF050817), Color(0xFF0B112B), Color(0xFF0D182F)])
+            : (roastingMode
+                ? const [Color(0xFFFFF4F0), Color(0xFFF9F2FF), Color(0xFFFFF7EC)]
+                : const [Color(0xFFF4F0FF), Color(0xFFFAF8FF), Color(0xFFFFF4EE)]),
       ).createShader(rect);
     canvas.drawRect(rect, basePaint);
 
@@ -145,8 +153,10 @@ class _AuroraCosmosPainter extends CustomPainter {
         size.height * (0.16 + 0.08 * math.sin(theta * 1.2)),
       ),
       radius: math.max(size.width, size.height) * 0.48,
-      color: roastingMode ? const Color(0xFFFF5E4D) : AppTheme.coral,
-      alpha: roastingMode ? 0.25 : 0.19,
+      color: roastingMode
+          ? (isDark ? const Color(0xFFFF5E4D) : const Color(0xFFFDA4AF))
+          : (isDark ? AppTheme.coral : const Color(0xFFC4B5FD)),
+      alpha: isDark ? (roastingMode ? 0.25 : 0.19) : 0.34,
     );
 
     _drawGlowOrb(
@@ -157,8 +167,10 @@ class _AuroraCosmosPainter extends CustomPainter {
         size.height * (0.28 + 0.11 * math.cos(theta * 0.8)),
       ),
       radius: math.max(size.width, size.height) * 0.52,
-      color: roastingMode ? const Color(0xFFF59E0B) : AppTheme.violet,
-      alpha: roastingMode ? 0.20 : 0.22,
+      color: roastingMode
+          ? (isDark ? const Color(0xFFF59E0B) : const Color(0xFFFDBA74))
+          : (isDark ? AppTheme.violet : const Color(0xFFE9D5FF)),
+      alpha: isDark ? (roastingMode ? 0.20 : 0.22) : 0.36,
     );
 
     _drawGlowOrb(
@@ -169,8 +181,10 @@ class _AuroraCosmosPainter extends CustomPainter {
         size.height * (0.82 + 0.07 * math.cos(theta * 1.1)),
       ),
       radius: math.max(size.width, size.height) * 0.46,
-      color: roastingMode ? const Color(0xFFEC4899) : AppTheme.teal,
-      alpha: 0.17,
+      color: roastingMode
+          ? (isDark ? const Color(0xFFEC4899) : const Color(0xFFFED7AA))
+          : (isDark ? AppTheme.teal : const Color(0xFFA5F3FC)),
+      alpha: isDark ? 0.17 : 0.24,
     );
 
     // Subtle futuristic orbital halo rings
@@ -181,22 +195,25 @@ class _AuroraCosmosPainter extends CustomPainter {
     final haloCenter = Offset(size.width * 0.5, size.height * 0.18);
     for (var i = 0; i < 3; i++) {
       final baseR = (110.0 + i * 74.0) + 8.0 * math.sin(theta + i);
-      ringPaint.color = (roastingMode ? AppTheme.amberGlow : AppTheme.teal)
-          .withValues(alpha: 0.065 - i * 0.014);
+      ringPaint.color = (isDark
+              ? (roastingMode ? AppTheme.amberGlow : AppTheme.teal)
+              : const Color(0xFF5B46F6))
+          .withValues(alpha: isDark ? (0.065 - i * 0.014) : (0.045 - i * 0.01));
       canvas.drawCircle(haloCenter, baseR, ringPaint);
     }
 
-    // Subtle cyber grid accent lines near upper horizon
+    // Subtle grid accent lines near upper horizon
     final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.025)
+      ..color = (isDark ? Colors.white : const Color(0xFF5B46F6))
+          .withValues(alpha: isDark ? 0.025 : 0.02)
       ..strokeWidth = 0.8;
     const step = 76.0;
     for (double x = 0; x < size.width; x += step) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height * 0.45), gridPaint);
     }
 
-    // Floating twinkling bokeh particles (lighter count on mobile for smooth 60fps)
-    final starCount = kIsWeb ? 28 : 16;
+    // Subtle twinkling bokeh particles
+    final starCount = kIsWeb ? 24 : 14;
     final starPaint = Paint();
     for (var i = 0; i < starCount; i++) {
       final seedA = math.sin(i * 12.9898) * 43758.5453;
@@ -211,8 +228,8 @@ class _AuroraCosmosPainter extends CustomPainter {
 
       starPaint.color = (i % 4 == 0
               ? AppTheme.coral
-              : (i % 3 == 0 ? AppTheme.teal : Colors.white))
-          .withValues(alpha: twinkle * 0.52);
+              : (i % 3 == 0 ? AppTheme.indigo : (isDark ? Colors.white : const Color(0xFF8B5CF6))))
+          .withValues(alpha: twinkle * (isDark ? 0.50 : 0.26));
       canvas.drawCircle(Offset(dx, dy < 0 ? dy + size.height : dy), r, starPaint);
     }
   }
@@ -239,10 +256,135 @@ class _AuroraCosmosPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_AuroraCosmosPainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.roastingMode != roastingMode;
+      oldDelegate.progress != progress ||
+      oldDelegate.roastingMode != roastingMode ||
+      oldDelegate.isDark != isDark;
 }
 
-/// Translucent glassmorphic card with luminous gradient border and soft glow.
+/// Glowing floating AI Companion Orb inspired by modern frosted pastel AI UIs.
+class AiCompanionOrb extends StatelessWidget {
+  final double size;
+  final bool showSpeechDots;
+  final bool roastingMode;
+
+  const AiCompanionOrb({
+    super.key,
+    this.size = 76,
+    this.showSpeechDots = false,
+    this.roastingMode = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    final gradColors = roastingMode
+        ? [const Color(0xFFFB7185), const Color(0xFFF59E0B)]
+        : [const Color(0xFFA78BFA), p.primary, const Color(0xFFEC7D67)];
+
+    return SizedBox(
+      width: size + (showSpeechDots ? 24 : 0),
+      height: size + 8,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: gradColors,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: p.primary.withValues(alpha: p.isDark ? 0.36 : 0.28),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Container(
+                width: size * 0.68,
+                height: size * 0.46,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF171333),
+                  borderRadius: BorderRadius.circular(size * 0.28),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.28),
+                    width: 1.2,
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    Container(
+                      width: size * 0.09,
+                      height: size * 0.14,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFDDD6FE),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                    Container(
+                      width: size * 0.09,
+                      height: size * 0.14,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFDDD6FE),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (showSpeechDots)
+            Positioned(
+              top: 0,
+              left: 0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: p.surfaceElevated,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.borderSubtle),
+                  boxShadow: [
+                    BoxShadow(
+                      color: p.shadowColor,
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _dot(p.primary),
+                    const SizedBox(width: 3),
+                    _dot(p.violet.withValues(alpha: 0.7)),
+                    const SizedBox(width: 3),
+                    _dot(p.coral),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dot(Color c) => Container(
+        width: 5,
+        height: 5,
+        decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+      );
+}
+
+/// Translucent frosted/glass card adapting smoothly between Light Pastel and Cosmic Dark.
 class GlassCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -254,12 +396,23 @@ class GlassCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(16),
     this.glowColor,
-    this.borderRadius = 20,
+    this.borderRadius = 22,
   });
 
   @override
   Widget build(BuildContext context) {
-    final accent = glowColor ?? AppTheme.teal;
+    final p = AppTheme.of(context);
+    final accent = glowColor ?? p.primary;
+    final colors = p.isDark
+        ? [
+            const Color(0xFF1B2748).withValues(alpha: kIsWeb ? 0.84 : 0.92),
+            const Color(0xFF0F172F).withValues(alpha: kIsWeb ? 0.90 : 0.96),
+          ]
+        : [
+            Colors.white.withValues(alpha: 0.92),
+            const Color(0xFFFAF8FF).withValues(alpha: 0.95),
+          ];
+
     final cardBody = Container(
       padding: padding,
       decoration: BoxDecoration(
@@ -267,15 +420,12 @@ class GlassCard extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            const Color(0xFF1B2748).withValues(alpha: kIsWeb ? 0.84 : 0.92),
-            const Color(0xFF0F172F).withValues(alpha: kIsWeb ? 0.90 : 0.96),
-          ],
+          colors: colors,
         ),
         border: Border.all(
           color: glowColor != null
-              ? glowColor!.withValues(alpha: 0.36)
-              : Colors.white.withValues(alpha: 0.13),
+              ? glowColor!.withValues(alpha: p.isDark ? 0.36 : 0.28)
+              : p.borderSubtle,
           width: 1.1,
         ),
       ),
@@ -287,8 +437,10 @@ class GlassCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
-            color: accent.withValues(alpha: 0.14),
-            blurRadius: kIsWeb ? 24 : 16,
+            color: p.isDark
+                ? accent.withValues(alpha: 0.14)
+                : accent.withValues(alpha: 0.08),
+            blurRadius: kIsWeb ? 22 : 16,
             offset: const Offset(0, 8),
           ),
         ],

@@ -2547,6 +2547,40 @@ def test_db_connection_scope_reminder_idempotency_and_separated_timings(tmp_path
     assert all("سرية" not in str(e) for e in events)
 
 
+def test_memory_dashboard_extended_categories(tmp_path: Path) -> None:
+    """Verify interest and event memory categories are accepted and persisted cleanly."""
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.database import Database
+    from app.main import create_app
+
+    db = Database(str(tmp_path / "mem_cat.db"))
+    app = create_app(
+        db=db,
+        ai_client=FakeGeminiClient(),
+        settings=Settings(sqlite_db_path=str(tmp_path / "mem_cat.db"), database_url="", gemini_api_key="test"),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "نور", "age": 22, "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    for cat, content in [
+        ("interest", "يحب قراءة كتب الفيزياء والتاريخ"),
+        ("event", "مناقشة مشروع التخرج يوم 25 ديسمبر"),
+    ]:
+        res = client.post("/memories", json={"user_id": uid, "category": cat, "content": content})
+        assert res.status_code == 200
+        assert res.json()["memory"]["category"] == cat
+
+    listed = client.get(f"/users/{uid}/memories").json()["memories"]
+    assert {"interest", "event"}.issubset({m["category"] for m in listed})
+
+
+
 
 
 

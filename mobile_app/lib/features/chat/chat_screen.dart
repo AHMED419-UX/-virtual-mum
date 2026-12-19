@@ -346,12 +346,13 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _openCustomizerSheet() async {
+    final p = AppTheme.of(context);
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppTheme.midnight,
+      backgroundColor: p.surfaceElevated,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
         String selectedRole = widget.user.baselineRole;
@@ -360,6 +361,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            final sp = AppTheme.of(ctx);
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 18,
@@ -374,7 +376,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.tune_rounded, color: AppTheme.teal),
+                        Icon(Icons.tune_rounded, color: sp.primary),
                         const SizedBox(width: 8),
                         const Expanded(
                           child: Text(
@@ -464,7 +466,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ChoiceChip(
                           label: const Text('العصبي 🔥'),
                           selected: selectedRole == 'roasting_mum',
-                          selectedColor: AppTheme.amberGlow.withValues(alpha: 0.28),
+                          selectedColor: sp.amberGlow.withValues(alpha: 0.22),
                           onSelected: _switchingRole
                               ? null
                               : (_) {
@@ -487,12 +489,12 @@ class _ChatScreenState extends State<ChatScreen> {
                         'الوضع المتخفي (بدون حفظ)',
                         style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
-                      subtitle: const Text(
+                      subtitle: Text(
                         'عند تفعيله لن تُحفظ الرسائل الجديدة في سجل المحادثة أو «معلوماتي».',
-                        style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                        style: TextStyle(fontSize: 11.5, color: sp.textMuted),
                       ),
                     ),
-                    const Divider(color: Colors.white12, height: 18),
+                    Divider(color: sp.borderSubtle, height: 18),
                     PreferencesControlSection(
                       apiClient: widget.apiClient,
                       user: widget.user,
@@ -504,16 +506,16 @@ class _ChatScreenState extends State<ChatScreen> {
                         }
                       },
                     ),
-                    const Divider(color: Colors.white12, height: 22),
+                    Divider(color: sp.borderSubtle, height: 22),
                     OutlinedButton.icon(
                       onPressed: () {
                         Navigator.pop(ctx);
                         _clearConversation();
                       },
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.danger,
+                        foregroundColor: sp.danger,
                         side: BorderSide(
-                          color: AppTheme.danger.withValues(alpha: 0.45),
+                          color: sp.danger.withValues(alpha: 0.45),
                         ),
                       ),
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
@@ -1343,7 +1345,59 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _handleInlineReminderAction(
+    ReminderModel rem,
+    String action, {
+    int snoozeMinutes = 30,
+  }) async {
+    try {
+      final res = await widget.apiClient.reminderAction(
+        reminderId: rem.id,
+        action: action,
+        snoozeMinutes: snoozeMinutes,
+      );
+      final updated = res['reminder'];
+      if (action == 'done') {
+        await NotificationService.instance.cancelReminder(rem.id);
+      } else if (action == 'snooze' && updated is ReminderModel) {
+        final targetDt = DateTime.tryParse(updated.dueAt);
+        if (targetDt != null) {
+          await NotificationService.instance.scheduleReminder(
+            reminderId: updated.id,
+            title: updated.title,
+            dueAt: targetDt.toLocal(),
+            notes: updated.notes,
+          );
+        }
+      }
+      widget.onRemindersOrMemoriesUpdated();
+      if (mounted && updated is ReminderModel) {
+        setState(() => _editedRemindersById[rem.id] = updated);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              action == 'done'
+                  ? 'تم إنجاز «${updated.title}» ✅'
+                  : 'تم تأجيل «${updated.title}» لمدة $snoozeMinutes دقيقة ⏰',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              friendlyUiError(e, fallback: 'تعذر تحديث حالة التذكير.'),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Widget _buildChatReminderCard(ReminderModel rawRem) {
+    final p = AppTheme.of(context);
     final isCancelled = _cancelledReminderIds.contains(rawRem.id);
     final rem = _editedRemindersById[rawRem.id] ?? rawRem;
 
@@ -1352,20 +1406,20 @@ class _ChatScreenState extends State<ChatScreen> {
         margin: const EdgeInsets.only(top: 10),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: AppTheme.midnight.withValues(alpha: 0.7),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          color: p.cardElevated.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: p.borderSubtle),
         ),
         child: Row(
           children: [
-            const Icon(Icons.event_busy_rounded, size: 17, color: AppTheme.mutedText),
+            Icon(Icons.event_busy_rounded, size: 17, color: p.textMuted),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
                 'تم إلغاء التذكير: ${rem.title}',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
-                  color: AppTheme.mutedText,
+                  color: p.textMuted,
                   decoration: TextDecoration.lineThrough,
                 ),
               ),
@@ -1376,38 +1430,48 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final notifOk = _hasNotificationChannel;
+    final isDone = rem.status == 'done';
+    final isSnoozed = rem.status == 'snoozed';
     return Container(
       margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
-        color: AppTheme.midnight.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.teal.withValues(alpha: 0.45)),
+        color: p.cardElevated,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: (isDone ? p.teal : p.primary).withValues(alpha: 0.32),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              const Icon(Icons.alarm_on_rounded, color: AppTheme.teal, size: 18),
+              Icon(
+                isDone ? Icons.check_circle_rounded : Icons.alarm_on_rounded,
+                color: isDone ? p.teal : p.primary,
+                size: 18,
+              ),
               const SizedBox(width: 6),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'تأكيد التذكير',
+                  isDone
+                      ? 'تم إنجاز التذكير'
+                      : (isSnoozed ? 'تذكير مؤجل' : 'تأكيد التذكير'),
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
-                    color: AppTheme.teal,
+                    color: isDone ? p.teal : p.primary,
                   ),
                 ),
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
                 tooltip: 'أضف لتقويم Google',
-                icon: const Icon(
+                icon: Icon(
                   Icons.event_available_rounded,
                   size: 18,
-                  color: AppTheme.mutedText,
+                  color: p.textMuted,
                 ),
                 onPressed: () => launchUrl(
                   buildGoogleCalendarEventUri(
@@ -1424,16 +1488,17 @@ class _ChatScreenState extends State<ChatScreen> {
           Text.rich(
             TextSpan(
               children: [
-                const TextSpan(
+                TextSpan(
                   text: 'المهمة: ',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                  style: TextStyle(color: p.textMuted, fontSize: 12.5),
                 ),
                 TextSpan(
                   text: rem.title,
-                  style: const TextStyle(
-                    color: AppTheme.cream,
+                  style: TextStyle(
+                    color: p.textPrimary,
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
+                    decoration: isDone ? TextDecoration.lineThrough : null,
                   ),
                 ),
               ],
@@ -1443,14 +1508,14 @@ class _ChatScreenState extends State<ChatScreen> {
           Text.rich(
             TextSpan(
               children: [
-                const TextSpan(
+                TextSpan(
                   text: 'الموعد: ',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12.5),
+                  style: TextStyle(color: p.textMuted, fontSize: 12.5),
                 ),
                 TextSpan(
                   text: formatReminderCardTime(rem.dueAt),
-                  style: const TextStyle(
-                    color: AppTheme.teal,
+                  style: TextStyle(
+                    color: p.teal,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1466,7 +1531,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ? Icons.notifications_active_rounded
                     : Icons.notifications_paused_rounded,
                 size: 15,
-                color: notifOk ? AppTheme.teal : AppTheme.amberGlow,
+                color: notifOk ? p.teal : p.amberGlow,
               ),
               const SizedBox(width: 6),
               Expanded(
@@ -1474,7 +1539,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   'حالة التنبيه: ${notifOk ? "مفعّل" : "يحتاج إذن الإشعارات"}',
                   style: TextStyle(
                     fontSize: 12,
-                    color: notifOk ? AppTheme.teal : AppTheme.amberGlow,
+                    color: notifOk ? p.teal : p.amberGlow,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1486,23 +1551,51 @@ class _ChatScreenState extends State<ChatScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   ),
                   onPressed: _promptAndEnableNotifications,
-                  child: const Text(
+                  child: Text(
                     'تفعيل الآن',
-                    style: TextStyle(fontSize: 11.5, color: AppTheme.teal),
+                    style: TextStyle(fontSize: 11.5, color: p.primary),
                   ),
                 ),
             ],
           ),
           const SizedBox(height: 8),
           Wrap(
-            spacing: 8,
+            spacing: 6,
             runSpacing: 6,
             children: [
+              if (!isDone) ...[
+                FilledButton.icon(
+                  onPressed: () => _handleInlineReminderAction(rem, 'done'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.teal,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: const Icon(Icons.check_rounded, size: 15),
+                  label: const Text('تمت', style: TextStyle(fontSize: 12)),
+                ),
                 OutlinedButton.icon(
+                  onPressed: () => _handleInlineReminderAction(
+                    rem,
+                    'snooze',
+                    snoozeMinutes: 30,
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: p.amberGlow,
+                    side: BorderSide(color: p.amberGlow.withValues(alpha: 0.45)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: const Icon(Icons.snooze_rounded, size: 15),
+                  label: const Text('تأجيل', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+              OutlinedButton.icon(
                 onPressed: () => _editChatReminder(rem),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.cream,
-                  side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.45)),
+                  foregroundColor: p.textPrimary,
+                  side: BorderSide(color: p.borderStrong),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1523,8 +1616,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       widget.onEnableNotificationsRequested,
                 ),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.teal,
-                  side: BorderSide(color: AppTheme.teal.withValues(alpha: 0.45)),
+                  foregroundColor: p.primary,
+                  side: BorderSide(color: p.primary.withValues(alpha: 0.35)),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1534,7 +1627,7 @@ class _ChatScreenState extends State<ChatScreen> {
               TextButton.icon(
                 onPressed: () => _cancelChatReminder(rem),
                 style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.danger,
+                  foregroundColor: p.danger,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1550,35 +1643,36 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final bubbleMaxWidth =
         screenW >= 860 ? 520.0 : (screenW * 0.80).clamp(240.0, 480.0);
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: AppTheme.deepSpace.withValues(alpha: 0.56),
+        color: p.canvasBg.withValues(alpha: p.isDark ? 0.52 : 0.42),
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 780),
+          constraints: const BoxConstraints(maxWidth: 800),
           child: Column(
             children: [
               Container(
                 decoration: BoxDecoration(
-                  color: AppTheme.midnight.withValues(alpha: 0.42),
+                  color: p.surfaceElevated.withValues(alpha: p.isDark ? 0.56 : 0.84),
                   border: Border(
-                    bottom: BorderSide(
-                      color: Colors.white.withValues(alpha: 0.08),
-                    ),
+                    bottom: BorderSide(color: p.borderSubtle),
                   ),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                       child: Row(
                         children: [
+                          AiCompanionOrb(size: 38, roastingMode: _isRoasting),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1587,9 +1681,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                   'أهلاً ${widget.user.displayName} 👋',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 15.5,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
                                   ),
                                 ),
                                 const SizedBox(height: 1),
@@ -1598,13 +1693,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                       ? 'الوضع المتخفي مفعّل (بدون حفظ)'
                                       : _isRoasting
                                           ? 'وضع العصبي 🔥 شغّال'
-                                          : 'رفيقك اليومي للتركيز والتذكيرات',
+                                          : 'ما أول إنجاز نبدأ به اليوم؟',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: _incognito || _isRoasting
-                                        ? AppTheme.amberGlow
-                                        : AppTheme.mutedText,
+                                        ? p.amberGlow
+                                        : p.textMuted,
                                     fontSize: 11.5,
                                   ),
                                 ),
@@ -1624,31 +1719,33 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ? Icons.expand_less_rounded
                                     : Icons.expand_more_rounded,
                                 size: 20,
-                                color: AppTheme.mutedText,
+                                color: p.textMuted,
                               ),
                             ),
                           OutlinedButton.icon(
                             onPressed: _openCustomizerSheet,
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.cream,
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.18),
+                              foregroundColor: p.textPrimary,
+                              backgroundColor: p.surfaceElevated,
+                              side: BorderSide(color: p.borderSubtle),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
                               ),
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
+                                horizontal: 12,
                                 vertical: 7,
                               ),
                               visualDensity: VisualDensity.compact,
                             ),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.tune_rounded,
                               size: 16,
-                              color: AppTheme.teal,
+                              color: p.primary,
                             ),
                             label: const Text(
                               'تخصيص المساعد',
                               style: TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w600),
+                                  fontSize: 12, fontWeight: FontWeight.w700),
                             ),
                           ),
                         ],
@@ -1718,9 +1815,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   children: [
                     Text(
                       _activeCrisisCard!.title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: AppTheme.cream,
+                        color: p.textPrimary,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -1752,13 +1849,69 @@ class _ChatScreenState extends State<ChatScreen> {
           child: _loadingHistory
               ? const Center(child: CircularProgressIndicator())
               : (_messages.isEmpty && !_sending)
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text(
-                          'ابدأ محادثتك الأولى مع Virtual Mum.\nيمكنك إرسال نص أو صورة أو طلب تذكير.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: AppTheme.mutedText),
+                  ? Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(20),
+                        child: GlassCard(
+                          glowColor: p.primary,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 22,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AiCompanionOrb(
+                                size: 74,
+                                showSpeechDots: true,
+                                roastingMode: _isRoasting,
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                'ابدأ محادثتك الأولى مع Virtual Mum.\nيمكنك إرسال نص أو صورة أو طلب تذكير.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: p.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.5,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  for (final stage in const [
+                                    '1. يفهمك',
+                                    '2. يتعلم',
+                                    '3. يتكيف',
+                                    '4. يتحسن',
+                                  ])
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: p.cardElevated,
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(color: p.borderSubtle),
+                                      ),
+                                      child: Text(
+                                        stage,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.primary,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -1799,26 +1952,36 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ? AlignmentDirectional.centerEnd
                                 : AlignmentDirectional.centerStart,
                             child: Container(
-                              margin: const EdgeInsets.symmetric(vertical: 5),
+                              margin: const EdgeInsets.symmetric(vertical: 6),
                               padding: const EdgeInsets.all(14),
                               constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
                               decoration: BoxDecoration(
-                                color: isUser
-                                    ? const Color(0xFF1D3846)
-                                    : const Color(0xFF161A31),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(
-                                  color: isUser
-                                      ? AppTheme.teal.withValues(alpha: 0.36)
-                                      : Colors.white.withValues(alpha: 0.10),
+                                color: isUser ? p.userBubbleBg : p.aiBubbleBg,
+                                borderRadius: BorderRadiusDirectional.only(
+                                  topStart: const Radius.circular(20),
+                                  topEnd: const Radius.circular(20),
+                                  bottomStart: Radius.circular(isUser ? 20 : 6),
+                                  bottomEnd: Radius.circular(isUser ? 6 : 20),
                                 ),
+                                border: isUser
+                                    ? null
+                                    : Border.all(color: p.borderSubtle),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: isUser
+                                        ? p.primary.withValues(alpha: 0.22)
+                                        : p.shadowColor,
+                                    blurRadius: 12,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ],
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   if (msg.localImageBytes != null) ...[
                                     ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(12),
                                       child: Image.memory(
                                         msg.localImageBytes!,
                                         width: 220,
@@ -1827,13 +1990,15 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ),
                                     const SizedBox(height: 6),
                                   ] else if (msg.mediaType == 'image')
-                                    const Padding(
-                                      padding: EdgeInsets.only(bottom: 4),
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
                                       child: Text(
                                         '📷 صورة مرفقة',
                                         style: TextStyle(
                                           fontSize: 11,
-                                          color: AppTheme.teal,
+                                          color: isUser
+                                              ? p.userBubbleText.withValues(alpha: 0.9)
+                                              : p.teal,
                                         ),
                                       ),
                                     ),
@@ -1845,11 +2010,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                                 liveText,
                                                 style: TextStyle(
                                                   height: 1.45,
-                                                  color: AppTheme.cream.withValues(alpha: 0.95),
+                                                  color: p.aiBubbleText,
                                                 ),
                                               ),
                                         )
-                                      : _FormattedChatText(content: displayedText),
+                                      : _FormattedChatText(
+                                          content: displayedText,
+                                          textColor: isUser
+                                              ? p.userBubbleText
+                                              : p.aiBubbleText,
+                                        ),
                                   if (canCollapse)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 6),
@@ -1860,7 +2030,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                             horizontal: 8,
                                             vertical: 2,
                                           ),
-                                          foregroundColor: AppTheme.teal,
+                                          foregroundColor: p.primary,
                                         ),
                                         onPressed: () {
                                           setState(() {
@@ -1893,10 +2063,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                     Container(
                                       padding: const EdgeInsets.all(12),
                                       decoration: BoxDecoration(
-                                        color: AppTheme.midnight.withValues(alpha: 0.85),
+                                        color: p.cardElevated,
                                         borderRadius: BorderRadius.circular(14),
                                         border: Border.all(
-                                          color: AppTheme.teal.withValues(alpha: 0.45),
+                                          color: p.primary.withValues(alpha: 0.30),
                                         ),
                                       ),
                                       child: Column(
@@ -1904,18 +2074,18 @@ class _ChatScreenState extends State<ChatScreen> {
                                         children: [
                                           Text(
                                             'خطوة بداية: ${msg.startSuggestion!.taskTitle}',
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 12.5,
                                               fontWeight: FontWeight.w800,
-                                              color: AppTheme.teal,
+                                              color: p.primary,
                                             ),
                                           ),
                                           const SizedBox(height: 4),
                                           Text(
                                             msg.startSuggestion!.stepText,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 13,
-                                              color: AppTheme.cream,
+                                              color: p.textPrimary,
                                             ),
                                           ),
                                           const SizedBox(height: 8),
@@ -1936,12 +2106,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                                         WrapCrossAlignment
                                                             .center,
                                                     children: [
-                                                      const Text(
+                                                      Text(
                                                         'المدة:',
                                                         style: TextStyle(
                                                           fontSize: 11.5,
-                                                          color:
-                                                              AppTheme.mutedText,
+                                                          color: p.textMuted,
                                                         ),
                                                       ),
                                                       for (final m
@@ -2154,7 +2323,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                     const SizedBox(height: 10),
                                     Divider(
                                       height: 1,
-                                      color: Colors.white.withValues(alpha: 0.08),
+                                      color: p.borderSubtle,
                                     ),
                                     const SizedBox(height: 8),
                                     Align(
@@ -2163,13 +2332,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                         onPressed: () => _toggleSpeakMessage(msg),
                                         style: OutlinedButton.styleFrom(
                                           foregroundColor: _speakingMsgId == msg.id
-                                              ? AppTheme.coral
-                                              : AppTheme.teal,
+                                              ? p.coral
+                                              : p.primary,
                                           side: BorderSide(
                                             color: (_speakingMsgId == msg.id
-                                                    ? AppTheme.coral
-                                                    : AppTheme.teal)
-                                                .withValues(alpha: 0.4),
+                                                    ? p.coral
+                                                    : p.primary)
+                                                .withValues(alpha: 0.32),
                                           ),
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 12,
@@ -2177,22 +2346,22 @@ class _ChatScreenState extends State<ChatScreen> {
                                           ),
                                           visualDensity: VisualDensity.compact,
                                           shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(10),
+                                            borderRadius: BorderRadius.circular(999),
                                           ),
                                         ),
                                         icon: _loadingVoiceMsgId == msg.id
-                                            ? const SizedBox(
+                                            ? SizedBox(
                                                 width: 13,
                                                 height: 13,
                                                 child: CircularProgressIndicator(
                                                   strokeWidth: 2,
-                                                  color: AppTheme.teal,
+                                                  color: p.primary,
                                                 ),
                                               )
                                             : _speakingMsgId == msg.id
-                                                ? const VoiceWaveformBadge(
+                                                ? VoiceWaveformBadge(
                                                     active: true,
-                                                    color: AppTheme.coral,
+                                                    color: p.coral,
                                                   )
                                                 : const Icon(
                                                     Icons.volume_up_rounded,
@@ -2226,19 +2395,18 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: AppTheme.teal.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.teal.withValues(alpha: 0.35)),
+                color: p.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.primary.withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.schedule_send_rounded,
-                      size: 16, color: AppTheme.teal),
+                  Icon(Icons.schedule_send_rounded, size: 16, color: p.primary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'رسالتك في قائمة الانتظار (${_sendQueue.length}) — ستُرسل فور انتهاء الرد الحالي',
-                      style: const TextStyle(fontSize: 12, color: AppTheme.cream),
+                      style: TextStyle(fontSize: 12, color: p.textPrimary),
                     ),
                   ),
                 ],
@@ -2251,9 +2419,9 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: AppTheme.cardSurface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.teal.withValues(alpha: 0.35)),
+                color: p.surfaceElevated,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: p.primary.withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
@@ -2275,11 +2443,15 @@ class _ChatScreenState extends State<ChatScreen> {
                           _pendingImageName ?? 'صورة جاهزة للإرسال',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            color: p.textPrimary,
+                          ),
                         ),
                         Text(
                           '${(_pendingImageBytes!.lengthInBytes / 1024).toStringAsFixed(0)} KB — اضغط إرسال',
-                          style: const TextStyle(color: AppTheme.teal, fontSize: 11),
+                          style: TextStyle(color: p.primary, fontSize: 11),
                         ),
                       ],
                     ),
@@ -2304,18 +2476,21 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: AppTheme.danger.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.danger.withValues(alpha: 0.5)),
+                color: p.danger.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: p.danger.withValues(alpha: 0.45)),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.graphic_eq_rounded, color: AppTheme.danger),
+                  Icon(Icons.graphic_eq_rounded, color: p.danger),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'جاري التسجيل... 00:${_recordingSeconds.toString().padLeft(2, '0')}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
                     ),
                   ),
                   TextButton(
@@ -2335,55 +2510,78 @@ class _ChatScreenState extends State<ChatScreen> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-            child: Row(
-              children: [
-                IconButton.filledTonal(
-                  onPressed: _sending ? null : _pickImage,
-                  tooltip: 'رفع صورة',
-                  style: IconButton.styleFrom(
-                    backgroundColor: AppTheme.teal.withValues(alpha: 0.18),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: p.surfaceElevated,
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: p.borderSubtle),
+                boxShadow: [
+                  BoxShadow(
+                    color: p.shadowColor,
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
                   ),
-                  icon: const Icon(Icons.add_photo_alternate_rounded, color: AppTheme.teal),
-                ),
-                const SizedBox(width: 4),
-                IconButton.filledTonal(
-                  onPressed: _sending ? null : _toggleVoiceRecording,
-                  tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
-                  style: IconButton.styleFrom(
-                    backgroundColor: _recording
-                        ? AppTheme.danger.withValues(alpha: 0.25)
-                        : AppTheme.coral.withValues(alpha: 0.18),
+                ],
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: _sending ? null : _pickImage,
+                    tooltip: 'رفع صورة',
+                    style: IconButton.styleFrom(
+                      backgroundColor: p.teal.withValues(alpha: 0.12),
+                    ),
+                    icon: Icon(Icons.add_photo_alternate_rounded, color: p.teal),
                   ),
-                  icon: Icon(
-                    _recording ? Icons.stop_rounded : Icons.mic_rounded,
-                    color: _recording ? AppTheme.danger : AppTheme.coral,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _send(),
-                    decoration: const InputDecoration(
-                      hintText: 'اكتب رسالتك أو طلب التذكير...',
-                      isDense: true,
+                  const SizedBox(width: 4),
+                  IconButton(
+                    onPressed: _sending ? null : _toggleVoiceRecording,
+                    tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
+                    style: IconButton.styleFrom(
+                      backgroundColor: _recording
+                          ? p.danger.withValues(alpha: 0.18)
+                          : p.coral.withValues(alpha: 0.14),
+                    ),
+                    icon: Icon(
+                      _recording ? Icons.stop_rounded : Icons.mic_rounded,
+                      color: _recording ? p.danger : p.coral,
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  onPressed: () => _send(),
-                  tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
-                  style: IconButton.styleFrom(
-                    backgroundColor: AppTheme.teal,
-                    foregroundColor: AppTheme.deepSpace,
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: const InputDecoration(
+                        hintText: 'اكتب رسالتك أو طلب التذكير...',
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 10,
+                        ),
+                      ),
+                    ),
                   ),
-                  icon: _sending
-                      ? const Icon(Icons.schedule_send_rounded)
-                      : const Icon(Icons.send_rounded),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  IconButton.filled(
+                    onPressed: () => _send(),
+                    tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
+                    style: IconButton.styleFrom(
+                      backgroundColor: p.primary,
+                      foregroundColor: p.onPrimary,
+                    ),
+                    icon: _sending
+                        ? const Icon(Icons.schedule_send_rounded)
+                        : const Icon(Icons.send_rounded),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2395,6 +2593,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildChatPlanDraftCard(ChatMessageModel msg) {
+    final p = AppTheme.of(context);
     final draft = msg.planDraft!;
     final items = _editablePlanDrafts.putIfAbsent(
       msg.id,
@@ -2406,11 +2605,10 @@ class _ChatScreenState extends State<ChatScreen> {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.midnight.withValues(alpha: 0.9),
+        color: p.cardElevated,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: (isSaved ? AppTheme.teal : AppTheme.amberGlow)
-              .withValues(alpha: 0.5),
+          color: (isSaved ? p.teal : p.amberGlow).withValues(alpha: 0.45),
         ),
       ),
       child: Column(
@@ -2421,7 +2619,7 @@ class _ChatScreenState extends State<ChatScreen> {
               Icon(
                 isSaved ? Icons.check_circle_outline : Icons.edit_calendar_rounded,
                 size: 18,
-                color: isSaved ? AppTheme.teal : AppTheme.amberGlow,
+                color: isSaved ? p.teal : p.amberGlow,
               ),
               const SizedBox(width: 6),
               Expanded(
@@ -2432,7 +2630,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 12.5,
-                    color: isSaved ? AppTheme.teal : AppTheme.amberGlow,
+                    color: isSaved ? p.teal : p.amberGlow,
                   ),
                 ),
               ),
@@ -2442,7 +2640,7 @@ class _ChatScreenState extends State<ChatScreen> {
             const SizedBox(height: 4),
             Text(
               draft.summaryNote,
-              style: const TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+              style: TextStyle(fontSize: 11.5, color: p.textMuted),
             ),
           ],
           const SizedBox(height: 8),
@@ -2451,9 +2649,9 @@ class _ChatScreenState extends State<ChatScreen> {
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: AppTheme.deepSpace.withValues(alpha: 0.55),
+                color: p.surfaceElevated,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: p.borderSubtle),
               ),
               child: Row(
                 children: [
@@ -2463,8 +2661,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       children: [
                         Text(
                           '${items[i].category}: ${items[i].details}',
-                          style: const TextStyle(
-                              fontSize: 12.5, fontWeight: FontWeight.w700),
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.textPrimary),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -2474,8 +2674,8 @@ class _ChatScreenState extends State<ChatScreen> {
                           style: TextStyle(
                             fontSize: 11,
                             color: items[i].remindEnabled
-                                ? AppTheme.teal
-                                : AppTheme.mutedText,
+                                ? p.teal
+                                : p.textMuted,
                           ),
                         ),
                       ],
@@ -2641,6 +2841,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildChatRecurrenceDraftCard(ChatMessageModel msg) {
+    final p = AppTheme.of(context);
     final draft = msg.recurrenceDraft!;
     final isSaved = _savedRecurrenceMsgIds.contains(msg.id);
 
@@ -2648,9 +2849,9 @@ class _ChatScreenState extends State<ChatScreen> {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.midnight.withValues(alpha: 0.9),
+        color: p.cardElevated,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.teal.withValues(alpha: 0.48)),
+        border: Border.all(color: p.primary.withValues(alpha: 0.38)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2659,26 +2860,30 @@ class _ChatScreenState extends State<ChatScreen> {
             isSaved
                 ? 'تم حفظ التذكير المتكرر ✅'
                 : 'مراجعة قاعدة التكرار قبل الحفظ',
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w800,
               fontSize: 12.5,
-              color: AppTheme.teal,
+              color: p.primary,
             ),
           ),
           const SizedBox(height: 4),
           Text(
             'المهمة: ${draft.title}',
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
           ),
           Text(
             'القاعدة: ${draft.recurrenceDescription}',
-            style: const TextStyle(fontSize: 12, color: AppTheme.cream),
+            style: TextStyle(fontSize: 12, color: p.textPrimary),
           ),
           if (draft.limitationNote != null) ...[
             const SizedBox(height: 4),
             Text(
               draft.limitationNote!,
-              style: const TextStyle(fontSize: 11, color: AppTheme.amberGlow),
+              style: TextStyle(fontSize: 11, color: p.amberGlow),
             ),
           ],
           if (!isSaved) ...[
@@ -2742,6 +2947,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildChatPreferenceCard(ChatMessageModel msg) {
+    final p = AppTheme.of(context);
     final pref = msg.preferenceSuggestion!;
     final isSaved = _savedPrefMsgIds.contains(msg.id);
 
@@ -2749,25 +2955,25 @@ class _ChatScreenState extends State<ChatScreen> {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.midnight.withValues(alpha: 0.9),
+        color: p.cardElevated,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.coral.withValues(alpha: 0.45)),
+        border: Border.all(color: p.coral.withValues(alpha: 0.4)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
             isSaved ? 'تم حفظ التفضيل ✅' : pref.questionAr,
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w800,
               fontSize: 12.5,
-              color: AppTheme.cream,
+              color: p.textPrimary,
             ),
           ),
           const SizedBox(height: 3),
           Text(
             pref.displayLabelAr,
-            style: const TextStyle(fontSize: 12, color: AppTheme.teal),
+            style: TextStyle(fontSize: 12, color: p.primary),
           ),
           if (!isSaved) ...[
             const SizedBox(height: 8),
@@ -2901,6 +3107,7 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return Align(
       alignment: AlignmentDirectional.centerStart,
       child: Container(
@@ -2908,11 +3115,23 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         constraints: BoxConstraints(maxWidth: widget.maxWidth),
         decoration: BoxDecoration(
-          color: AppTheme.cardSurface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: AppTheme.teal.withValues(alpha: 0.28),
+          color: p.aiBubbleBg,
+          borderRadius: const BorderRadiusDirectional.only(
+            topStart: Radius.circular(20),
+            topEnd: Radius.circular(20),
+            bottomEnd: Radius.circular(20),
+            bottomStart: Radius.circular(6),
           ),
+          border: Border.all(
+            color: p.primary.withValues(alpha: 0.28),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: p.shadowColor,
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2939,8 +3158,10 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
                             margin: const EdgeInsets.symmetric(horizontal: 3),
                             width: 8,
                             height: 8,
-                            decoration: const BoxDecoration(
-                              color: AppTheme.teal,
+                            decoration: BoxDecoration(
+                              color: i == 0
+                                  ? p.primary
+                                  : (i == 1 ? p.violet : p.coral),
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -2949,16 +3170,24 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
                     );
                   },
                 ),
-                const Text(
+                Text(
                   'بيكتبلك...',
-                  style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                  style: TextStyle(
+                    color: p.textMuted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  '• يجهّز الرد',
+                  style: TextStyle(color: p.primary, fontSize: 11.5),
                 ),
                 if (widget.onCancel != null)
                   TextButton(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      foregroundColor: AppTheme.mutedText,
+                      foregroundColor: p.textMuted,
                     ),
                     onPressed: widget.onCancel,
                     child: const Text('إلغاء الطلب', style: TextStyle(fontSize: 11.5)),
@@ -2967,10 +3196,10 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
             ),
             if (widget.takingLong) ...[
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'قد يستغرق الرد وقتاً أطول قليلاً ⏳ — حالة الطلب:',
                 style: TextStyle(
-                  color: AppTheme.coral,
+                  color: p.coral,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                 ),
@@ -2981,8 +3210,8 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
                 child: Text(
                   widget.tipText,
                   key: ValueKey(widget.tipText),
-                  style: const TextStyle(
-                    color: AppTheme.cream,
+                  style: TextStyle(
+                    color: p.textPrimary,
                     fontSize: 13,
                     height: 1.4,
                   ),
@@ -2998,8 +3227,9 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
 
 class _FormattedChatText extends StatelessWidget {
   final String content;
+  final Color? textColor;
 
-  const _FormattedChatText({required this.content});
+  const _FormattedChatText({required this.content, this.textColor});
 
   static final RegExp _headingRe = RegExp(r'^\s{0,3}#{1,6}\s+');
   static final RegExp _bulletRe = RegExp(r'^\s*[-*]\s+');
@@ -3016,7 +3246,11 @@ class _FormattedChatText extends StatelessWidget {
     return out.join('\n');
   }
 
-  static List<TextSpan> _parseBoldSpans(String text, TextStyle baseStyle) {
+  static List<TextSpan> _parseBoldSpans(
+    String text,
+    TextStyle baseStyle,
+    Color resolvedColor,
+  ) {
     final spans = <TextSpan>[];
     int lastEnd = 0;
     for (final match in _boldRe.allMatches(text)) {
@@ -3029,7 +3263,7 @@ class _FormattedChatText extends StatelessWidget {
           text: boldText,
           style: baseStyle.copyWith(
             fontWeight: FontWeight.w800,
-            color: AppTheme.cream,
+            color: resolvedColor,
           ),
         ),
       );
@@ -3046,15 +3280,17 @@ class _FormattedChatText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    final resolvedColor = textColor ?? p.textPrimary;
     final baseStyle = DefaultTextStyle.of(context).style.copyWith(
-          height: 1.45,
-          color: AppTheme.cream.withValues(alpha: 0.95),
+          height: 1.48,
+          color: resolvedColor,
         );
     final normalized = _normalizeMarkdownLines(content);
     return RichText(
       text: TextSpan(
         style: baseStyle,
-        children: _parseBoldSpans(normalized, baseStyle),
+        children: _parseBoldSpans(normalized, baseStyle, resolvedColor),
       ),
     );
   }

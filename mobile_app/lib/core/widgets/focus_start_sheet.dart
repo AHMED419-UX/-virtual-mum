@@ -314,10 +314,10 @@ class FocusActiveBanner extends StatelessWidget {
                           '${sess.taskTitle} • $statusText',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: AppTheme.cream,
+                            color: AppTheme.of(context).textPrimary,
                           ),
                         ),
                       ),
@@ -327,7 +327,7 @@ class FocusActiveBanner extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 9, vertical: 3),
                           decoration: BoxDecoration(
-                            color: AppTheme.midnight.withValues(alpha: 0.85),
+                            color: AppTheme.of(context).surfaceElevated,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: ValueListenableBuilder<int>(
@@ -387,9 +387,9 @@ Future<void> showHelpMeStartSheet({
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: AppTheme.midnight,
+    backgroundColor: AppTheme.of(context).surfaceElevated,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _HelpMeStartSheetBody(
       apiClient: apiClient,
@@ -424,9 +424,9 @@ Future<void> showFocusSessionSheet({
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: AppTheme.midnight,
+    backgroundColor: AppTheme.of(context).surfaceElevated,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => _FocusSessionSheetBody(
       focusController: focusController,
@@ -622,15 +622,18 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
               ),
               const SizedBox(height: 8),
               if (_loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 28),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
                   child: Column(
                     children: [
-                      CircularProgressIndicator(color: AppTheme.teal),
-                      SizedBox(height: 10),
+                      CircularProgressIndicator(color: AppTheme.of(context).teal),
+                      const SizedBox(height: 10),
                       Text(
                         'بنجهّز أصغر خطوة واضحة للمهمة...',
-                        style: TextStyle(color: AppTheme.mutedText, fontSize: 13),
+                        style: TextStyle(
+                          color: AppTheme.of(context).textMuted,
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                   ),
@@ -670,9 +673,12 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                 ),
                 const SizedBox(height: 10),
                 if (_suggestion!.candidates.isNotEmpty) ...[
-                  const Text(
+                  Text(
                     'أو اختار من مهامك الحالية:',
-                    style: TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    style: TextStyle(
+                      color: AppTheme.of(context).textMuted,
+                      fontSize: 12,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -722,10 +728,10 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: AppTheme.cardSurface,
+                    color: AppTheme.of(context).cardElevated,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: AppTheme.teal.withValues(alpha: 0.4),
+                      color: AppTheme.of(context).teal.withValues(alpha: 0.4),
                     ),
                   ),
                   child: Column(
@@ -733,34 +739,41 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                     children: [
                       Text(
                         'المهمة: ${_suggestion!.taskTitle}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12.5,
-                          color: AppTheme.teal,
+                          color: AppTheme.of(context).teal,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 8),
                       Text(
                         _suggestion!.stepText,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                           height: 1.5,
-                          color: AppTheme.cream,
+                          color: AppTheme.of(context).textPrimary,
                         ),
                       ),
                       const SizedBox(height: 8),
-                      const Text(
+                      Text(
                         'ملاحظة: ده اقتراح خطوة بداية بس — مش بيتسجل كإنجاز أو تذكير غير بموافقتك.',
-                        style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.of(context).textMuted,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   'اختار مدة الجلسة (مقترح 5 د، وتقدر تغيّرها لـ 10 أو 25):',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.cream),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.of(context).textPrimary,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Wrap(
@@ -1116,13 +1129,19 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                       const SizedBox(height: 6),
                       Text(
                         widget.stepText!,
-                        style: const TextStyle(color: AppTheme.mutedText, fontSize: 13),
+                        style: TextStyle(
+                          color: AppTheme.of(context).textMuted,
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'اختار مدة الجلسة:',
-                      style: TextStyle(fontSize: 12.5, color: AppTheme.mutedText),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppTheme.of(context).textMuted,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Wrap(
@@ -1151,20 +1170,23 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppTheme.cardSurface,
+                          color: AppTheme.of(context).cardElevated,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.notifications_none_rounded,
-                                color: AppTheme.amberGlow, size: 18),
+                            Icon(Icons.notifications_none_rounded,
+                                color: AppTheme.of(context).amberGlow, size: 18),
                             const SizedBox(width: 8),
-                            const Expanded(
+                            Expanded(
                               child: Text(
                                 kIsWeb
                                     ? 'اختياري: تفعيل الإشعارات بيساعد في التنبيه، لكن تنبيه انتهاء الجلسة في المتصفح قد يتوقف لو قفلت الصفحة؛ بنحفظ وقتك الفعلي ونكمل لما ترجع.'
                                     : 'اختياري: فعّل الإشعارات عشان ننبّهك أول ما الجلسة تخلص.',
-                                style: TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppTheme.of(context).textMuted,
+                                ),
                               ),
                             ),
                             TextButton(
@@ -1185,12 +1207,12 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: AppTheme.cardSurface,
+                        color: AppTheme.of(context).cardElevated,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: (secs <= 0 && sess.status == 'active'
-                                  ? AppTheme.amberGlow
-                                  : AppTheme.teal)
+                                  ? AppTheme.of(context).amberGlow
+                                  : AppTheme.of(context).teal)
                               .withValues(alpha: 0.45),
                         ),
                       ),
@@ -1199,10 +1221,10 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                           Text(
                             sess.taskTitle,
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w800,
-                              color: AppTheme.cream,
+                              color: AppTheme.of(context).textPrimary,
                             ),
                           ),
                           if (sess.stepText != null && sess.stepText!.isNotEmpty) ...[
@@ -1210,9 +1232,9 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                             Text(
                               sess.stepText!,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 13,
-                                color: AppTheme.mutedText,
+                                color: AppTheme.of(context).textMuted,
                               ),
                             ),
                           ],
@@ -1246,9 +1268,9 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                                     ? 'الجلسة متوقفة مؤقتًا (وقتك محفوظ بالضبط)'
                                     : 'الجلسة شغالة — ركّز في خطوتك الصغيرة فقط'),
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
-                              color: AppTheme.mutedText,
+                              color: AppTheme.of(context).textMuted,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -1280,7 +1302,7 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                           Expanded(
                             child: OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: AppTheme.coral,
+                                foregroundColor: AppTheme.of(context).coral,
                               ),
                               onPressed: widget.focusController.busy
                                   ? null
@@ -1301,9 +1323,12 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                       const SizedBox(height: 12),
                       const Divider(),
                       const SizedBox(height: 8),
-                      const Text(
+                      Text(
                         'أو سجل النتيجة مباشرة:',
-                        style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.of(context).textMuted,
+                        ),
                       ),
                       const SizedBox(height: 8),
                     ],

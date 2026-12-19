@@ -69,6 +69,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
               .trim()
               .isNotEmpty));
 
+  String _dashboardBucket = 'all';
+
   @override
   void initState() {
     super.initState();
@@ -851,9 +853,9 @@ class _RemindersScreenState extends State<RemindersScreen> {
   Future<void> _openSnoozeSheet(ReminderModel rem) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppTheme.midnight,
+      backgroundColor: AppTheme.of(context).surfaceElevated,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -864,12 +866,16 @@ class _RemindersScreenState extends State<RemindersScreen> {
             children: [
               Text(
                 'تأجيل: ${rem.title}',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.of(ctx).textPrimary,
+                ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 'التأجيل بيحدّث نفس التذكير بدون إنشاء نسخة مكررة.',
-                style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                style: TextStyle(fontSize: 12, color: AppTheme.of(ctx).textMuted),
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -1153,12 +1159,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
   Future<void> _openNotificationSettingsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppTheme.midnight,
+      backgroundColor: AppTheme.of(context).surfaceElevated,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
+        final sp = AppTheme.of(ctx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) => Padding(
             padding: EdgeInsets.fromLTRB(
@@ -1174,15 +1181,15 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.notifications_active_outlined,
-                          color: AppTheme.teal),
+                      Icon(Icons.notifications_active_outlined, color: sp.teal),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'إعدادات التنبيهات والمزامنة',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
+                            color: sp.textPrimary,
                           ),
                         ),
                       ),
@@ -1196,8 +1203,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     const SizedBox(height: 10),
                     Card(
                       color: _pushSubscribed
-                          ? AppTheme.teal.withValues(alpha: 0.10)
-                          : AppTheme.amberGlow.withValues(alpha: 0.12),
+                          ? sp.teal.withValues(alpha: 0.10)
+                          : sp.amberGlow.withValues(alpha: 0.12),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -1207,16 +1214,17 @@ class _RemindersScreenState extends State<RemindersScreen> {
                               _pushSubscribed
                                   ? 'إشعارات المتصفح مفعّلة 🔔✅'
                                   : 'إشعارات المتصفح غير مفعّلة بعد',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14,
+                                color: sp.textPrimary,
                               ),
                             ),
                             const SizedBox(height: 4),
-                            const Text(
+                            Text(
                               'تصلك التنبيهات في وقتها حتى لو قفلت المتصفح. يمكنك الرفض دون تعطيل باقي التطبيق.',
                               style: TextStyle(
-                                color: AppTheme.mutedText,
+                                color: sp.textMuted,
                                 fontSize: 11.5,
                               ),
                             ),
@@ -1370,6 +1378,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Widget _buildSectionHeader(String title, int count, Color accent) {
+    final p = AppTheme.of(context);
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 8),
       child: Row(
@@ -1382,18 +1391,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
           const SizedBox(width: 8),
           Text(
             title,
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: p.textPrimary,
+            ),
           ),
           const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
+              color: p.cardElevated,
               borderRadius: BorderRadius.circular(10),
             ),
             child: Text(
               '$count',
-              style: const TextStyle(fontSize: 11.5, color: AppTheme.mutedText),
+              style: TextStyle(fontSize: 11.5, color: p.textMuted),
             ),
           ),
         ],
@@ -1401,7 +1414,83 @@ class _RemindersScreenState extends State<RemindersScreen> {
     );
   }
 
+  Widget _buildBentoTile({
+    required String bucketKey,
+    required String label,
+    required int count,
+    required Color accent,
+    required IconData icon,
+  }) {
+    final p = AppTheme.of(context);
+    final selected = _dashboardBucket == bucketKey;
+    return InkWell(
+      onTap: () => setState(() {
+        _dashboardBucket = selected ? 'all' : bucketKey;
+      }),
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.14) : p.cardSurface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? accent : p.borderSubtle,
+            width: selected ? 1.5 : 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: p.shadowColor,
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: accent, size: 20),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildReminderCard(ReminderModel rem) {
+    final p = AppTheme.of(context);
     final isDone = rem.status == 'done';
     return RepaintBoundary(
       child: Card(
@@ -1423,7 +1512,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
-                            color: isDone ? AppTheme.mutedText : AppTheme.cream,
+                            color: isDone ? p.textMuted : p.textPrimary,
                             decoration:
                                 isDone ? TextDecoration.lineThrough : null,
                           ),
@@ -1432,7 +1521,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                         Text(
                           formatReminderCardTime(rem.dueAt),
                           style: TextStyle(
-                            color: isDone ? AppTheme.mutedText : AppTheme.teal,
+                            color: isDone ? p.textMuted : p.primary,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1447,8 +1536,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                                     horizontal: 8, vertical: 2),
                                 decoration: BoxDecoration(
                                   color: (rem.recurrencePaused
-                                          ? AppTheme.amberGlow
-                                          : AppTheme.teal)
+                                          ? p.amberGlow
+                                          : p.teal)
                                       .withValues(alpha: 0.14),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1460,8 +1549,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                     color: rem.recurrencePaused
-                                        ? AppTheme.amberGlow
-                                        : AppTheme.teal,
+                                        ? p.amberGlow
+                                        : p.teal,
                                   ),
                                 ),
                               ),
@@ -1483,8 +1572,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                   rem.notes!,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppTheme.mutedText,
+                  style: TextStyle(
+                    color: p.textMuted,
                     fontSize: 12.5,
                   ),
                 ),
@@ -1494,8 +1583,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: ActionChip(
-                    avatar: const Icon(Icons.compress_rounded,
-                        size: 16, color: AppTheme.amberGlow),
+                    avatar: Icon(Icons.compress_rounded,
+                        size: 16, color: p.amberGlow),
                     label: Text(
                       'اتأجل ${rem.snoozeCount + rem.passCount} مرات — نصغّره لـ 5 دقايق؟',
                       style: const TextStyle(fontSize: 11.5),
@@ -1525,10 +1614,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     OutlinedButton.icon(
                       onPressed: () => _openSnoozeSheet(rem),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.cream,
-                        side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.22),
-                        ),
+                        foregroundColor: p.textPrimary,
+                        side: BorderSide(color: p.borderStrong),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 8,
@@ -1545,9 +1632,9 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     OutlinedButton.icon(
                       onPressed: () => _openHelpStartForReminder(rem),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.teal,
+                        foregroundColor: p.primary,
                         side: BorderSide(
-                          color: AppTheme.teal.withValues(alpha: 0.45),
+                          color: p.primary.withValues(alpha: 0.35),
                         ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -1559,11 +1646,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       label: const Text('ساعدني أبدأ'),
                     ),
                   ] else
-                    const Text(
+                    Text(
                       'مهمة مكتملة',
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: AppTheme.teal,
+                        color: p.teal,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -1717,24 +1804,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       ),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.16),
-                        ),
+                        border: Border.all(color: p.borderSubtle),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
                             Icons.more_horiz_rounded,
                             size: 16,
-                            color: AppTheme.mutedText,
+                            color: p.textMuted,
                           ),
-                          SizedBox(width: 4),
+                          const SizedBox(width: 4),
                           Text(
                             'المزيد',
                             style: TextStyle(
                               fontSize: 12,
-                              color: AppTheme.mutedText,
+                              color: p.textMuted,
                             ),
                           ),
                         ],
@@ -1772,9 +1857,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     final isWide = MediaQuery.sizeOf(context).width >= 880;
     final now = DateTime.now();
     final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    final overdueList = <ReminderModel>[];
     final todayList = <ReminderModel>[];
     final upcomingList = <ReminderModel>[];
     final completedList = <ReminderModel>[];
@@ -1784,13 +1871,20 @@ class _RemindersScreenState extends State<RemindersScreen> {
         completedList.add(rem);
       } else {
         final due = DateTime.tryParse(rem.dueAt)?.toLocal();
-        if (due == null || !due.isAfter(endOfToday)) {
+        if (due != null && due.isBefore(now)) {
+          overdueList.add(rem);
+        } else if (due == null || !due.isAfter(endOfToday)) {
           todayList.add(rem);
         } else {
           upcomingList.add(rem);
         }
       }
     }
+
+    final showOverdue = _dashboardBucket == 'all' || _dashboardBucket == 'overdue';
+    final showToday = _dashboardBucket == 'all' || _dashboardBucket == 'today';
+    final showUpcoming = _dashboardBucket == 'all' || _dashboardBucket == 'upcoming';
+    final showCompleted = _dashboardBucket == 'all' || _dashboardBucket == 'done';
 
     return Center(
       child: ConstrainedBox(
@@ -1807,20 +1901,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 spacing: 10,
                 runSpacing: 8,
                 children: [
-                  const Column(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'التذكيرات',
+                        'لوحة التذكيرات الذكية',
                         style: TextStyle(
                           fontSize: 21,
                           fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
                         ),
                       ),
                       Text(
-                        'مهامك اليومية والقادمة بوضوح',
+                        'مهامك اليومية، المتأخرة، القادمة، والمكتملة في مكان واحد',
                         style: TextStyle(
-                          color: AppTheme.mutedText,
+                          color: p.textMuted,
                           fontSize: 12.5,
                         ),
                       ),
@@ -1844,16 +1939,69 @@ class _RemindersScreenState extends State<RemindersScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              LayoutBuilder(
+                builder: (ctx, box) {
+                  final cols = box.maxWidth >= 680 ? 4 : 2;
+                  const gap = 10.0;
+                  final tileW = (box.maxWidth - gap * (cols - 1)) / cols;
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      SizedBox(
+                        width: tileW,
+                        child: _buildBentoTile(
+                          bucketKey: 'overdue',
+                          label: 'مهام متأخرة',
+                          count: overdueList.length,
+                          accent: p.danger,
+                          icon: Icons.warning_amber_rounded,
+                        ),
+                      ),
+                      SizedBox(
+                        width: tileW,
+                        child: _buildBentoTile(
+                          bucketKey: 'today',
+                          label: 'مهام اليوم',
+                          count: todayList.length,
+                          accent: p.primary,
+                          icon: Icons.today_rounded,
+                        ),
+                      ),
+                      SizedBox(
+                        width: tileW,
+                        child: _buildBentoTile(
+                          bucketKey: 'upcoming',
+                          label: 'مهام قادمة',
+                          count: upcomingList.length,
+                          accent: p.amberGlow,
+                          icon: Icons.upcoming_rounded,
+                        ),
+                      ),
+                      SizedBox(
+                        width: tileW,
+                        child: _buildBentoTile(
+                          bucketKey: 'done',
+                          label: 'مهام مكتملة',
+                          count: completedList.length,
+                          accent: p.teal,
+                          icon: Icons.task_alt_rounded,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
               if (_followupBanner != null) ...[
                 const SizedBox(height: 12),
                 Card(
-                  color: AppTheme.teal.withValues(alpha: 0.14),
+                  color: p.teal.withValues(alpha: 0.14),
                   child: Padding(
                     padding: const EdgeInsets.all(14),
                     child: Row(
                       children: [
-                        const Icon(Icons.favorite_outline,
-                            color: AppTheme.teal),
+                        Icon(Icons.favorite_outline, color: p.teal),
                         const SizedBox(width: 10),
                         Expanded(child: Text(_followupBanner!)),
                         IconButton(
@@ -1880,10 +2028,10 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       children: [
-                        const Text(
+                        Text(
                           'مفيش تذكيرات دلوقتي.\nتقدر تقول في المحادثة: "فكرني بكرة الساعة 8 أذاكر" أو تضيف مهمة مباشرة.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: AppTheme.mutedText, height: 1.5),
+                          style: TextStyle(color: p.textMuted, height: 1.5),
                         ),
                         const SizedBox(height: 12),
                         ElevatedButton.icon(
@@ -1896,18 +2044,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
                   ),
                 )
               else ...[
-                if (todayList.isNotEmpty) ...[
-                  _buildSectionHeader('اليوم', todayList.length, AppTheme.teal),
+                if (showOverdue && overdueList.isNotEmpty) ...[
+                  _buildSectionHeader('المتأخرة', overdueList.length, p.danger),
+                  _buildGroupedReminderGrid(overdueList, isWide),
+                ],
+                if (showToday && todayList.isNotEmpty) ...[
+                  _buildSectionHeader('اليوم', todayList.length, p.primary),
                   _buildGroupedReminderGrid(todayList, isWide),
                 ],
-                if (upcomingList.isNotEmpty) ...[
+                if (showUpcoming && upcomingList.isNotEmpty) ...[
                   _buildSectionHeader(
-                      'القادمة', upcomingList.length, AppTheme.amberGlow),
+                      'القادمة', upcomingList.length, p.amberGlow),
                   _buildGroupedReminderGrid(upcomingList, isWide),
                 ],
-                if (completedList.isNotEmpty) ...[
+                if (showCompleted && completedList.isNotEmpty) ...[
                   _buildSectionHeader(
-                      'المكتملة', completedList.length, AppTheme.mutedText),
+                      'المكتملة', completedList.length, p.teal),
                   _buildGroupedReminderGrid(completedList, isWide),
                 ],
               ],
@@ -1939,14 +2091,15 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Color color = AppTheme.mutedText;
-    if (status == 'done') color = AppTheme.teal;
-    if (status == 'snoozed') color = AppTheme.coral;
-    if (status == 'passed') color = Colors.amber;
+    final p = AppTheme.of(context);
+    Color color = p.textMuted;
+    if (status == 'done') color = p.teal;
+    if (status == 'snoozed') color = p.coral;
+    if (status == 'passed') color = p.amberGlow;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
+        color: color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(

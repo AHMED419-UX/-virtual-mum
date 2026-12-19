@@ -231,63 +231,62 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     final isWide = MediaQuery.sizeOf(context).width >= 880;
 
     final heroBanner = GlassCard(
       glowColor: _baselineRole == 'roasting_mum'
-          ? AppTheme.amberGlow
-          : AppTheme.violet,
-      padding: const EdgeInsets.all(18),
-      child: Row(
+          ? p.amberGlow
+          : p.primary,
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+      child: Column(
         children: [
-          Container(
-            width: 58,
-            height: 58,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: const LinearGradient(
-                colors: [AppTheme.coral, AppTheme.violet],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: AppTheme.coral.withValues(alpha: 0.45),
-                  blurRadius: 20,
-                  spreadRadius: 2,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: p.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
                 ),
-              ],
-            ),
-            child: const Icon(
-              Icons.auto_awesome_rounded,
-              color: Colors.white,
-              size: 28,
+                child: Text(
+                  'Virtual Mum • AI Companion',
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.primary,
+                  ),
+                ),
+              ),
+              const ThemeToggleButton(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          AiCompanionOrb(
+            size: 76,
+            showSpeechDots: true,
+            roastingMode: _baselineRole == 'roasting_mum',
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Virtual Mum',
+            style: TextStyle(
+              fontSize: 27,
+              fontWeight: FontWeight.w900,
+              color: p.textPrimary,
+              letterSpacing: 0.2,
             ),
           ),
-          const SizedBox(width: 14),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Virtual Mum',
-                  style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    color: AppTheme.cream,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                SizedBox(height: 2),
-                Text(
-                  'تطبيق لا يكتفي بتذكيرك بما عليك فعله، بل يتذكرك أنت أيضًا ✨',
-                  style: TextStyle(
-                    color: AppTheme.mutedText,
-                    fontSize: 12.5,
-                    height: 1.35,
-                  ),
-                ),
-              ],
+          const SizedBox(height: 4),
+          Text(
+            'تطبيق لا يكتفي بتذكيرك بما عليك فعله، بل يتذكرك أنت أيضًا ✨',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: p.textMuted,
+              fontSize: 13,
+              height: 1.4,
             ),
           ),
         ],
@@ -295,7 +294,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
 
     final identitySetupCard = GlassCard(
-      glowColor: AppTheme.teal,
+      glowColor: p.teal,
       padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -321,7 +320,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   label: 'ولد 👨',
                   subtitle: 'مخاطبة مذكرة',
                   selected: _userGender == 'male',
-                  accentColor: AppTheme.teal,
+                  accentColor: p.primary,
                   onTap: () => setState(() => _userGender = 'male'),
                 ),
               ),
@@ -331,7 +330,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   label: 'بنت 👩',
                   subtitle: 'مخاطبة مؤنثة',
                   selected: _userGender == 'female',
-                  accentColor: AppTheme.teal,
+                  accentColor: p.primary,
                   onTap: () => setState(() => _userGender = 'female'),
                 ),
               ),
@@ -340,17 +339,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           const SizedBox(height: 14),
           Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    const Text(
                       'السن:',
                       style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                     ),
                     Text(
                       'لتقديم تجربة مناسبة وآمنة لعمرك (13+)',
-                      style: TextStyle(color: AppTheme.mutedText, fontSize: 11),
+                      style: TextStyle(color: p.textMuted, fontSize: 11),
                     ),
                   ],
                 ),
@@ -397,7 +396,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             const SizedBox(height: 6),
             Text(
               _ageInlineWarning!,
-              style: const TextStyle(color: AppTheme.danger, fontSize: 11.5),
+              style: TextStyle(color: p.danger, fontSize: 11.5),
             ),
           ],
           const SizedBox(height: 8),
@@ -431,7 +430,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Text(
             _ageStageDescription(_age, _userGender),
             style: TextStyle(
-              color: _age < 18 ? AppTheme.amberGlow : AppTheme.mutedText,
+              color: _age < 18 ? p.amberGlow : p.textMuted,
               fontSize: 11.5,
               height: 1.35,
             ),
@@ -451,7 +450,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ),
         subtitle: Text(
           'الصوت (${_voiceGender == "male" ? "ولد" : "بنت"})، النبرة، البريد، اللغة، والرادار',
-          style: const TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
+          style: TextStyle(color: p.textMuted, fontSize: 11.5),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(2, 4, 2, 12),
         children: [
@@ -481,7 +480,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   label: 'صوت بنت 👩',
                   subtitle: 'دافئ وطبيعي',
                   selected: _voiceGender == 'female',
-                  accentColor: AppTheme.teal,
+                  accentColor: p.primary,
                   onTap: () => setState(() => _voiceGender = 'female'),
                 ),
               ),
@@ -491,7 +490,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   label: 'صوت ولد 👨',
                   subtitle: 'واثق وودود',
                   selected: _voiceGender == 'male',
-                  accentColor: AppTheme.teal,
+                  accentColor: p.primary,
                   onTap: () => setState(() => _voiceGender = 'male'),
                 ),
               ),
@@ -513,26 +512,26 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               _CompactChoicePill(
                 label: 'دافئة ورعاية ❤️',
                 selected: _baselineRole == 'warm_companion',
-                accentColor: AppTheme.teal,
+                accentColor: p.primary,
                 onTap: () => setState(() => _baselineRole = 'warm_companion'),
               ),
               _CompactChoicePill(
                 label: 'صديق مرح 😄',
                 selected: _baselineRole == 'encouraging_friend',
-                accentColor: AppTheme.teal,
+                accentColor: p.primary,
                 onTap: () =>
                     setState(() => _baselineRole = 'encouraging_friend'),
               ),
               _CompactChoicePill(
                 label: 'عملي هادئ ✨',
                 selected: _baselineRole == 'calm_organizer',
-                accentColor: AppTheme.teal,
+                accentColor: p.primary,
                 onTap: () => setState(() => _baselineRole = 'calm_organizer'),
               ),
               _CompactChoicePill(
                 label: 'وضع العصبي 🔥',
                 selected: _baselineRole == 'roasting_mum',
-                accentColor: AppTheme.amberGlow,
+                accentColor: p.amberGlow,
                 onTap: () => setState(() => _baselineRole = 'roasting_mum'),
               ),
             ],
@@ -620,7 +619,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ? Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: GlassCard(
-              glowColor: AppTheme.amberGlow,
+              glowColor: p.amberGlow,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -632,9 +631,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   'إقرار موافقة ولي الأمر (13 – 17 عاماً)',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
-                subtitle: const Text(
+                subtitle: Text(
                   'أقر بأن لدي موافقة ولي أمري، ومع ذلك يظل الرادار والموقع مغلقين تلقائياً.',
-                  style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+                  style: TextStyle(fontSize: 11, color: p.textMuted),
                 ),
               ),
             ),
@@ -654,9 +653,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               'أوافق على شروط الاستخدام وسياسة الخصوصية (السن 13+)',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
             ),
-            subtitle: const Text(
+            subtitle: Text(
               'لا يتم مشاركة موقعك أو ظهورك في الرادار إلا بموافقة إضافية صريحة منك.',
-              style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+              style: TextStyle(fontSize: 11, color: p.textMuted),
             ),
           ),
           Wrap(
@@ -701,27 +700,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           const SizedBox(height: 10),
           Text(
             _error!,
-            style: const TextStyle(color: AppTheme.danger),
+            style: TextStyle(color: p.danger),
           ),
         ],
         const SizedBox(height: 14),
         ElevatedButton.icon(
           onPressed: _submitting ? null : _submit,
           style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.teal,
-            foregroundColor: AppTheme.deepSpace,
-            padding: const EdgeInsets.symmetric(vertical: 15),
+            backgroundColor: p.ctaPill,
+            foregroundColor: p.onCtaPill,
+            padding: const EdgeInsets.symmetric(vertical: 16),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(999),
             ),
           ),
           icon: _submitting
-              ? const SizedBox(
+              ? SizedBox(
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: AppTheme.deepSpace,
+                    color: p.onCtaPill,
                   ),
                 )
               : const Icon(Icons.chat_bubble_outline_rounded),
@@ -741,11 +740,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           OutlinedButton.icon(
             onPressed: _googleLoading ? null : _signInWithGoogle,
             style: OutlinedButton.styleFrom(
-              foregroundColor: AppTheme.cream,
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+              foregroundColor: p.textPrimary,
+              side: BorderSide(color: p.borderStrong),
               padding: const EdgeInsets.symmetric(vertical: 12),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(999),
               ),
             ),
             icon: _googleLoading
@@ -761,10 +760,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'لحفظ محادثاتك وتذكيراتك على أجهزتك',
             textAlign: TextAlign.center,
-            style: TextStyle(color: AppTheme.mutedText, fontSize: 11.5),
+            style: TextStyle(color: p.textMuted, fontSize: 11.5),
           ),
         ],
       ),
@@ -825,6 +824,7 @@ class _SelectablePillCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
@@ -834,18 +834,18 @@ class _SelectablePillCard extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14),
           color: selected
-              ? accentColor.withValues(alpha: 0.22)
-              : AppTheme.cardElevated.withValues(alpha: 0.65),
+              ? accentColor.withValues(alpha: p.isDark ? 0.22 : 0.12)
+              : p.surfaceElevated.withValues(alpha: p.isDark ? 0.65 : 0.90),
           border: Border.all(
             color: selected
                 ? accentColor
-                : Colors.white.withValues(alpha: 0.10),
+                : p.borderSubtle,
             width: selected ? 1.6 : 1.0,
           ),
           boxShadow: selected
               ? [
                   BoxShadow(
-                    color: accentColor.withValues(alpha: 0.24),
+                    color: accentColor.withValues(alpha: 0.18),
                     blurRadius: 12,
                   ),
                 ]
@@ -859,7 +859,7 @@ class _SelectablePillCard extends StatelessWidget {
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 13.5,
-                color: selected ? AppTheme.cream : AppTheme.cream.withValues(alpha: 0.88),
+                color: p.textPrimary,
               ),
             ),
             const SizedBox(height: 2),
@@ -867,7 +867,7 @@ class _SelectablePillCard extends StatelessWidget {
               subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppTheme.mutedText, fontSize: 10.5),
+              style: TextStyle(color: p.textMuted, fontSize: 10.5),
             ),
           ],
         ),
@@ -889,10 +889,11 @@ class _AgeQuickChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return _CompactChoicePill(
       label: label,
       selected: selected,
-      accentColor: AppTheme.teal,
+      accentColor: p.primary,
       fontSize: 11.5,
       onTap: onTap,
     );
@@ -916,6 +917,7 @@ class _CompactChoicePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -925,18 +927,18 @@ class _CompactChoicePill extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
           color: selected
-              ? accentColor.withValues(alpha: 0.28)
-              : AppTheme.cardElevated.withValues(alpha: 0.72),
+              ? accentColor.withValues(alpha: p.isDark ? 0.28 : 0.14)
+              : p.surfaceElevated.withValues(alpha: p.isDark ? 0.72 : 0.90),
           border: Border.all(
             color: selected
                 ? accentColor
-                : Colors.white.withValues(alpha: 0.14),
+                : p.borderSubtle,
             width: selected ? 1.5 : 1.0,
           ),
           boxShadow: selected
               ? [
                   BoxShadow(
-                    color: accentColor.withValues(alpha: 0.22),
+                    color: accentColor.withValues(alpha: 0.18),
                     blurRadius: 10,
                   ),
                 ]
@@ -955,7 +957,7 @@ class _CompactChoicePill extends StatelessWidget {
                 fontSize: fontSize,
                 height: 1.35,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: AppTheme.cream,
+                color: p.textPrimary,
               ),
             ),
           ],

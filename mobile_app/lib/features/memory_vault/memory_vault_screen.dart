@@ -30,6 +30,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   List<MemoryModel> _memories = [];
   bool _loading = true;
   String? _loadError;
+  String _selectedBucket = 'all';
 
   @override
   void initState() {
@@ -107,10 +108,12 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                   initialValue: category,
                   decoration: const InputDecoration(labelText: 'التصنيف'),
                   items: const [
-                    DropdownMenuItem(value: 'identity', child: Text('هوية / اسم')),
-                    DropdownMenuItem(value: 'goal', child: Text('هدف / طموح')),
+                    DropdownMenuItem(value: 'identity', child: Text('المعلومات الشخصية / الهوية')),
+                    DropdownMenuItem(value: 'interest', child: Text('الاهتمامات')),
+                    DropdownMenuItem(value: 'goal', child: Text('الأهداف والطموحات')),
                     DropdownMenuItem(value: 'habit', child: Text('عادة يومية')),
-                    DropdownMenuItem(value: 'preference', child: Text('تفضيل شخصي')),
+                    DropdownMenuItem(value: 'preference', child: Text('التفضيلات')),
+                    DropdownMenuItem(value: 'event', child: Text('مناسبات وأحداث مهمة')),
                     DropdownMenuItem(value: 'wellbeing', child: Text('راحة وصحة')),
                   ],
                   onChanged: (v) {
@@ -322,15 +325,18 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   String _arCategoryLabel(String cat) {
     switch (cat) {
       case 'identity':
-        return 'هوية';
+        return 'معلومات شخصية';
+      case 'interest':
+        return 'اهتمامات';
       case 'goal':
-        return 'هدف';
+        return 'أهداف';
       case 'habit':
-        return 'عادة';
+        return 'عادات';
       case 'preference':
-        return 'تفضيل';
+        return 'تفضيلات';
+      case 'event':
       case 'schedule':
-        return 'مواعيد';
+        return 'مناسبات ومواعيد';
       case 'wellbeing':
         return 'صحة وراحة';
       default:
@@ -338,13 +344,60 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
     }
   }
 
+  String _bucketForCategory(String cat) {
+    switch (cat) {
+      case 'identity':
+      case 'wellbeing':
+        return 'personal';
+      case 'interest':
+        return 'interests';
+      case 'goal':
+      case 'habit':
+        return 'goals';
+      case 'preference':
+        return 'preferences';
+      case 'event':
+      case 'schedule':
+        return 'events';
+      default:
+        return 'personal';
+    }
+  }
+
+  void _openAdaptivePersonalityPage(AppPalette p) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _AdaptivePersonalityGuidePage(
+          interactionCount: _persona?.interactionCount ?? 0,
+          baselineRole: _persona?.baselineRole ?? widget.user.baselineRole,
+          traits: _persona?.traits ?? const {},
+          onResetPersona: _resetPersona,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     if (_loading && _persona == null && _loadError == null) {
       return const Center(child: CircularProgressIndicator());
     }
     final traits = _persona?.traits ?? const {};
     final isWide = MediaQuery.sizeOf(context).width >= 880;
+    final filteredMemories = _selectedBucket == 'all'
+        ? _memories
+        : _memories
+            .where((m) => _bucketForCategory(m.category) == _selectedBucket)
+            .toList();
+
+    final bucketDefs = const [
+      ('personal', 'المعلومات الشخصية', Icons.person_outline_rounded),
+      ('interests', 'الاهتمامات', Icons.interests_outlined),
+      ('goals', 'الأهداف', Icons.flag_outlined),
+      ('preferences', 'التفضيلات', Icons.tune_rounded),
+      ('events', 'المناسبات المهمة', Icons.event_note_rounded),
+    ];
 
     return Center(
       child: ConstrainedBox(
@@ -357,24 +410,24 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
             children: [
               if (_loadError != null) ...[
                 Card(
-                  color: AppTheme.amberGlow.withValues(alpha: 0.14),
+                  color: p.amberGlow.withValues(alpha: 0.14),
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'تعذر التحميل',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
-                            color: AppTheme.amberGlow,
+                            color: p.amberGlow,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           _loadError!,
-                          style: const TextStyle(fontSize: 12.5),
+                          style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                         ),
                         const SizedBox(height: 10),
                         OutlinedButton.icon(
@@ -394,7 +447,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                 spacing: 10,
                 runSpacing: 8,
                 children: [
-                  const Column(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
@@ -402,12 +455,13 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         style: TextStyle(
                           fontSize: 21,
                           fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
                         ),
                       ),
                       Text(
                         'تفاصيلك وتفضيلاتك التي تساعدنا نفهمك — يمكنك تعديل أو حذف أي عنصر',
                         style: TextStyle(
-                          color: AppTheme.mutedText,
+                          color: p.textMuted,
                           fontSize: 12.5,
                         ),
                       ),
@@ -427,32 +481,33 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(
+                      Row(
                         children: [
-                          Icon(Icons.shield_outlined,
-                              color: AppTheme.teal, size: 19),
-                          SizedBox(width: 8),
+                          Icon(Icons.shield_outlined, color: p.teal, size: 19),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'شفافية الخصوصية: ما يُحفظ و ما لا يُحفظ',
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14,
+                                color: p.textPrimary,
                               ),
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      const Text(
+                      Text(
                         '• ما يُحفظ: اسمك، تفضيلاتك، أهدافك، والتذكيرات التي تطلبها.',
-                        style: TextStyle(fontSize: 12, height: 1.4),
+                        style: TextStyle(
+                            fontSize: 12, height: 1.4, color: p.textPrimary),
                       ),
-                      const Text(
+                      Text(
                         '• ما لا يُحفظ: رسائلك في «الوضع المتخفي»، وموقعك الدقيق إلا بموافقتك الصريحة للطوارئ أو الرادار.',
                         style: TextStyle(
                           fontSize: 12,
-                          color: AppTheme.mutedText,
+                          color: p.textMuted,
                           height: 1.4,
                         ),
                       ),
@@ -466,9 +521,9 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                                 ? null
                                 : _clearAllMemories,
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.danger,
+                              foregroundColor: p.danger,
                               side: BorderSide(
-                                color: AppTheme.danger.withValues(alpha: 0.4),
+                                color: p.danger.withValues(alpha: 0.4),
                               ),
                               visualDensity: VisualDensity.compact,
                             ),
@@ -479,10 +534,8 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                           OutlinedButton.icon(
                             onPressed: _clearChatHistory,
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.mutedText,
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.18),
-                              ),
+                              foregroundColor: p.textMuted,
+                              side: BorderSide(color: p.borderSubtle),
                               visualDensity: VisualDensity.compact,
                             ),
                             icon: const Icon(
@@ -508,29 +561,85 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         spacing: 8,
                         children: [
-                          const Row(
+                          Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.auto_awesome, color: AppTheme.teal),
-                              SizedBox(width: 8),
+                              Icon(Icons.auto_awesome, color: p.primary),
+                              const SizedBox(width: 8),
                               Flexible(
                                 child: Text(
-                                  'أسلوب المساعد وتفضيلات الرد',
+                                  'أسلوب المساعد وتطور الشخصية (Adaptive Personality)',
                                   style: TextStyle(
-                                    fontSize: 16,
+                                    fontSize: 15.5,
                                     fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
                                   ),
                                 ),
                               ),
                             ],
                           ),
-                          TextButton(
-                            onPressed: _resetPersona,
-                            child: const Text('إعادة ضبط أسلوب الرد'),
+                          Wrap(
+                            spacing: 4,
+                            children: [
+                              TextButton.icon(
+                                onPressed: () => _openAdaptivePersonalityPage(p),
+                                icon: const Icon(Icons.route_rounded, size: 16),
+                                label: const Text('كيف تتطور؟'),
+                              ),
+                              TextButton(
+                                onPressed: _resetPersona,
+                                child: const Text('إعادة ضبط أسلوب الرد'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final stage in const [
+                            ('1. Understand', 'الفهم', 'يتعرف عليك وأسلوبك'),
+                            ('2. Learn', 'التعلّم', 'يتعلم من تفضيلاتك'),
+                            ('3. Adapt', 'التكيّف', 'يطور نبرة التواصل'),
+                            ('4. Improve', 'التحسّن', 'يتحسن مع كل تفاعل'),
+                          ])
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.cardElevated,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.borderSubtle),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${stage.$2} (${stage.$1})',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: p.primary,
+                                    ),
+                                  ),
+                                  Text(
+                                    stage.$3,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: p.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -571,7 +680,7 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                     shape: const Border(),
                     title: Text(
                       'تفاصيل التكيف (${_persona?.interactionCount ?? 0} تفاعل)',
-                      style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                      style: TextStyle(color: p.textMuted, fontSize: 12),
                     ),
                     children: [
                       _TraitBar(
@@ -618,27 +727,28 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.tune_rounded, color: AppTheme.teal, size: 19),
-                      SizedBox(width: 8),
+                      Icon(Icons.tune_rounded, color: p.teal, size: 19),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'تفضيلاتك وإعدادات الرد والمتابعة',
                           style: TextStyle(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w800,
+                            color: p.textPrimary,
                           ),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'كل تفضيل مستقل ويمكنك تعديله أو حذفه في أي وقت، وينعكس مباشرة على الردود التالية.',
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: AppTheme.mutedText,
+                      color: p.textMuted,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -652,26 +762,89 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
-            'المعلومات المحفوظة عنك',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Text(
+                'لوحة الذاكرة (Memory Dashboard)',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
+              ),
+              Text(
+                '${_memories.length} عنصر',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: p.primary,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              FilterChip(
+                label: Text('الكل (${_memories.length})'),
+                selected: _selectedBucket == 'all',
+                onSelected: (_) => setState(() => _selectedBucket = 'all'),
+              ),
+              for (final b in bucketDefs)
+                FilterChip(
+                  avatar: Icon(b.$3, size: 15),
+                  label: Text(
+                    '${b.$2} (${_memories.where((m) => _bucketForCategory(m.category) == b.$1).length})',
+                  ),
+                  selected: _selectedBucket == b.$1,
+                  onSelected: (_) => setState(() {
+                    _selectedBucket = _selectedBucket == b.$1 ? 'all' : b.$1;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
           if (_memories.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(22),
                 child: Column(
                   children: [
-                    const Text(
+                    Text(
                       'لسه مفيش معلومات محفوظة. تقدر تضيف تفضيلات تساعدنا نفهمك',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: AppTheme.mutedText, height: 1.5),
+                      style: TextStyle(color: p.textMuted, height: 1.5),
                     ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       onPressed: () => _addOrEditMemory(),
                       icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('أضف معلومة'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (filteredMemories.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  children: [
+                    Text(
+                      'لا توجد عناصر في هذا التصنيف حالياً.',
+                      style: TextStyle(color: p.textMuted),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _addOrEditMemory(),
+                      icon: const Icon(Icons.add_rounded, size: 17),
                       label: const Text('أضف معلومة'),
                     ),
                   ],
@@ -688,40 +861,46 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
                 mainAxisSpacing: 10,
                 mainAxisExtent: 98,
               ),
-              itemCount: _memories.length,
+              itemCount: filteredMemories.length,
               itemBuilder: (ctx, i) {
-                final mem = _memories[i];
+                final mem = filteredMemories[i];
                 return Card(
                   margin: EdgeInsets.zero,
                   child: ListTile(
                     leading: CircleAvatar(
-                      backgroundColor: AppTheme.teal.withValues(alpha: 0.16),
+                      backgroundColor: p.primary.withValues(alpha: 0.14),
                       child: Text(
                         mem.importance.toString(),
-                        style: const TextStyle(color: AppTheme.teal),
+                        style: TextStyle(
+                          color: p.primary,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
                     title: Text(
                       mem.content,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.textPrimary),
                     ),
                     subtitle: Text(
                       'التصنيف: ${_arCategoryLabel(mem.category)} ${mem.userVerified ? "• موثق منك" : ""}',
-                      style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                      style: TextStyle(color: p.textMuted, fontSize: 12),
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
+                          tooltip: 'تعديل',
                           icon: const Icon(Icons.edit_outlined, size: 20),
                           onPressed: () => _addOrEditMemory(existing: mem),
                         ),
                         IconButton(
-                          icon: const Icon(
+                          tooltip: 'حذف',
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: AppTheme.danger,
+                            color: p.danger,
                           ),
                           onPressed: () => _deleteMemory(mem.id),
                         ),
@@ -732,34 +911,42 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
               },
             )
           else
-            ..._memories.map(
+            ...filteredMemories.map(
               (mem) => Card(
                 margin: const EdgeInsets.only(bottom: 10),
                 child: ListTile(
                   leading: CircleAvatar(
-                    backgroundColor: AppTheme.teal.withValues(alpha: 0.16),
+                    backgroundColor: p.primary.withValues(alpha: 0.14),
                     child: Text(
                       mem.importance.toString(),
-                      style: const TextStyle(color: AppTheme.teal),
+                      style: TextStyle(
+                        color: p.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                  title: Text(mem.content),
+                  title: Text(
+                    mem.content,
+                    style: TextStyle(color: p.textPrimary),
+                  ),
                   subtitle: Text(
                     'التصنيف: ${_arCategoryLabel(mem.category)} ${mem.userVerified ? "• موثق منك" : ""}',
-                    style: const TextStyle(color: AppTheme.mutedText, fontSize: 12),
+                    style: TextStyle(color: p.textMuted, fontSize: 12),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
+                        tooltip: 'تعديل',
                         icon: const Icon(Icons.edit_outlined, size: 20),
                         onPressed: () => _addOrEditMemory(existing: mem),
                       ),
                       IconButton(
-                        icon: const Icon(
+                        tooltip: 'حذف',
+                        icon: Icon(
                           Icons.delete_outline,
                           size: 20,
-                          color: AppTheme.danger,
+                          color: p.danger,
                         ),
                         onPressed: () => _deleteMemory(mem.id),
                       ),
@@ -776,6 +963,183 @@ class _MemoryVaultScreenState extends State<MemoryVaultScreen> {
   }
 }
 
+class _AdaptivePersonalityGuidePage extends StatelessWidget {
+  final int interactionCount;
+  final String baselineRole;
+  final Map<String, dynamic> traits;
+  final Future<void> Function() onResetPersona;
+
+  const _AdaptivePersonalityGuidePage({
+    required this.interactionCount,
+    required this.baselineRole,
+    required this.traits,
+    required this.onResetPersona,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    final stages = [
+      (
+        '1. الفهم (Understand)',
+        'يتعرف على المستخدم',
+        'يفهم اسمك، طريقة مخاطبتك (مذكر/مؤنث)، عمرك، وظروف يومك من غير تخمين عشوائي، ولا يحتفظ إلا بما يفيد استمرارية المساعدة.',
+        Icons.psychology_alt_rounded,
+        p.primary,
+      ),
+      (
+        '2. التعلّم (Learn)',
+        'يتعلم من تفضيلاتك',
+        'يلتقط أسلوب الرد المفضل لديك (مختصر أم مفصل)، وطريقة التشجيع التي تريحك، ويسألك أولًا قبل حفظ أي تفضيل مستنتج.',
+        Icons.school_rounded,
+        p.teal,
+      ),
+      (
+        '3. التكيّف (Adapt)',
+        'يطور أسلوب التواصل',
+        'يعدّل نبرته ودرجة الدعابة والرسمية تلقائيًا، ويخفّف النبرة الصارمة إلى دعم دافئ إذا لاحظ أنك مضغوط أو متعب.',
+        Icons.tune_rounded,
+        p.violet,
+      ),
+      (
+        '4. التحسّن (Improve)',
+        'يتحسن مع استمرار التفاعل',
+        'يتعلم من استجابتك للخطوات الصغيرة والتذكيرات وجلسات التركيز ليقترح عليك خطوات أدق بمرور الوقت.',
+        Icons.auto_graph_rounded,
+        p.coral,
+      ),
+    ];
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: p.canvasBg,
+        appBar: AppBar(
+          title: const Text(
+            'رحلة تطور الشخصية الذكية',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Adaptive Personality — شخصية تتطور معك أنت',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            color: p.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'على عكس تطبيقات التذكير الجامدة، لا يفرض Virtual Mum عليك شخصية واحدة ثابتة، بل يبني أسلوب تواصله تدريجيًا عبر 4 مراحل واضحة مع الحفاظ على خصوصيتك وقواعد الأمان.',
+                          style: TextStyle(
+                            color: p.textMuted,
+                            fontSize: 13.5,
+                            height: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            Chip(
+                              label: Text('التفاعلات المسجلة: $interactionCount'),
+                            ),
+                            Chip(
+                              label: Text('النمط الحالي: $baselineRole'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                for (final s in stages) ...[
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: s.$5.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Icon(s.$4, color: s.$5),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.$1,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  s.$2,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: s.$5,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  s.$3,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: p.textMuted,
+                                    height: 1.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await onResetPersona();
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  icon: const Icon(Icons.restart_alt_rounded),
+                  label: const Text('إعادة ضبط الشخصية المتكيفة لنقطة البداية'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TraitBar extends StatelessWidget {
   final String label;
   final int value;
@@ -784,14 +1148,15 @@ class _TraitBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(label, style: const TextStyle(fontSize: 13)),
-            Text('$value / 5', style: const TextStyle(color: AppTheme.coral)),
+            Text(label, style: TextStyle(fontSize: 13, color: p.textPrimary)),
+            Text('$value / 5', style: TextStyle(color: p.coral)),
           ],
         ),
         const SizedBox(height: 4),
@@ -799,7 +1164,7 @@ class _TraitBar extends StatelessWidget {
           value: value.clamp(1, 5) / 5.0,
           minHeight: 7,
           borderRadius: BorderRadius.circular(8),
-          backgroundColor: AppTheme.cardElevated,
+          backgroundColor: p.cardElevated,
         ),
       ],
     );

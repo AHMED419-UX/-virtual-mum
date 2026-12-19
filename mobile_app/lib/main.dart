@@ -54,6 +54,7 @@ class VirtualMumApp extends StatefulWidget {
 
 class _VirtualMumAppState extends State<VirtualMumApp> {
   late final VirtualMumApiClient _apiClient;
+  late final ThemeModeController _themeController;
   UserProfile? _user;
   String? _initialAuthError;
   bool _bootstrapping = true;
@@ -61,6 +62,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
   @override
   void initState() {
     super.initState();
+    _themeController = ThemeModeController();
     const envUrl = String.fromEnvironment('API_BASE_URL');
     final isHostedWeb = kIsWeb &&
         Uri.base.host != 'localhost' &&
@@ -87,6 +89,12 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     }
   }
 
+  @override
+  void dispose() {
+    _themeController.dispose();
+    super.dispose();
+  }
+
   Future<void> _bootstrap() async {
     if (widget.enableNotifications) {
       // Initialize notifications in the background so startup & first frame aren't delayed
@@ -106,6 +114,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
+      _themeController.loadFromPrefs(prefs);
       // Remove any legacy persisted backend_url override cleanly
       await prefs.remove('backend_url');
 
@@ -209,36 +218,46 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     final localeStr = _user?.locale ?? 'ar';
     final isRtl = localeStr.startsWith('ar');
 
-    return MaterialApp(
-      title: 'Virtual Mum',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.darkTheme(),
-      home: AmbientMotionScope(
-        enabled: widget.enableAmbientMotion && !kIsWeb,
-        child: CosmicAuroraBackdrop(
-          roastingMode: _user?.baselineRole == 'roasting_mum',
-          child: Directionality(
-            textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-            child: _bootstrapping
-                ? const Scaffold(
-                    backgroundColor: Colors.transparent,
-                    body: Center(child: CircularProgressIndicator()),
-                  )
-                : _user == null
-                    ? OnboardingScreen(
-                        apiClient: _apiClient,
-                        onCompleted: _handleOnboarded,
-                        initialAuthError: _initialAuthError,
-                      )
-                    : _HomeShell(
-                        apiClient: _apiClient,
-                        user: _user!,
-                        enableBackgroundSync: widget.enableNotifications,
-                        onUserUpdated: (u) => setState(() => _user = u),
-                        onLogout: () => _logout(),
-                      ),
-          ),
-        ),
+    return ThemeModeScope(
+      controller: _themeController,
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: _themeController,
+        builder: (context, themeMode, _) {
+          return MaterialApp(
+            title: 'Virtual Mum',
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.lightTheme(),
+            darkTheme: AppTheme.darkTheme(),
+            themeMode: themeMode,
+            home: AmbientMotionScope(
+              enabled: widget.enableAmbientMotion && !kIsWeb,
+              child: CosmicAuroraBackdrop(
+                roastingMode: _user?.baselineRole == 'roasting_mum',
+                child: Directionality(
+                  textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+                  child: _bootstrapping
+                      ? const Scaffold(
+                          backgroundColor: Colors.transparent,
+                          body: Center(child: CircularProgressIndicator()),
+                        )
+                      : _user == null
+                          ? OnboardingScreen(
+                              apiClient: _apiClient,
+                              onCompleted: _handleOnboarded,
+                              initialAuthError: _initialAuthError,
+                            )
+                          : _HomeShell(
+                              apiClient: _apiClient,
+                              user: _user!,
+                              enableBackgroundSync: widget.enableNotifications,
+                              onUserUpdated: (u) => setState(() => _user = u),
+                              onLogout: () => _logout(),
+                            ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -657,6 +676,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return PopScope(
       canPop: _tabIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -672,8 +692,8 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
           appBar: AppBar(
         title: Row(
           children: [
-            const Icon(Icons.favorite_rounded, color: AppTheme.coral, size: 22),
-            const SizedBox(width: 8),
+            const AiCompanionOrb(size: 30),
+            const SizedBox(width: 9),
             const Text(
               'Virtual Mum',
               style: TextStyle(fontWeight: FontWeight.w800),
@@ -682,9 +702,9 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Tooltip(
                 message: widget.user.email ?? 'مربوط بحساب Google',
-                child: const Icon(
+                child: Icon(
                   Icons.verified_user_rounded,
-                  color: AppTheme.teal,
+                  color: p.teal,
                   size: 18,
                 ),
               ),
@@ -694,20 +714,21 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
         actions: [
           if (_showPushNudge && kIsWeb && _tabIndex == 1)
             Padding(
-              padding: const EdgeInsetsDirectional.only(end: 6),
+              padding: const EdgeInsetsDirectional.only(end: 4),
               child: TextButton.icon(
                 onPressed: _enablingPush ? null : _enablePushFromNudge,
-                icon: const Icon(
+                icon: Icon(
                   Icons.notifications_active_rounded,
                   size: 18,
-                  color: AppTheme.coral,
+                  color: p.coral,
                 ),
                 label: Text(
                   _enablingPush ? 'جاري...' : 'تفعيل الإشعارات',
-                  style: const TextStyle(fontSize: 12, color: AppTheme.coral),
+                  style: TextStyle(fontSize: 12, color: p.coral),
                 ),
               ),
             ),
+          const ThemeToggleButton(compact: true),
           IconButton(
             tooltip: 'تبديل الحساب',
             icon: const Icon(Icons.logout_rounded),
@@ -805,17 +826,17 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                   margin: const EdgeInsets.fromLTRB(14, 6, 14, 2),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: AppTheme.coral.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
+                    color: p.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: AppTheme.coral.withValues(alpha: 0.4),
+                      color: p.primary.withValues(alpha: 0.28),
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.notifications_active_rounded,
-                        color: AppTheme.coral,
+                        color: p.primary,
                         size: 18,
                       ),
                       const SizedBox(width: 8),
@@ -856,14 +877,10 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
             children: [
               Container(
                 decoration: BoxDecoration(
-                  color: AppTheme.midnight.withValues(alpha: 0.72),
+                  color: p.surfaceElevated.withValues(alpha: p.isDark ? 0.72 : 0.86),
                   border: Border(
-                    right: BorderSide(
-                      color: Colors.white.withValues(alpha: 0.08),
-                    ),
-                    left: BorderSide(
-                      color: Colors.white.withValues(alpha: 0.08),
-                    ),
+                    right: BorderSide(color: p.borderSubtle),
+                    left: BorderSide(color: p.borderSubtle),
                   ),
                 ),
                 child: NavigationRail(

@@ -282,12 +282,13 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     final u = _currentUser;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_saving)
-          const LinearProgressIndicator(minHeight: 2, color: AppTheme.teal),
+          LinearProgressIndicator(minHeight: 2, color: p.teal),
         const SizedBox(height: 6),
         Row(
           children: [
@@ -389,12 +390,12 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
             'السماح بالألقاب التشجيعية (مثل «يا بطل»)',
             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
           ),
-          subtitle: const Text(
+          subtitle: Text(
             'عند إغلاقه يستخدم المساعد اسمك فقط بشكل مباشر.',
-            style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+            style: TextStyle(fontSize: 11, color: p.textMuted),
           ),
         ),
-        const Divider(color: Colors.white12, height: 14),
+        Divider(color: p.borderSubtle, height: 14),
         // Preferred Focus Windows (edit + delete)
         _PrefTile(
           icon: Icons.timer_outlined,
@@ -439,7 +440,7 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
                     successMsg: 'تم حذف أيام الشغل.',
                   ),
         ),
-        const Divider(color: Colors.white12, height: 14),
+        Divider(color: p.borderSubtle, height: 14),
         // Proactive follow-up toggle + daily limit
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -451,9 +452,9 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
             'تفعيل المتابعة الاستباقية اللطيفة',
             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
           ),
-          subtitle: const Text(
+          subtitle: Text(
             'اقتراح تصغير المهام المؤجلة مع احترام الحد اليومي وأوقات الهدوء (لا تنبيهات عند عدم الرد).',
-            style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+            style: TextStyle(fontSize: 11, color: p.textMuted),
           ),
         ),
         if (u.proactiveFollowupEnabled)
@@ -463,9 +464,9 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
               spacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Text(
+                Text(
                   'الحد اليومي للمتابعة:',
-                  style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+                  style: TextStyle(fontSize: 12, color: p.textMuted),
                 ),
                 for (final lim in [1, 2, 3, 5])
                   ChoiceChip(
@@ -488,9 +489,9 @@ class _PreferencesControlSectionState extends State<PreferencesControlSection> {
             'المراجعة الأسبوعية في «يومي»',
             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
           ),
-          subtitle: const Text(
+          subtitle: Text(
             'ملخص اختياري يعتمد على الأرقام المسجلة فقط بدون مقارنة أو لوم.',
-            style: TextStyle(fontSize: 11, color: AppTheme.mutedText),
+            style: TextStyle(fontSize: 11, color: p.textMuted),
           ),
         ),
       ],
@@ -517,11 +518,12 @@ class _PrefTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Icon(icon, size: 17, color: AppTheme.teal),
+          Icon(icon, size: 17, color: p.teal),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -529,14 +531,16 @@ class _PrefTile extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
-                      fontSize: 12.5, fontWeight: FontWeight.w700),
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary),
                 ),
                 Text(
                   valueText,
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: hasValue ? AppTheme.cream : AppTheme.mutedText,
+                    color: hasValue ? p.textPrimary : p.textMuted,
                   ),
                 ),
               ],
@@ -553,8 +557,8 @@ class _PrefTile extends StatelessWidget {
               tooltip: 'حذف التفضيل',
               visualDensity: VisualDensity.compact,
               onPressed: onDelete,
-              icon: const Icon(Icons.delete_outline,
-                  size: 17, color: AppTheme.danger),
+              icon: Icon(Icons.delete_outline,
+                  size: 17, color: p.danger),
             ),
         ],
       ),
