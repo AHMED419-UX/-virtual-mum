@@ -1,0 +1,123 @@
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: radial-gradient(circle at 80% 15%, rgba(250, 136, 113, 0.16), transparent 45%),
+    radial-gradient(circle at 20% 85%, rgba(139, 92, 246, 0.16), transparent 45%),
+    #050817;
+  color: #F8F0E6;
+  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+}
+
+#vm-shell {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 36px 20px 44px;
+  line-height: 1.7;
+}
+
+.vm-shell-card {
+  background: rgba(22, 32, 64, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 22px;
+  padding: 26px 24px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+}
+
+.vm-shell-badge {
+  display: inline-block;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(250, 136, 113, 0.15);
+  border: 1px solid rgba(250, 136, 113, 0.4);
+  color: #FA8871;
+  font-size: 0.88rem;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+#vm-shell h1 {
+  margin: 0 0 10px;
+  font-size: 1.9rem;
+  line-height: 1.3;
+  color: #F8F0E6;
+}
+
+.vm-shell-lead {
+  margin: 0 0 18px;
+  color: #CBD5E1;
+  font-size: 1.04rem;
+}
+
+.vm-shell-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: rgba(45, 212, 191, 0.12);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  color: #2DD4BF;
+  font-size: 0.94rem;
+  font-weight: 600;
+  margin-bottom: 20px;
+}
+
+.vm-shell-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 18px 0 20px;
+}
+
+.vm-shell-item {
+  background: rgba(11, 17, 43, 0.72);
+  border: 1px solid rgba(165, 180, 206, 0.16);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.vm-shell-item h2 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  color: #FA8871;
+}
+
+.vm-shell-item p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #A5B4CE;
+}
+
+.vm-shell-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.9rem;
+}
+
+.vm-shell-links a {
+  color: #2DD4BF;
+  text-decoration: none;
+}
+
+.vm-shell-links a:hover {
+  text-decoration: underline;
+}
+
+.vm-shell-noscript {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #FDE68A;
+  font-size: 0.92rem;
+}
