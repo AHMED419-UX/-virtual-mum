@@ -150,7 +150,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final st = await getBrowserPushStatus();
       if (mounted) {
-        final ready = st['subscribed'] == true || st['permission'] == 'granted';
+        final ready = st['subscribed'] == true;
         if (ready != _pushGrantedLocal) {
           setState(() => _pushGrantedLocal = ready);
         }
@@ -1914,7 +1914,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: SizedBox(
-                          height: 36,
+                          height: 40,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3771,6 +3771,8 @@ class _QuickChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return ActionChip(
       visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 6),
       label: Text(label, style: const TextStyle(fontSize: 12)),
       onPressed: onTap,
     );
