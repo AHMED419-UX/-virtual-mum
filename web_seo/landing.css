@@ -282,8 +282,10 @@ a:hover {
 }
 
 .vm-sec-code {
-  font-family: var(--font-mono);
+  font-family: var(--font-body);
+  font-variant-numeric: tabular-nums;
   font-size: 0.78rem;
+  font-weight: 600;
   color: var(--text-muted);
   border: 1px solid var(--hairline);
   padding: 3px 10px;
@@ -291,8 +293,10 @@ a:hover {
 }
 
 .vm-time-badge {
-  font-family: var(--font-mono);
+  font-family: var(--font-body);
+  font-variant-numeric: tabular-nums;
   font-size: 0.78rem;
+  font-weight: 700;
   color: var(--accent);
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
@@ -331,8 +335,9 @@ a:hover {
 }
 
 .vm-scroll-hint {
-  font-family: var(--font-mono);
-  font-size: 0.82rem;
+  font-family: var(--font-body);
+  font-size: 0.86rem;
+  font-weight: 600;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -804,6 +809,8 @@ html[data-theme="light"] .vm-step-bg-num {
 .vm-toc {
   position: sticky;
   top: 76px;
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--hairline);
   border-radius: 18px;
@@ -932,21 +939,24 @@ html[data-theme="light"] .vm-step-bg-num {
     grid-template-columns: 1fr;
   }
   .vm-docs-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 18px;
   }
   .vm-toc {
     position: sticky;
     top: 62px;
     z-index: 20;
+    width: 100%;
     padding: 10px;
     border-radius: 14px;
+    overflow: hidden;
   }
   .vm-toc-title {
     display: none;
   }
   .vm-toc-list {
     flex-direction: row;
+    width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
   }
