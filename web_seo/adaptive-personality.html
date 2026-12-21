@@ -16,56 +16,58 @@
 </head>
 <body>
   <header class="vm-header">
+    <div id="vmScrollProgress" class="vm-scroll-progress" aria-hidden="true"></div>
     <div class="vm-nav-wrap">
-      <a class="vm-brand" href="/"><span class="vm-mini-orb" aria-hidden="true"></span><span>Virtual Mum</span></a>
+      <a class="vm-brand" href="/"><span class="vm-monogram" aria-hidden="true"></span><span>Virtual Mum</span></a>
       <nav class="vm-nav-links" aria-label="التنقل الرئيسي">
         <a href="/">الرئيسية</a>
-        <a href="/features">المزايا الكاملة</a>
+        <a href="/features">المزايا</a>
         <a href="/adaptive-personality" aria-current="page">تطور الشخصية</a>
         <a href="/privacy">الخصوصية</a>
-        <a href="/contact">تواصل معنا</a>
       </nav>
       <div class="vm-nav-actions">
-        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">🌙 ليلي</button>
+        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">☀️ ورقي</button>
         <a class="vm-btn-primary vm-btn-sm" href="/app/" data-cta-placement="adaptive_header">ابدأ المحادثة</a>
       </div>
     </div>
   </header>
 
-  <main class="vm-container vm-section">
-    <div class="vm-pill-badge">Adaptive Personality • الميزة الأساسية في Virtual Mum</div>
-    <h1 style="margin:0 0 10px">رحلة تطور الشخصية الذكية — كيف يفهمك Virtual Mum ويتكيّف معك؟</h1>
-    <p style="color:var(--text-muted);max-width:760px">
-      على عكس المساعدات الجامدة التي تخاطب الجميع بنفس الصيغة، يتطور أسلوب <strong>Virtual Mum</strong> معك عبر 4 مراحل واضحة وقابلة للتحكم وإعادة الضبط في أي لحظة.
-    </p>
+  <section class="vm-narrow-hero">
+    <div class="vm-container">
+      <span class="vm-sec-code">ADAPTIVE PERSONALITY // المراحل الأربع</span>
+      <h1>رحلة تطور الشخصية الذكية</h1>
+      <p class="vm-hero-lead" style="margin:0">كيف يفهم Virtual Mum أسلوبك بمرور الوقت دون فرض شخصية جامدة، مع حقك الكامل في التعديل أو إعادة الضبط.</p>
+    </div>
+  </section>
 
-    <div class="vm-grid-2" style="margin-top:24px">
-      <article class="vm-card">
-        <span class="vm-step-num">المرحلة 1 • Understand</span>
-        <h2>الفهم: يتعرف على المستخدم</h2>
-        <p>يبدأ بجمع الأساسيات التي تحددها بنفسك: اسمك، صيغة المخاطبة المفضلة (مذكر أو مؤنث بشكل مستقل تماماً عن صوت المساعد)، فئتك العمرية لحماية تجربتك، وظروف يومك الحالية بدون تخمين من الاسم.</p>
+  <main class="vm-container vm-section" style="border-bottom:none">
+    <div class="vm-grid-2">
+      <article class="vm-card" data-reveal data-stagger="1">
+        <span class="vm-sec-code">01 // UNDERSTAND</span>
+        <h2 style="margin:10px 0 6px;font-family:var(--font-display)">الفهم: يتعرف عليك</h2>
+        <p>يبدأ بالأساسيات التي تحددها بنفسك: اسمك، صيغة المخاطبة المفضلة (مذكر أو مؤنث بشكل مستقل تماماً عن صوت المساعد)، فئتك العمرية لحماية تجربتك، وظروف يومك من غير تخمين عشوائي.</p>
       </article>
-      <article class="vm-card">
-        <span class="vm-step-num">المرحلة 2 • Learn</span>
-        <h2>التعلّم: يتعلم من تفضيلاتك</h2>
-        <p>يتعرف على طول الرد المفضل لديك (مختصر، متوازن، أو مفصّل)، مدى تفضيلك للألقاب التشجيعية، أوقات التركيز وأوقات الهدوء. وعند استنتاج تفضيل جديد من المحادثة يسألك أولاً قبل حفظه في لوحة معلوماتك.</p>
+      <article class="vm-card" data-reveal data-stagger="2">
+        <span class="vm-sec-code">02 // LEARN</span>
+        <h2 style="margin:10px 0 6px;font-family:var(--font-display)">التعلّم: يلتقط تفضيلاتك</h2>
+        <p>يتعرف على طول الرد المناسب لك (مختصر، متوازن، أو مفصّل)، تفضيلك للألقاب، وأوقات التركيز والهدوء. وعند استنتاج تفضيل جديد يسألك أولاً قبل حفظه في لوحة معلوماتك.</p>
       </article>
-      <article class="vm-card">
-        <span class="vm-step-num">المرحلة 3 • Adapt</span>
-        <h2>التكيّف: يطوّر أسلوب التواصل</h2>
-        <p>يعدّل نبرته بين الدافئة، الصديق المرح، العملي، أو وضع العصبي الحازم الخفيف بدون تجريح. وإذا عبّرت عن ضغط أو إرهاق، يتحول تلقائياً للدعم الهادئ وخطوة صغيرة واضحة.</p>
+      <article class="vm-card" data-reveal data-stagger="3">
+        <span class="vm-sec-code">03 // ADAPT</span>
+        <h2 style="margin:10px 0 6px;font-family:var(--font-display)">التكيّف: يضبط أسلوب الكلام</h2>
+        <p>يوازن نبرته بين الدفء والمرح والعملية أو الحزم الخفيف. وإذا لاحظ أنك متعب أو مضغوط يتحول فوراً إلى أسلوب هادئ وخطوة صغيرة واضحة بعيداً عن التأنيب.</p>
       </article>
-      <article class="vm-card">
-        <span class="vm-step-num">المرحلة 4 • Improve</span>
-        <h2>التحسّن: يتطور مع استمرار التفاعل</h2>
-        <p>يتعلم من إشارات الإنجاز والتأجيل وجلسات التركيز؛ إذا تكرر تأجيل مهمة طويلة لا يزيد الإلحاح عليك، بل يقترح تقسيمها لخطوات أصغر وتقديم مراجعة أسبوعية عملية اختيارية.</p>
+      <article class="vm-card" data-reveal data-stagger="4">
+        <span class="vm-sec-code">04 // IMPROVE</span>
+        <h2 style="margin:10px 0 6px;font-family:var(--font-display)">التحسّن: يتحسن مع التفاعل</h2>
+        <p>يتعلم من تفاعلك مع التذكيرات وجلسات التركيز؛ إذا تكرر تأجيل مهمة كبيرة يقترح تقسيمها لخطوات أصغر بدلاً من زيادة الإلحاح.</p>
       </article>
     </div>
 
-    <section class="vm-cta-banner">
+    <section class="vm-cta-final" data-reveal data-stagger="0">
       <div>
-        <h2 style="margin:0 0 6px">تحكم كامل بأسلوب المساعد</h2>
-        <p style="margin:0;color:var(--text-muted)">يمكنك تغيير النبرة أو تعديل التفضيلات أو إعادة ضبط الشخصية لنقطة البداية في أي وقت من تبويب «معلوماتي».</p>
+        <h2 style="margin:0 0 4px;font-family:var(--font-display)">يمكنك التعديل أو إعادة الضبط في أي وقت</h2>
+        <p style="margin:0;color:var(--text-secondary)">كل إعدادات المخاطبة والنبرة والذاكرة متاحة للتحكم المباشر من «معلوماتي».</p>
       </div>
       <a class="vm-btn-primary" href="/app/" data-cta-placement="adaptive_footer">ابدأ المحادثة</a>
     </section>
@@ -73,12 +75,12 @@
 
   <footer class="vm-footer">
     <div class="vm-container vm-footer-flex">
-      <div>© 2026 Virtual Mum</div>
+      <div class="vm-mono">© 2026 VIRTUAL MUM</div>
       <div class="vm-footer-links">
         <a href="/">الرئيسية</a>
-        <a href="/features">المزايا الكاملة</a>
-        <a href="/privacy">الخصوصية</a>
-        <a href="/terms">الشروط</a>
+        <a href="/features">المزايا</a>
+        <a href="/privacy">سياسة الخصوصية</a>
+        <a href="/terms">شروط الاستخدام</a>
         <a href="/contact">تواصل معنا</a>
       </div>
     </div>

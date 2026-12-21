@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>المزايا الكاملة — Virtual Mum</title>
-  <meta name="description" content="استكشف مزايا Virtual Mum: المحادثة الذكية بالعامية المصرية، زر ساعدني أبدأ، جلسات التركيز، لوحة التذكيرات الذكية، لوحة الذاكرة، الصوت والصور، الطوارئ ورادار الأصدقاء.">
+  <title>كل ما يساعدك على الإنجاز — المزايا الكاملة في Virtual Mum</title>
+  <meta name="description" content="شرح وظيفي عملي وحدود واضحة لمزايا Virtual Mum: المحادثة وساعدني أبدأ، جلسات التركيز، التذكيرات المتكررة، خطة اليوم، الذاكرة، والأمان.">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://virtual-mum.vercel.app/features">
-  <meta property="og:title" content="المزايا الكاملة — Virtual Mum">
-  <meta property="og:description" content="كل أدوات Virtual Mum في مكان واحد: المحادثة، التركيز، التذكيرات، الذاكرة المصنفة، والأمان.">
+  <meta property="og:title" content="كل ما يساعدك على الإنجاز — Virtual Mum">
+  <meta property="og:description" content="المحادثة وساعدني أبدأ، جلسات التركيز، التذكيرات الذكية، التوازن اليومي، الذاكرة، والأمان.">
   <meta property="og:image" content="https://virtual-mum.vercel.app/og-preview.jpg">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/landing.css">
@@ -16,73 +16,216 @@
 </head>
 <body>
   <header class="vm-header">
+    <div id="vmScrollProgress" class="vm-scroll-progress" aria-hidden="true"></div>
     <div class="vm-nav-wrap">
-      <a class="vm-brand" href="/"><span class="vm-mini-orb" aria-hidden="true"></span><span>Virtual Mum</span></a>
+      <a class="vm-brand" href="/"><span class="vm-monogram" aria-hidden="true"></span><span>Virtual Mum</span></a>
       <nav class="vm-nav-links" aria-label="التنقل الرئيسي">
         <a href="/">الرئيسية</a>
-        <a href="/features" aria-current="page">المزايا الكاملة</a>
+        <a href="/features" aria-current="page">المزايا</a>
         <a href="/adaptive-personality">تطور الشخصية</a>
         <a href="/privacy">الخصوصية</a>
-        <a href="/contact">تواصل معنا</a>
       </nav>
       <div class="vm-nav-actions">
-        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">🌙 ليلي</button>
+        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">☀️ ورقي</button>
         <a class="vm-btn-primary vm-btn-sm" href="/app/" data-cta-placement="features_header">ابدأ المحادثة</a>
       </div>
     </div>
   </header>
 
-  <main class="vm-container vm-section">
-    <div class="vm-pill-badge">دليل المزايا الشامل • Virtual Mum</div>
-    <h1 style="margin:0 0 10px">كل ما يقدمه Virtual Mum لإنتاجيتك وراحتك اليومية</h1>
-    <p style="color:var(--text-muted);max-width:740px">
-      صُمم Virtual Mum ليحوّل أي فكرة أو توتر في المحادثة إلى خطوة صغيرة واضحة، ثم جلسة تركيز فعلية، فمتابعة لطيفة وذكية بدون تأنيب.
-    </p>
-
-    <div class="vm-grid-2" style="margin-top:24px">
-      <article class="vm-card">
-        <h2>1. المحادثة الذكية و«ساعدني أبدأ»</h2>
-        <p>تكلّم بالكتابة أو الصوت أو أرسل صورة جدول أو صفحة مذاكرة. يفهم المساعد السياق ويقترح خطوة تنفيذ واحدة في 5 دقائق مع خيارات فورية: ابدأ جلسة تركيز، صغّر الخطوة، أو غيّر المهمة.</p>
-      </article>
-      <article class="vm-card">
-        <h2>2. جلسات التركيز المرتبطة بالمهام</h2>
-        <p>اختر 5 أو 10 أو 25 دقيقة أو وقتاً مخصصاً. يعتمد المؤقت على الطوابع الزمنية الفعلية حتى لا يتوقف عند تحديث الصفحة أو الانتقال لتطبيق آخر، ولا يسجل الإنجاز إلا بتأكيدك.</p>
-      </article>
-      <article class="vm-card">
-        <h2>3. لوحة التذكيرات المتكررة وتقويم Google</h2>
-        <p>إدارة ذكية للمتأخر واليوم والقادم والمكتمل، مع سلاسل تكرار واضحة («أيام الشغل فقط»، «كل أحد وثلاثاء»)، وإجراءات مباشرة من الشات (تمت / تأجيل)، ومزامنة اختيارية مع Google Calendar وإشعارات المتصفح والبريد.</p>
-      </article>
-      <article class="vm-card">
-        <h2>4. لوحة الذاكرة المصنّفة والتحكم بالخصوصية</h2>
-        <p>استعرض كل ما يتذكره التطبيق تحت 5 فئات (المعلومات الشخصية، الاهتمامات، الأهداف، التفضيلات، المناسبات المهمة) مع تعديل وحذف فردي، ووضع متخفي كامل.</p>
-      </article>
-      <article class="vm-card">
-        <h2>5. التوازن اليومي ومواقيت الصلاة</h2>
-        <p>خطة يوم مكونة من 3 أولويات أساسية بدون ازدحام، إمكانية ترحيل المهام لليوم التالي بلا تسجيل فشل، مع أقسام قابلة للطي لمواقيت الصلاة والأذكار والتنبيهات.</p>
-      </article>
-      <article class="vm-card">
-        <h2>6. الأمان، زر الطوارئ SOS، ورادار الأصدقاء</h2>
-        <p>زر طوارئ اختياري لإرسال الموقع الجغرافي لجهات الاتصال الموثوقة وأرقام الطوارئ وأقرب مستشفى، ورادار أصدقاء للبالغين 18+ فقط بموافقة صريحة وإخفاء ليلي تلقائي وحظر وإبلاغ.</p>
-      </article>
+  <section class="vm-narrow-hero">
+    <div class="vm-container">
+      <span class="vm-sec-code">دليل القدرات والحدود الوظيفية</span>
+      <h1>كل ما يساعدك على الإنجاز</h1>
+      <p class="vm-hero-lead" style="margin-bottom:16px">شرح عملي لكيفية عمل كل أداة في Virtual Mum وحدودها بوضوح، من أول رسالة إلى تأكيد الإنجاز.</p>
+      <a class="vm-btn-primary vm-btn-sm" href="#sec-chat-start">استكشف الأقسام ↓</a>
     </div>
+  </section>
 
-    <section class="vm-cta-banner">
-      <div>
-        <h2 style="margin:0 0 6px">جرّب الرحلة كاملة الآن</h2>
-        <p style="margin:0;color:var(--text-muted)">من أول رسالة في المحادثة إلى إنجاز أول مهمة في أقل من دقيقة.</p>
+  <div class="vm-container vm-docs-layout">
+    <!-- Sticky Sidebar TOC on Desktop / Scrollable Bar on Mobile -->
+    <aside class="vm-toc" aria-label="فهرس أقسام المزايا">
+      <div class="vm-toc-title">INDEX // 01–07</div>
+      <ul class="vm-toc-list">
+        <li><a class="vm-toc-link is-active" href="#sec-chat-start" data-toc-link><span class="vm-mono">01</span> المحادثة و«ساعدني أبدأ»</a></li>
+        <li><a class="vm-toc-link" href="#sec-focus" data-toc-link><span class="vm-mono">02</span> جلسات التركيز</a></li>
+        <li><a class="vm-toc-link" href="#sec-reminders" data-toc-link><span class="vm-mono">03</span> التذكيرات المتكررة</a></li>
+        <li><a class="vm-toc-link" href="#sec-daily" data-toc-link><span class="vm-mono">04</span> التوازن اليومي</a></li>
+        <li><a class="vm-toc-link" href="#sec-memory" data-toc-link><span class="vm-mono">05</span> الذاكرة والشخصية</a></li>
+        <li><a class="vm-toc-link" href="#sec-safety" data-toc-link><span class="vm-mono">06</span> الأمان والرادار</a></li>
+        <li><a class="vm-toc-link" href="#sec-journey" data-toc-link><span class="vm-mono">07</span> الرحلة والمقارنة</a></li>
+      </ul>
+    </aside>
+
+    <main class="vm-docs-main">
+      <!-- 01 Featured: Chat & Help Me Start -->
+      <section id="sec-chat-start" class="vm-feature-deep" data-toc-section>
+        <div class="vm-anatomy-grid">
+          <div>
+            <span class="vm-sec-code">01 // المحادثة و«ساعدني أبدأ»</span>
+            <h2 style="font-family:var(--font-display);margin:10px 0 8px">تفكيك التشتت إلى خطوة واحدة في 5 دقائق</h2>
+            <p style="color:var(--text-secondary)">عندما تكتب أو تتحدث بصوتك عن مهمة مؤجلة أو ترسل صورة ملخص، يلتقط المساعد المهمة من سياق الحديث ويقترح خطوة بداية واحدة واضحة مع 3 خيارات: ابدأ جلسة تركيز، صغّر الخطوة، أو غيّر المهمة.</p>
+            <p style="font-size:0.88rem;color:var(--text-muted)"><strong>الحدود الوظيفية:</strong> الاقتراح لا يُحفظ كمهمة أو تذكير أو إنجاز تلقائياً قبل موافقتك الصريحة، ولا تُستخدم الصور لتقييم مشاعرك من تعبيرات الوجه.</p>
+          </div>
+          <div class="vm-journey-panel" data-chat-seq>
+            <div class="vm-journey-nodes">
+              <div class="vm-msg-bubble-user" data-seq-stage="0">«مراكم مذاكرة 3 شباتر ومش عارف أفتح الكتاب»</div>
+              <div class="vm-typing-pill" aria-hidden="true">
+                <span class="vm-typing-dot"></span><span class="vm-typing-dot"></span><span class="vm-typing-dot"></span>
+                <span>تجهيز خطوة 5 دقائق</span>
+              </div>
+              <div class="vm-step-box" data-seq-stage="1">
+                <div class="vm-step-box-kicker">اقتراح خطوة • غير محفوظ بعد</div>
+                <p class="vm-step-box-text">«افتح شابتر 1 واقرأ أول 4 عناوين بس لمدة 5 دقايق.»</p>
+                <div class="vm-focus-bar" data-seq-stage="2">
+                  <span class="vm-focus-tag">⚡ ابدأ جلسة تركيز</span>
+                  <span style="color:var(--text-muted)">صغّر الخطوة • غيّر المهمة</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 Featured: Focus Sessions -->
+      <section id="sec-focus" class="vm-feature-deep" data-toc-section data-reveal data-stagger="0">
+        <div class="vm-anatomy-grid">
+          <div>
+            <span class="vm-sec-code">02 // جلسات التركيز</span>
+            <h2 style="font-family:var(--font-display);margin:10px 0 8px">مؤقت مرتبط بالمهمة يعتمد على الوقت الفعلي</h2>
+            <p style="color:var(--text-secondary)">يمكنك بدء جلسة تركيز (5، 10، 25 دقيقة، أو مدة مخصصة) مباشرة من المحادثة أو بطاقة التذكير، مع إيقاف مؤقت واستكمال وإنهاء ومنع تداخل جلستين في آن واحد.</p>
+            <p style="font-size:0.88rem;color:var(--text-muted)"><strong>الحدود الوظيفية:</strong> يعتمد الحساب على الطوابع الزمنية الفعلية ليبقى دقيقاً عند تحديث الصفحة، وانتهاء المؤقت لا يعني إنجاز المهمة إلا باختيارك الصريح («خلصت»، «محتاج وقت كمان»، أو «ما قدرتش أبدأ»).</p>
+          </div>
+          <div class="vm-mini-visual" data-ring-draw style="padding:18px">
+            <div>
+              <div class="vm-mono" style="font-size:0.78rem;color:var(--accent)">ACTIVE SESSION</div>
+              <strong style="font-size:1.25rem" class="vm-mono">05:00</strong>
+              <div style="font-size:0.84rem;color:var(--text-secondary);margin-top:4px">قراءة عناوين الشابتر الأول</div>
+              <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+                <span class="vm-status-ok">✓ خلصت</span>
+                <span class="vm-sec-code">وقت كمان</span>
+              </div>
+            </div>
+            <svg class="vm-ring-svg" style="width:64px;height:64px" viewBox="0 0 44 44" aria-hidden="true">
+              <circle class="vm-ring-bg" cx="22" cy="22" r="18"/>
+              <circle class="vm-ring-fg" cx="22" cy="22" r="18"/>
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03 Featured: Smart & Recurring Reminders -->
+      <section id="sec-reminders" class="vm-feature-deep" data-toc-section data-reveal data-stagger="0">
+        <div class="vm-anatomy-grid">
+          <div>
+            <span class="vm-sec-code">03 // التذكيرات المتكررة</span>
+            <h2 style="font-family:var(--font-display);margin:10px 0 8px">تحديث في نفس السجل وتفريق بين الحفظ والتنبيه</h2>
+            <p style="color:var(--text-secondary)">تُرتب المهام ضمن المتأخرة واليوم والقادمة والمكتملة، وتدعم السلاسل المتكررة («كل يوم»، «أحد وثلاثاء»، «أيام الشغل») مع خيار تعديل هذه المرة فقط أو السلسلة كاملة، ومزامنة Google Calendar.</p>
+            <p style="font-size:0.88rem;color:var(--text-muted)"><strong>الحدود الوظيفية:</strong> التأجيل يحدّث نفس البطاقة دون نسخ مكررة، ويوضح النظام دائماً إن كان التنبيه محفوظاً فقط أم يحتاج إذن الإشعارات بالمتصفح للوصول في الخلفية.</p>
+          </div>
+          <div class="vm-step-box">
+            <div class="vm-step-box-kicker">تشريح بطاقة التذكير</div>
+            <p style="margin:0 0 4px;font-weight:700">مراجعة مسودة التقرير الأسبوعي</p>
+            <div class="vm-mono" style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:10px">كل خميس • 09:00 ص (سلسلة نشطة)</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <span class="vm-status-ok">✓ تمت</span>
+              <span class="vm-sec-code">تأجيل سريع</span>
+              <span class="vm-sec-code">ساعدني أبدأ</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04–06 Compact Grid with Expandable Specs -->
+      <div class="vm-grid-3">
+        <section id="sec-daily" class="vm-card" data-toc-section data-reveal data-stagger="1">
+          <span class="vm-sec-code">04 // يومي</span>
+          <h3 style="margin-top:10px">التوازن اليومي</h3>
+          <p>يعرض 3 أولويات أساسية فقط ليومك مع مسودة خطة قابلة للتعديل قبل الحفظ، وترحيل المتبقي بهدوء.</p>
+          <details style="margin-top:12px">
+            <summary style="cursor:pointer;font-size:0.86rem;color:var(--accent)">مواقيت الصلاة والأذكار والتقارير</summary>
+            <p style="margin-top:6px;font-size:0.86rem">أقسام ثانوية قابلة للطي لحفظ بساطة الشاشة، مع ملخص أسبوعي اختياري مبني على التسجيل الفعلي فقط.</p>
+          </details>
+        </section>
+
+        <section id="sec-memory" class="vm-card" data-toc-section data-reveal data-stagger="2">
+          <span class="vm-sec-code">05 // الذاكرة</span>
+          <h3 style="margin-top:10px">معلوماتي والخصوصية</h3>
+          <p>عرض مصنّف (معلومات شخصية، اهتمامات، أهداف، تفضيلات، مناسبات) مع تعديل وحذف مستقل ووضع متخفي.</p>
+          <details style="margin-top:12px">
+            <summary style="cursor:pointer;font-size:0.86rem;color:var(--accent)">قاعدة حفظ التفضيلات</summary>
+            <p style="margin-top:6px;font-size:0.86rem">لا يُحفظ أي تفضيل مستنتج دون سؤالك، وتبقى صياغة المخاطبة مستقلة عن صوت المساعد. <a href="/adaptive-personality">تفاصيل التكيّف</a></p>
+          </details>
+        </section>
+
+        <section id="sec-safety" class="vm-card" data-toc-section data-reveal data-stagger="3">
+          <span class="vm-sec-code">06 // الأمان</span>
+          <h3 style="margin-top:10px">الطوارئ والرادار</h3>
+          <p>زر طوارئ (SOS) لجهات اتصالك المحددة مسبقاً ومشاركة موقع GPS اختيارية بعد موافقتك الصريحة.</p>
+          <details style="margin-top:12px">
+            <summary style="cursor:pointer;font-size:0.86rem;color:var(--accent)">قيود الأمان وحماية السن</summary>
+            <p style="margin-top:6px;font-size:0.86rem">الرادار للبالغين 18+ فقط مع إخفاء ليلي تلقائي (11م – 6ص) وحظر وإبلاغ، ولا يغني التطبيق عن خدمات الطوارئ.</p>
+          </details>
+        </section>
       </div>
-      <a class="vm-btn-primary" href="/app/" data-cta-placement="features_footer">ابدأ المحادثة</a>
-    </section>
-  </main>
+
+      <!-- 07 User Journey & Functional Comparison -->
+      <section id="sec-journey" class="vm-feature-deep" data-toc-section data-reveal data-stagger="0">
+        <span class="vm-sec-code">07 // رحلة المستخدم والمقارنة الوظيفية</span>
+        <h2 style="font-family:var(--font-display);margin:10px 0 14px">من رسالة متفرقة إلى إنجاز قابل للقياس</h2>
+        <div style="overflow-x:auto">
+          <table class="vm-compare-table">
+            <thead>
+              <tr>
+                <th>المحور</th>
+                <th>قوائم المهام التقليدية</th>
+                <th>نظام Virtual Mum</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>عند الضغط أو التسويف</td>
+                <td style="color:var(--text-muted)">تكديس مهام وتنبيهات حمراء متكررة</td>
+                <td>اقتراح خطوة واحدة في 5 دقايق عبر «ساعدني أبدأ»</td>
+              </tr>
+              <tr>
+                <td>أثناء التنفيذ</td>
+                <td style="color:var(--text-muted)">مؤقت منفصل يتوقف أو يضيع بالخلفية</td>
+                <td>جلسة تركيز زمنية مرتبطة بالمهمة وتصمد عند التحديث</td>
+              </tr>
+              <tr>
+                <td>عند التأجيل</td>
+                <td style="color:var(--text-muted)">تسجيل فشل أو كسر السلسلة</td>
+                <td>تحديث الموعد دون تكرار وتقسيم المهمة عند تكرار التأجيل</td>
+              </tr>
+              <tr>
+                <td>تحكم البيانات</td>
+                <td style="color:var(--text-muted)">إعدادات مبهمة لجمع البيانات</td>
+                <td>تحكم فردي بالذاكرة، وضع متخفي، تصدير JSON، وحذف فوري</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Final Single CTA -->
+      <section class="vm-cta-final" style="margin:0" data-reveal data-stagger="0">
+        <div>
+          <h2 style="margin:0 0 4px;font-family:var(--font-display)">اختبر الرحلة كاملة في مساحتك</h2>
+          <p style="margin:0;color:var(--text-secondary)">البدء باسمك مباشرة أو بحساب Google للمزامنة.</p>
+        </div>
+        <a class="vm-btn-primary" href="/app/" data-cta-placement="features_footer">ابدأ المحادثة</a>
+      </section>
+    </main>
+  </div>
 
   <footer class="vm-footer">
     <div class="vm-container vm-footer-flex">
-      <div>© 2026 Virtual Mum</div>
+      <div class="vm-mono">© 2026 VIRTUAL MUM</div>
       <div class="vm-footer-links">
         <a href="/">الرئيسية</a>
         <a href="/adaptive-personality">تطور الشخصية</a>
-        <a href="/privacy">الخصوصية</a>
-        <a href="/terms">الشروط</a>
+        <a href="/privacy">سياسة الخصوصية</a>
+        <a href="/terms">شروط الاستخدام</a>
         <a href="/contact">تواصل معنا</a>
       </div>
     </div>

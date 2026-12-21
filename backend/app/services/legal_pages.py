@@ -31,8 +31,9 @@ def _wrap_legal_html(
 </head>
 <body>
   <header class="vm-header">
+    <div id="vmScrollProgress" class="vm-scroll-progress" aria-hidden="true"></div>
     <div class="vm-nav-wrap">
-      <a class="vm-brand" href="/"><span class="vm-mini-orb" aria-hidden="true"></span><span>Virtual Mum</span></a>
+      <a class="vm-brand" href="/"><span class="vm-monogram" aria-hidden="true"></span><span>Virtual Mum</span></a>
       <nav class="vm-nav-links" aria-label="التنقل الرئيسي">
         <a href="/">الرئيسية</a>
         <a href="/features">المزايا</a>
@@ -42,18 +43,31 @@ def _wrap_legal_html(
         <a href="/contact">تواصل معنا</a>
       </nav>
       <div class="vm-nav-actions">
-        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">🌙 ليلي</button>
+        <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">☀️ ورقي</button>
         <a class="vm-btn-primary vm-btn-sm" href="/app/" data-cta-placement="legal_header">ابدأ المحادثة</a>
       </div>
     </div>
   </header>
-  <main class="vm-container vm-section">
+  <main class="vm-container vm-section" style="border-bottom:none">
     <article class="vm-card">
-      <h1 style="margin-top:0;color:var(--accent)">{title}</h1>
-      <p style="color:var(--text-muted);font-size:0.94rem">{subtitle}</p>
+      <h1 style="margin-top:0;font-family:var(--font-display);color:var(--accent)">{title}</h1>
+      <p style="color:var(--text-secondary);font-size:0.95rem">{subtitle}</p>
       {body_html}
     </article>
   </main>
+  <footer class="vm-footer">
+    <div class="vm-container vm-footer-flex">
+      <div class="vm-mono">© 2026 VIRTUAL MUM</div>
+      <div class="vm-footer-links">
+        <a href="/">الرئيسية</a>
+        <a href="/features">المزايا</a>
+        <a href="/adaptive-personality">تطور الشخصية</a>
+        <a href="/privacy">سياسة الخصوصية</a>
+        <a href="/terms">شروط الاستخدام</a>
+        <a href="/contact">تواصل معنا</a>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>"""
 
