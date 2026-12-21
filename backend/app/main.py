@@ -64,6 +64,7 @@ from .models import (
     FriendLocationShareUpdate,
     FriendRequestCreate,
     FriendRequestRespond,
+    FunnelEventRequest,
     GoogleTokenExchangeRequest,
     HabitCheckinRequest,
     HabitCreateRequest,
@@ -1917,7 +1918,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="Habit not found")
         return {"deleted": True}
 
-    # --- Protected Admin Analytics (Admin-only via X-Admin-Key) ---
+    # --- Anonymous Conversion Funnel Telemetry & Protected Admin Analytics ---
+    @app.post("/analytics/event")
+    def record_funnel_event(req: FunnelEventRequest) -> dict[str, Any]:
+        database.log_funnel_event(
+            event_name=req.event_name,
+            placement=req.placement,
+            visitor_id=req.visitor_id,
+            time_to_click_ms=req.time_to_click_ms,
+            path=req.path,
+        )
+        return {"recorded": True}
+
     @app.get("/admin/analytics")
     def admin_analytics(request: Request) -> dict[str, Any]:
         _require_admin(request)

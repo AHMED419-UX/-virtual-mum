@@ -557,6 +557,17 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS funnel_events (
+        id TEXT PRIMARY KEY,
+        event_name TEXT NOT NULL,
+        placement TEXT,
+        visitor_id TEXT,
+        time_to_click_ms INTEGER,
+        path TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -788,6 +799,9 @@ class Database:
             "ON users(google_sub) WHERE google_sub IS NOT NULL"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_funnel_events_name ON funnel_events(event_name, created_at)"
+        )
 
     @staticmethod
     def _default_traits(baseline_role: str, locale: str) -> dict[str, Any]:
@@ -2688,6 +2702,32 @@ class Database:
                 ),
             )
 
+    def log_funnel_event(
+        self,
+        *,
+        event_name: str,
+        placement: str | None = None,
+        visitor_id: str | None = None,
+        time_to_click_ms: int | None = None,
+        path: str | None = None,
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO funnel_events (id, event_name, placement, visitor_id, time_to_click_ms, path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    event_name,
+                    placement,
+                    visitor_id,
+                    int(time_to_click_ms) if time_to_click_ms is not None else None,
+                    path,
+                    utc_now_iso(),
+                ),
+            )
+
     def get_analytics_summary(self) -> dict[str, Any]:
         with self._conn() as conn:
             users_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
@@ -2697,6 +2737,9 @@ class Database:
             subs_count = conn.execute("SELECT COUNT(*) AS c FROM push_subscriptions").fetchone()["c"]
             events = conn.execute(
                 "SELECT model_name, used_fallback, latency_ms FROM api_events"
+            ).fetchall()
+            funnel_rows = conn.execute(
+                "SELECT event_name, placement, visitor_id, time_to_click_ms FROM funnel_events"
             ).fetchall()
 
         model_counts: dict[str, int] = {}
@@ -2710,6 +2753,41 @@ class Database:
             if ev.get("latency_ms"):
                 latencies.append(int(ev["latency_ms"]))
         total_ai = len(events)
+
+        landing_visitors: set[str] = set()
+        cta_click_visitors: set[str] = set()
+        hero_click_visitors: set[str] = set()
+        first_chat_visitors: set[str] = set()
+        cta_clicks_by_placement: dict[str, int] = {}
+        ready_times: list[int] = []
+        click_times: list[int] = []
+        landing_views_count = 0
+        cta_clicks_total = 0
+        first_chats_count = 0
+
+        for idx, row in enumerate(funnel_rows):
+            ename = str(row.get("event_name") or "")
+            vid = str(row.get("visitor_id") or f"row_{idx}")
+            plc = str(row.get("placement") or "unknown")
+            tms = row.get("time_to_click_ms")
+            if ename == "landing_view":
+                landing_views_count += 1
+                landing_visitors.add(vid)
+            elif ename == "cta_ready" and tms is not None:
+                ready_times.append(int(tms))
+            elif ename == "cta_click":
+                cta_clicks_total += 1
+                cta_click_visitors.add(vid)
+                cta_clicks_by_placement[plc] = cta_clicks_by_placement.get(plc, 0) + 1
+                if plc == "hero":
+                    hero_click_visitors.add(vid)
+                if tms is not None:
+                    click_times.append(int(tms))
+            elif ename == "first_chat_started":
+                first_chats_count += 1
+                first_chat_visitors.add(vid)
+
+        denom = len(landing_visitors) or landing_views_count
         return {
             "total_users": int(users_count),
             "total_messages": int(msgs_count),
@@ -2724,6 +2802,30 @@ class Database:
             if latencies
             else 0,
             "models_usage": model_counts,
+            "funnel": {
+                "landing_views": landing_views_count,
+                "unique_landing_visitors": len(landing_visitors),
+                "cta_clicks_total": cta_clicks_total,
+                "cta_clicks_by_placement": cta_clicks_by_placement,
+                "cta_click_rate_percent": round((len(cta_click_visitors) / denom) * 100, 1)
+                if denom
+                else 0.0,
+                "hero_cta_rate_percent": round((len(hero_click_visitors) / denom) * 100, 1)
+                if denom
+                else 0.0,
+                "first_chats_started": first_chats_count,
+                "first_chat_conversion_percent": round(
+                    (len(first_chat_visitors) / denom) * 100, 1
+                )
+                if denom
+                else 0.0,
+                "avg_time_to_cta_ready_ms": round(sum(ready_times) / len(ready_times))
+                if ready_times
+                else 0,
+                "avg_time_to_start_click_ms": round(sum(click_times) / len(click_times))
+                if click_times
+                else 0,
+            },
         }
 
     def add_contact_message(

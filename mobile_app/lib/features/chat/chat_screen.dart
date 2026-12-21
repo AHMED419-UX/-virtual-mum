@@ -103,6 +103,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showQuickChips = true;
   bool _micExplainedOnce = false;
   bool _pushGrantedLocal = false;
+  bool _firstChatTracked = false;
   CrisisSupportCard? _activeCrisisCard;
   final List<_QueuedChatItem> _sendQueue = [];
   int _reqSeq = 0;
@@ -998,6 +999,17 @@ class _ChatScreenState extends State<ChatScreen> {
           }
         });
         _scrollToBottom();
+        if (!_firstChatTracked) {
+          _firstChatTracked = true;
+          unawaited(
+            widget.apiClient.logFunnelEvent(
+              eventName: 'first_chat_started',
+              placement: 'chat',
+              visitorId: widget.user.id,
+              path: '/app/',
+            ),
+          );
+        }
       }
     } on ApiCancelledException {
       _stopWaitingTimers();
@@ -1054,6 +1066,17 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         });
         _scrollToBottom();
+        if (!_firstChatTracked) {
+          _firstChatTracked = true;
+          unawaited(
+            widget.apiClient.logFunnelEvent(
+              eventName: 'first_chat_started',
+              placement: 'chat',
+              visitorId: widget.user.id,
+              path: '/app/',
+            ),
+          );
+        }
       }
     } finally {
       _stopWaitingTimers();

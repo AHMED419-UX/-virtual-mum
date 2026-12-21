@@ -43,7 +43,7 @@ def _wrap_legal_html(
       </nav>
       <div class="vm-nav-actions">
         <button id="vmThemeToggle" class="vm-btn-theme" type="button" aria-pressed="false">🌙 ليلي</button>
-        <a class="vm-btn-primary vm-btn-sm" href="/app/" data-returning-label="متابعة محادثتك">ابدأ المحادثة</a>
+        <a class="vm-btn-primary vm-btn-sm" href="/app/" data-cta-placement="legal_header">ابدأ المحادثة</a>
       </div>
     </div>
   </header>

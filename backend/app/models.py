@@ -360,3 +360,13 @@ class ChatResponse(BaseModel):
     persona_traits: dict[str, Any] = Field(default_factory=dict)
     retrieved_memory_count: int = 0
     email_notifications: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FunnelEventRequest(BaseModel):
+    event_name: Literal[
+        "landing_view", "cta_ready", "cta_click", "app_loaded", "first_chat_started"
+    ]
+    placement: Optional[str] = Field(default=None, max_length=40)
+    visitor_id: Optional[str] = Field(default=None, max_length=80)
+    time_to_click_ms: Optional[int] = Field(default=None, ge=0, le=3600000)
+    path: Optional[str] = Field(default=None, max_length=120)

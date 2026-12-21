@@ -151,6 +151,7 @@
     { "source": "/habits", "destination": "/api/index" },
     { "source": "/habits/(.*)", "destination": "/api/index" },
     { "source": "/admin/(.*)", "destination": "/api/index" },
+    { "source": "/analytics/(.*)", "destination": "/api/index" },
     { "source": "/users", "destination": "/api/index" },
     { "source": "/users/(.*)", "destination": "/api/index" },
     { "source": "/chat", "destination": "/api/index" },

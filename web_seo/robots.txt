@@ -11,5 +11,6 @@ Disallow: /radar/
 Disallow: /friends/
 Disallow: /admin/
 Disallow: /auth/
+Disallow: /analytics/
 
 Sitemap: https://virtual-mum.vercel.app/sitemap.xml

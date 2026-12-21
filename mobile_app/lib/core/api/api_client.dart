@@ -1595,4 +1595,28 @@ class VirtualMumApiClient {
     final data = _decode(res);
     return UserProfile.fromJson(Map<String, dynamic>.from(data['user'] as Map));
   }
+
+  Future<void> logFunnelEvent({
+    required String eventName,
+    String? placement,
+    String? visitorId,
+    int? timeToClickMs,
+    String? path,
+  }) async {
+    try {
+      await _post(
+        '/analytics/event',
+        body: {
+          'event_name': eventName,
+          'placement': ?placement,
+          'visitor_id': ?visitorId,
+          'time_to_click_ms': ?timeToClickMs,
+          'path': ?path,
+        },
+        timeout: const Duration(seconds: 4),
+      );
+    } catch (_) {
+      // Never block user flows if telemetry fails or runs offline.
+    }
+  }
 }

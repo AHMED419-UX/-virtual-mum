@@ -2584,6 +2584,57 @@ def test_memory_dashboard_extended_categories(tmp_path: Path) -> None:
     assert {"interest", "event"}.issubset({m["category"] for m in listed})
 
 
+def test_funnel_analytics_events_and_summary(tmp_path: Path) -> None:
+    """Verify anonymous funnel events record cleanly and compute CTR + timing metrics."""
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.database import Database
+    from app.main import create_app
+
+    db = Database(str(tmp_path / "funnel.db"))
+    app = create_app(
+        db=db,
+        ai_client=FakeGeminiClient(),
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "funnel.db"),
+            database_url="",
+            gemini_api_key="test",
+            admin_api_key="secret-admin-123",
+        ),
+    )
+    client = TestClient(app)
+
+    for payload in [
+        {"event_name": "landing_view", "placement": "page", "visitor_id": "v1", "time_to_click_ms": 120, "path": "/"},
+        {"event_name": "cta_ready", "placement": "hero", "visitor_id": "v1", "time_to_click_ms": 140, "path": "/"},
+        {"event_name": "cta_click", "placement": "hero", "visitor_id": "v1", "time_to_click_ms": 2400, "path": "/"},
+        {"event_name": "first_chat_started", "placement": "chat", "visitor_id": "v1", "path": "/app/"},
+        {"event_name": "landing_view", "placement": "page", "visitor_id": "v2", "time_to_click_ms": 180, "path": "/"},
+        {"event_name": "cta_click", "placement": "final_cta", "visitor_id": "v2", "time_to_click_ms": 5000, "path": "/"},
+    ]:
+        res = client.post("/analytics/event", json=payload)
+        assert res.status_code == 200
+        assert res.json()["recorded"] is True
+
+    # Unknown event rejected
+    bad = client.post("/analytics/event", json={"event_name": "arbitrary_hack"})
+    assert bad.status_code == 422
+
+    summary = client.get(
+        "/admin/analytics", headers={"X-Admin-Key": "secret-admin-123"}
+    ).json()["analytics"]["funnel"]
+    assert summary["landing_views"] == 2
+    assert summary["unique_landing_visitors"] == 2
+    assert summary["cta_clicks_total"] == 2
+    assert summary["cta_click_rate_percent"] == 100.0
+    assert summary["hero_cta_rate_percent"] == 50.0
+    assert summary["first_chats_started"] == 1
+    assert summary["first_chat_conversion_percent"] == 50.0
+    assert summary["avg_time_to_cta_ready_ms"] == 140
+    assert summary["avg_time_to_start_click_ms"] == 3700
+
+
+
 
 
 
