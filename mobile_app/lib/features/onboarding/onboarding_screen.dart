@@ -281,7 +281,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'تطبيق لا يكتفي بتذكيرك بما عليك فعله، بل يتذكرك أنت أيضًا ✨',
+            'تطبيق لا يكتفي بتذكيرك بما عليك فعله، بل يتذكرك أنت أيضًا',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: p.textMuted,
@@ -704,31 +704,35 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
         ],
         const SizedBox(height: 14),
-        ElevatedButton.icon(
-          onPressed: _submitting ? null : _submit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: p.ctaPill,
-            foregroundColor: p.onCtaPill,
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(999),
+          Semantics(
+            button: true,
+            label: 'ابدأ المحادثة — الدخول إلى شاشة الشات',
+            child: ElevatedButton.icon(
+              onPressed: _submitting ? null : _submit,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: p.ctaPill,
+                foregroundColor: p.onCtaPill,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              icon: _submitting
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: p.onCtaPill,
+                      ),
+                    )
+                  : const Icon(Icons.chat_bubble_outline_rounded),
+              label: const Text(
+                'ابدأ المحادثة',
+                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+              ),
             ),
           ),
-          icon: _submitting
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: p.onCtaPill,
-                  ),
-                )
-              : const Icon(Icons.chat_bubble_outline_rounded),
-          label: const Text(
-            'ابدأ المحادثة',
-            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
-          ),
-        ),
       ],
     );
 

@@ -69,6 +69,7 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final _controller = TextEditingController();
+  final _composerFocusNode = FocusNode();
   final _scrollController = ScrollController();
   final _picker = ImagePicker();
   final List<ChatMessageModel> _messages = [];
@@ -99,6 +100,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<String> _savedRecurrenceMsgIds = {};
   final Set<String> _savedPrefMsgIds = {};
   final Set<String> _dismissedCardMsgIds = {};
+  final Set<String> _startingFocusMsgIds = {};
   final Map<String, int> _suggestionMinutesByMsgId = {};
   bool _showQuickChips = true;
   bool _micExplainedOnce = false;
@@ -191,6 +193,7 @@ class _ChatScreenState extends State<ChatScreen> {
     stopSpeaking();
     _ownedFocusController?.dispose();
     _controller.dispose();
+    _composerFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -813,6 +816,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final imageBytes = item.imageBytes;
     final voiceAudio = item.voiceAudio;
 
+    final userMsgId = 'local-${DateTime.now().millisecondsSinceEpoch}-${_reqSeq++}';
     setState(() {
       _sending = true;
       _pendingImageBase64 = null;
@@ -821,7 +825,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _pendingImageBytes = null;
       _messages.add(
         ChatMessageModel(
-          id: 'local-${DateTime.now().millisecondsSinceEpoch}-${_reqSeq++}',
+          id: userMsgId,
           role: 'user',
           content: text.isNotEmpty
               ? text
@@ -832,6 +836,8 @@ class _ChatScreenState extends State<ChatScreen> {
           isIncognito: _incognito,
           createdAt: DateTime.now().toIso8601String(),
           localImageBytes: imageBytes,
+          deliveryState: 'sending',
+          clientRequestId: item.clientRequestId,
         ),
       );
     });
@@ -964,6 +970,13 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
         setState(() {
+          final userIdx = _messages.indexWhere((m) => m.id == userMsgId);
+          if (userIdx >= 0) {
+            _messages[userIdx] = _messages[userIdx].copyWith(
+              deliveryState: 'sent',
+              sendFailed: false,
+            );
+          }
           for (final u in finalRes.updatedReminders) {
             _editedRemindersById[u.id] = u;
           }
@@ -983,6 +996,8 @@ class _ChatScreenState extends State<ChatScreen> {
               ...finalRes.updatedReminders,
             ],
             startSuggestion: finalRes.startSuggestion,
+            structuredActions: finalRes.structuredActions,
+            detectedIntent: finalRes.detectedIntent,
             planDraft: finalRes.planDraft,
             recurrenceDraft: finalRes.recurrenceDraft,
             preferenceSuggestion: finalRes.preferenceSuggestion,
@@ -1015,10 +1030,14 @@ class _ChatScreenState extends State<ChatScreen> {
       _stopWaitingTimers();
       if (mounted) {
         setState(() {
+          final userIdx = _messages.indexWhere((m) => m.id == userMsgId);
           if (_controller.text.trim().isEmpty &&
               text.isNotEmpty &&
               _streamingText.value.trim().isEmpty) {
             _controller.text = text;
+            _controller.selection = TextSelection.collapsed(
+              offset: _controller.text.length,
+            );
           }
           if (_activeStreamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == _activeStreamMsgId);
@@ -1026,6 +1045,13 @@ class _ChatScreenState extends State<ChatScreen> {
               final partial = _streamingText.value.trim();
               if (partial.isEmpty) {
                 _messages.removeAt(idx);
+                if (userIdx >= 0) {
+                  _messages[userIdx] = _messages[userIdx].copyWith(
+                    deliveryState: 'failed',
+                    sendFailed: true,
+                    failedDraftText: text,
+                  );
+                }
               } else {
                 _messages[idx] = ChatMessageModel(
                   id: _messages[idx].id,
@@ -1034,16 +1060,36 @@ class _ChatScreenState extends State<ChatScreen> {
                   isIncognito: _incognito,
                   createdAt: _messages[idx].createdAt,
                 );
+                if (userIdx >= 0) {
+                  _messages[userIdx] = _messages[userIdx].copyWith(
+                    deliveryState: 'sent',
+                  );
+                }
               }
             }
+          } else if (userIdx >= 0) {
+            _messages[userIdx] = _messages[userIdx].copyWith(
+              deliveryState: 'failed',
+              sendFailed: true,
+              failedDraftText: text,
+            );
           }
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
+          final userIdx = _messages.indexWhere((m) => m.id == userMsgId);
+          if (userIdx >= 0) {
+            _messages[userIdx] = _messages[userIdx].copyWith(
+              deliveryState: 'failed',
+            );
+          }
           if (_controller.text.trim().isEmpty && text.isNotEmpty) {
             _controller.text = text;
+            _controller.selection = TextSelection.collapsed(
+              offset: _controller.text.length,
+            );
           }
           if (_activeStreamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == _activeStreamMsgId);
@@ -1066,17 +1112,6 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         });
         _scrollToBottom();
-        if (!_firstChatTracked) {
-          _firstChatTracked = true;
-          unawaited(
-            widget.apiClient.logFunnelEvent(
-              eventName: 'first_chat_started',
-              placement: 'chat',
-              visitorId: widget.user.id,
-              path: '/app/',
-            ),
-          );
-        }
       }
     } finally {
       _stopWaitingTimers();
@@ -1098,6 +1133,60 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _startFocusFromSuggestionCard(
+    ChatMessageModel msg,
+    StartSuggestionModel suggestion,
+    int chosenMins,
+  ) async {
+    if (_startingFocusMsgIds.contains(msg.id)) return;
+    if (_effectiveFocusController.hasActiveOrPaused) {
+      await showFocusSessionSheet(
+        context: context,
+        focusController: _effectiveFocusController,
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+        notificationsEnabled: _hasNotificationChannel,
+        onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
+      );
+      return;
+    }
+    setState(() => _startingFocusMsgIds.add(msg.id));
+    try {
+      await _effectiveFocusController.startSession(
+        taskTitle: suggestion.taskTitle,
+        durationMinutes: chosenMins,
+        sourceType: suggestion.sourceType,
+        sourceId: suggestion.sourceId ?? msg.id,
+        stepText: suggestion.stepText,
+      );
+      if (!mounted) return;
+      await showFocusSessionSheet(
+        context: context,
+        focusController: _effectiveFocusController,
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+        notificationsEnabled: _hasNotificationChannel,
+        onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            friendlyUiError(
+              e,
+              fallback: 'تعذر بدء جلسة التركيز الآن، حاول مرة أخرى.',
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _startingFocusMsgIds.remove(msg.id));
+      }
+    }
+  }
+
   void _scrollToBottom({bool throttled = false}) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (throttled && nowMs - _lastScrollMs < 180) return;
@@ -1105,7 +1194,8 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
       final maxExtent = _scrollController.position.maxScrollExtent;
-      if (throttled) {
+      final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (throttled || reduceMotion) {
         _scrollController.jumpTo(maxExtent);
       } else {
         _scrollController.animateTo(
@@ -1729,56 +1819,102 @@ class _ChatScreenState extends State<ChatScreen> {
                               ],
                             ),
                           ),
-                          if (_messages.isNotEmpty)
-                            IconButton(
-                              tooltip: _showQuickChips
-                                  ? 'إخفاء الاختصارات'
-                                  : 'عرض الاختصارات',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => setState(
-                                  () => _showQuickChips = !_showQuickChips),
+                          const SizedBox(width: 8),
+                          Semantics(
+                            button: true,
+                            label: 'تخصيص المساعد — اختيار الصوت ونبرة الرد',
+                            child: OutlinedButton.icon(
+                              onPressed: _openCustomizerSheet,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: p.textPrimary,
+                                backgroundColor: p.surfaceElevated,
+                                side: BorderSide(color: p.borderSubtle),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
                               icon: Icon(
-                                _showQuickChips
-                                    ? Icons.expand_less_rounded
-                                    : Icons.expand_more_rounded,
-                                size: 20,
-                                color: p.textMuted,
+                                Icons.tune_rounded,
+                                size: 16,
+                                color: p.primary,
                               ),
-                            ),
-                          OutlinedButton.icon(
-                            onPressed: _openCustomizerSheet,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: p.textPrimary,
-                              backgroundColor: p.surfaceElevated,
-                              side: BorderSide(color: p.borderSubtle),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
+                              label: const Text(
+                                'تخصيص المساعد',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 7,
-                              ),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            icon: Icon(
-                              Icons.tune_rounded,
-                              size: 16,
-                              color: p.primary,
-                            ),
-                            label: const Text(
-                              'تخصيص المساعد',
-                              style: TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w700),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    if (_showQuickChips || _messages.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 2,
+                          children: [
+                            Text(
+                              'اقتراحات سريعة',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: p.textMuted,
+                              ),
+                            ),
+                            Semantics(
+                              button: true,
+                              label: _showQuickChips
+                                  ? 'إخفاء الاقتراحات السريعة'
+                                  : 'عرض الاقتراحات السريعة',
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  foregroundColor: p.primary,
+                                ),
+                                onPressed: () => setState(
+                                    () => _showQuickChips = !_showQuickChips),
+                                icon: Icon(
+                                  _showQuickChips
+                                      ? Icons.expand_less_rounded
+                                      : Icons.expand_more_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  _showQuickChips
+                                      ? 'إخفاء الاقتراحات'
+                                      : 'عرض الاقتراحات',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showQuickChips)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: SizedBox(
-                          height: 34,
+                          height: 36,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1891,46 +2027,58 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                               const SizedBox(height: 14),
                               Text(
-                                'ابدأ محادثتك الأولى مع Virtual Mum.\nيمكنك إرسال نص أو صورة أو طلب تذكير.',
+                                'نحوّل الكلام إلى خطوة عملية واضحة.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: p.textPrimary,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  height: 1.5,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.45,
                                 ),
                               ),
-                              const SizedBox(height: 12),
+                              const SizedBox(height: 14),
                               Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
+                                spacing: 10,
+                                runSpacing: 8,
                                 alignment: WrapAlignment.center,
                                 children: [
-                                  for (final stage in const [
-                                    '1. يفهمك',
-                                    '2. يتعلم',
-                                    '3. يتكيف',
-                                    '4. يتحسن',
-                                  ])
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 5,
+                                  Semantics(
+                                    button: true,
+                                    label:
+                                        'ابدأ المحادثة الآن — الانتقال إلى مربع الكتابة',
+                                    child: FilledButton.icon(
+                                      onPressed: () {
+                                        _composerFocusNode.requestFocus();
+                                      },
+                                      icon: const Icon(
+                                        Icons.chat_bubble_outline_rounded,
+                                        size: 18,
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: p.cardElevated,
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(color: p.borderSubtle),
-                                      ),
-                                      child: Text(
-                                        stage,
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: p.primary,
-                                        ),
-                                      ),
+                                      label: const Text('ابدأ المحادثة الآن'),
                                     ),
+                                  ),
+                                  Semantics(
+                                    button: true,
+                                    label: 'بدء جلسة تركيز من خلال خطوة صغيرة',
+                                    child: OutlinedButton.icon(
+                                      onPressed: () => showHelpMeStartSheet(
+                                        context: context,
+                                        apiClient: widget.apiClient,
+                                        userId: widget.user.id,
+                                        focusController:
+                                            _effectiveFocusController,
+                                        notificationsEnabled:
+                                            _hasNotificationChannel,
+                                        onEnableNotificationsRequested: widget
+                                            .onEnableNotificationsRequested,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.timer_outlined,
+                                        size: 18,
+                                      ),
+                                      label: const Text('جلسة تركيز'),
+                                    ),
+                                  ),
                                 ],
                               ),
                             ],
@@ -1970,39 +2118,41 @@ class _ChatScreenState extends State<ChatScreen> {
                             : msg.content;
                         return RepaintBoundary(
                           key: ValueKey(msg.id),
-                          child: Align(
-                            alignment: isUser
-                                ? AlignmentDirectional.centerEnd
-                                : AlignmentDirectional.centerStart,
-                            child: Container(
-                              margin: const EdgeInsets.symmetric(vertical: 6),
-                              padding: const EdgeInsets.all(14),
-                              constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
-                              decoration: BoxDecoration(
-                                color: isUser ? p.userBubbleBg : p.aiBubbleBg,
-                                borderRadius: BorderRadiusDirectional.only(
-                                  topStart: const Radius.circular(20),
-                                  topEnd: const Radius.circular(20),
-                                  bottomStart: Radius.circular(isUser ? 20 : 6),
-                                  bottomEnd: Radius.circular(isUser ? 6 : 20),
-                                ),
-                                border: isUser
-                                    ? null
-                                    : Border.all(color: p.borderSubtle),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: isUser
-                                        ? p.primary.withValues(alpha: 0.22)
-                                        : p.shadowColor,
-                                    blurRadius: 12,
-                                    offset: const Offset(0, 4),
+                          child: Semantics(
+                            container: true,
+                            child: Align(
+                              alignment: isUser
+                                  ? AlignmentDirectional.centerEnd
+                                  : AlignmentDirectional.centerStart,
+                              child: Container(
+                                margin: const EdgeInsets.symmetric(vertical: 6),
+                                padding: const EdgeInsets.all(14),
+                                constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
+                                decoration: BoxDecoration(
+                                  color: isUser ? p.userBubbleBg : p.aiBubbleBg,
+                                  borderRadius: BorderRadiusDirectional.only(
+                                    topStart: const Radius.circular(20),
+                                    topEnd: const Radius.circular(20),
+                                    bottomStart: Radius.circular(isUser ? 20 : 6),
+                                    bottomEnd: Radius.circular(isUser ? 6 : 20),
                                   ),
-                                ],
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (msg.localImageBytes != null) ...[
+                                  border: isUser
+                                      ? null
+                                      : Border.all(color: p.borderSubtle),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: isUser
+                                          ? p.primary.withValues(alpha: 0.22)
+                                          : p.shadowColor,
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 4),
+                                    ),
+                                  ],
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (msg.localImageBytes != null) ...[
                                     ClipRRect(
                                       borderRadius: BorderRadius.circular(12),
                                       child: Image.memory(
@@ -2043,227 +2193,343 @@ class _ChatScreenState extends State<ChatScreen> {
                                               ? p.userBubbleText
                                               : p.aiBubbleText,
                                         ),
+                                  if (isUser && msg.deliveryState.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    _UserDeliveryStatusBadge(
+                                      state: msg.deliveryState,
+                                      textColor: p.userBubbleText,
+                                    ),
+                                  ],
                                   if (canCollapse)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 6),
-                                      child: TextButton.icon(
-                                        style: TextButton.styleFrom(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 2,
+                                      child: Semantics(
+                                        button: true,
+                                        label: isExpanded
+                                            ? 'إخفاء تفاصيل الرد'
+                                            : 'عرض باقي تفاصيل الرد',
+                                        child: TextButton.icon(
+                                          style: TextButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 2,
+                                            ),
+                                            foregroundColor: p.primary,
                                           ),
-                                          foregroundColor: p.primary,
-                                        ),
-                                        onPressed: () {
-                                          setState(() {
-                                            if (isExpanded) {
-                                              _expandedMsgIds.remove(msg.id);
-                                            } else {
-                                              _expandedMsgIds.add(msg.id);
-                                            }
-                                          });
-                                        },
-                                        icon: Icon(
-                                          isExpanded
-                                              ? Icons.expand_less_rounded
-                                              : Icons.expand_more_rounded,
-                                          size: 16,
-                                        ),
-                                        label: Text(
-                                          isExpanded
-                                              ? 'إخفاء التفاصيل'
-                                              : 'اعرض التفاصيل',
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
+                                          onPressed: () {
+                                            setState(() {
+                                              if (isExpanded) {
+                                                _expandedMsgIds.remove(msg.id);
+                                              } else {
+                                                _expandedMsgIds.add(msg.id);
+                                              }
+                                            });
+                                          },
+                                          icon: Icon(
+                                            isExpanded
+                                                ? Icons.expand_less_rounded
+                                                : Icons.expand_more_rounded,
+                                            size: 16,
+                                          ),
+                                          label: Text(
+                                            isExpanded
+                                                ? 'إخفاء التفاصيل'
+                                                : 'اعرض التفاصيل',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   if (!isUser && msg.startSuggestion != null) ...[
                                     const SizedBox(height: 10),
-                                    Container(
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: p.cardElevated,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: p.primary.withValues(alpha: 0.30),
+                                    Semantics(
+                                      container: true,
+                                      liveRegion: true,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: p.cardElevated,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color:
+                                                p.primary.withValues(alpha: 0.30),
+                                          ),
                                         ),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                                        children: [
-                                          Text(
-                                            'خطوة بداية: ${msg.startSuggestion!.taskTitle}',
-                                            style: TextStyle(
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: p.primary,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: p.primary
+                                                        .withValues(alpha: 0.14),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            999),
+                                                  ),
+                                                  child: Text(
+                                                    'إجراء: جلسة تركيز',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: p.primary,
+                                                    ),
+                                                  ),
+                                                ),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: p.teal
+                                                        .withValues(alpha: 0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            999),
+                                                  ),
+                                                  child: Text(
+                                                    'الحالة: جاهز للبدء',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: p.teal,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            msg.startSuggestion!.stepText,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              color: p.textPrimary,
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              'خطوة بداية: ${msg.startSuggestion!.taskTitle}',
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: p.primary,
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Builder(
-                                            builder: (ctx) {
-                                              final chosenMins =
-                                                  _suggestionMinutesByMsgId[msg.id] ??
-                                                      msg.startSuggestion!
-                                                          .suggestedMinutes;
-                                              return Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.stretch,
-                                                children: [
-                                                  Wrap(
-                                                    spacing: 6,
-                                                    runSpacing: 4,
-                                                    crossAxisAlignment:
-                                                        WrapCrossAlignment
-                                                            .center,
-                                                    children: [
-                                                      Text(
-                                                        'المدة:',
-                                                        style: TextStyle(
-                                                          fontSize: 11.5,
-                                                          color: p.textMuted,
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              msg.startSuggestion!.stepText,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                color: p.textPrimary,
+                                              ),
+                                            ),
+                                            if (!_hasNotificationChannel) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                'ملاحظة: إشعارات المتصفح غير مفعّلة حالياً، ستتم متابعة المؤقت داخل الصفحة المفتوحة.',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: p.amberGlow,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                            const SizedBox(height: 8),
+                                            Builder(
+                                              builder: (ctx) {
+                                                final chosenMins =
+                                                    _suggestionMinutesByMsgId[
+                                                            msg.id] ??
+                                                        msg.startSuggestion!
+                                                            .suggestedMinutes;
+                                                final startingThis =
+                                                    _startingFocusMsgIds
+                                                        .contains(msg.id);
+                                                return Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment
+                                                          .stretch,
+                                                  children: [
+                                                    Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 4,
+                                                      crossAxisAlignment:
+                                                          WrapCrossAlignment
+                                                              .center,
+                                                      children: [
+                                                        Text(
+                                                          'المدة:',
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            color: p.textMuted,
+                                                          ),
                                                         ),
-                                                      ),
-                                                      for (final m
-                                                          in const [5, 10, 25])
-                                                        ChoiceChip(
-                                                          visualDensity:
-                                                              VisualDensity
-                                                                  .compact,
-                                                          label: Text(
-                                                            m == 5 &&
-                                                                    msg.startSuggestion!
-                                                                            .suggestedMinutes ==
-                                                                        5
-                                                                ? '5 د (مقترحة)'
-                                                                : '$m د',
-                                                            style:
-                                                                const TextStyle(
-                                                              fontSize: 11,
+                                                        for (final m in const [
+                                                          5,
+                                                          10,
+                                                          25
+                                                        ])
+                                                          ChoiceChip(
+                                                            visualDensity:
+                                                                VisualDensity
+                                                                    .compact,
+                                                            label: Text(
+                                                              m == 5 &&
+                                                                      msg.startSuggestion!
+                                                                              .suggestedMinutes ==
+                                                                          5
+                                                                  ? '5 د (مقترحة)'
+                                                                  : '$m د',
+                                                              style:
+                                                                  const TextStyle(
+                                                                fontSize: 11,
+                                                              ),
+                                                            ),
+                                                            selected:
+                                                                chosenMins == m,
+                                                            onSelected: (_) =>
+                                                                setState(() {
+                                                              _suggestionMinutesByMsgId[
+                                                                  msg.id] = m;
+                                                            }),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                    const SizedBox(height: 8),
+                                                    Wrap(
+                                                      spacing: 8,
+                                                      runSpacing: 6,
+                                                      children: [
+                                                        Semantics(
+                                                          button: true,
+                                                          label:
+                                                              'ابدأ جلسة تركيز لمدة $chosenMins دقائق لمهمة ${msg.startSuggestion!.taskTitle}',
+                                                          child:
+                                                              FilledButton.icon(
+                                                            style: FilledButton
+                                                                .styleFrom(
+                                                              visualDensity:
+                                                                  VisualDensity
+                                                                      .compact,
+                                                            ),
+                                                            onPressed:
+                                                                startingThis
+                                                                    ? null
+                                                                    : () =>
+                                                                        _startFocusFromSuggestionCard(
+                                                                          msg,
+                                                                          msg.startSuggestion!,
+                                                                          chosenMins,
+                                                                        ),
+                                                            icon: startingThis
+                                                                ? const SizedBox(
+                                                                    width: 14,
+                                                                    height: 14,
+                                                                    child:
+                                                                        CircularProgressIndicator(
+                                                                      strokeWidth:
+                                                                          2,
+                                                                    ),
+                                                                  )
+                                                                : const Icon(
+                                                                    Icons
+                                                                        .play_arrow_rounded,
+                                                                    size: 16,
+                                                                  ),
+                                                            label: Text(
+                                                              startingThis
+                                                                  ? 'جارٍ البدء...'
+                                                                  : 'ابدأ جلسة تركيز ($chosenMins د)',
                                                             ),
                                                           ),
-                                                          selected:
-                                                              chosenMins == m,
-                                                          onSelected: (_) =>
-                                                              setState(() {
-                                                            _suggestionMinutesByMsgId[
-                                                                msg.id] = m;
-                                                          }),
                                                         ),
-                                                    ],
-                                                  ),
-                                                  const SizedBox(height: 8),
-                                                  Wrap(
-                                                    spacing: 8,
-                                                    runSpacing: 6,
-                                                    children: [
-                                                      FilledButton.icon(
-                                                        style: FilledButton
-                                                            .styleFrom(
-                                                          visualDensity:
-                                                              VisualDensity
-                                                                  .compact,
+                                                        Semantics(
+                                                          button: true,
+                                                          label:
+                                                              'تصغير الخطوة لمهمة ${msg.startSuggestion!.taskTitle}',
+                                                          child: OutlinedButton(
+                                                            style:
+                                                                OutlinedButton
+                                                                    .styleFrom(
+                                                              visualDensity:
+                                                                  VisualDensity
+                                                                      .compact,
+                                                            ),
+                                                            onPressed: () =>
+                                                                showHelpMeStartSheet(
+                                                              context: context,
+                                                              apiClient: widget
+                                                                  .apiClient,
+                                                              userId:
+                                                                  widget.user.id,
+                                                              focusController:
+                                                                  _effectiveFocusController,
+                                                              initialTaskTitle:
+                                                                  msg.startSuggestion!
+                                                                      .taskTitle,
+                                                              initialShrink:
+                                                                  true,
+                                                              notificationsEnabled:
+                                                                  _hasNotificationChannel,
+                                                              onEnableNotificationsRequested:
+                                                                  widget
+                                                                      .onEnableNotificationsRequested,
+                                                            ),
+                                                            child: const Text(
+                                                                'صغّر الخطوة'),
+                                                          ),
                                                         ),
-                                                        onPressed: () =>
-                                                            showHelpMeStartSheet(
-                                                          context: context,
-                                                          apiClient:
-                                                              widget.apiClient,
-                                                          userId:
-                                                              widget.user.id,
-                                                          focusController:
-                                                              _effectiveFocusController,
-                                                          preloadedSuggestion: msg
-                                                              .startSuggestion,
-                                                          initialSelectedMinutes:
-                                                              chosenMins,
-                                                          notificationsEnabled:
-                                                              _hasNotificationChannel,
-                                                          onEnableNotificationsRequested:
-                                                              widget
-                                                                  .onEnableNotificationsRequested,
+                                                        Semantics(
+                                                          button: true,
+                                                          label:
+                                                              'تغيير المهمة الحالية',
+                                                          child: TextButton(
+                                                            style: TextButton
+                                                                .styleFrom(
+                                                              visualDensity:
+                                                                  VisualDensity
+                                                                      .compact,
+                                                            ),
+                                                            onPressed: () =>
+                                                                showHelpMeStartSheet(
+                                                              context: context,
+                                                              apiClient: widget
+                                                                  .apiClient,
+                                                              userId:
+                                                                  widget.user.id,
+                                                              focusController:
+                                                                  _effectiveFocusController,
+                                                              notificationsEnabled:
+                                                                  _hasNotificationChannel,
+                                                              onEnableNotificationsRequested:
+                                                                  widget
+                                                                      .onEnableNotificationsRequested,
+                                                            ),
+                                                            child: const Text(
+                                                                'غيّر المهمة'),
+                                                          ),
                                                         ),
-                                                        icon: const Icon(
-                                                          Icons
-                                                              .play_arrow_rounded,
-                                                          size: 16,
-                                                        ),
-                                                        label: Text(
-                                                            'ابدأ جلسة تركيز ($chosenMins د)'),
-                                                      ),
-                                                      OutlinedButton(
-                                                        style: OutlinedButton
-                                                            .styleFrom(
-                                                          visualDensity:
-                                                              VisualDensity
-                                                                  .compact,
-                                                        ),
-                                                        onPressed: () =>
-                                                            showHelpMeStartSheet(
-                                                          context: context,
-                                                          apiClient:
-                                                              widget.apiClient,
-                                                          userId:
-                                                              widget.user.id,
-                                                          focusController:
-                                                              _effectiveFocusController,
-                                                          initialTaskTitle: msg
-                                                              .startSuggestion!
-                                                              .taskTitle,
-                                                          initialShrink: true,
-                                                          notificationsEnabled:
-                                                              _hasNotificationChannel,
-                                                          onEnableNotificationsRequested:
-                                                              widget
-                                                                  .onEnableNotificationsRequested,
-                                                        ),
-                                                        child: const Text(
-                                                            'صغّر الخطوة'),
-                                                      ),
-                                                      TextButton(
-                                                        style: TextButton
-                                                            .styleFrom(
-                                                          visualDensity:
-                                                              VisualDensity
-                                                                  .compact,
-                                                        ),
-                                                        onPressed: () =>
-                                                            showHelpMeStartSheet(
-                                                          context: context,
-                                                          apiClient:
-                                                              widget.apiClient,
-                                                          userId:
-                                                              widget.user.id,
-                                                          focusController:
-                                                              _effectiveFocusController,
-                                                          notificationsEnabled:
-                                                              _hasNotificationChannel,
-                                                          onEnableNotificationsRequested:
-                                                              widget
-                                                                  .onEnableNotificationsRequested,
-                                                        ),
-                                                        child: const Text(
-                                                            'غيّر المهمة'),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ],
-                                              );
-                                            },
-                                          ),
-                                        ],
+                                                      ],
+                                                    ),
+                                                  ],
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -2282,33 +2548,70 @@ class _ChatScreenState extends State<ChatScreen> {
                                       !_dismissedCardMsgIds.contains(msg.id)) ...[
                                     _buildChatPreferenceCard(msg),
                                   ],
-                                  if (msg.sendFailed &&
+                                  if (!isUser &&
+                                      msg.sendFailed &&
                                       msg.failedDraftText != null &&
                                       msg.failedDraftText!.isNotEmpty) ...[
                                     const SizedBox(height: 8),
                                     Wrap(
                                       spacing: 8,
+                                      runSpacing: 6,
                                       children: [
-                                        OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            visualDensity: VisualDensity.compact,
+                                        Semantics(
+                                          button: true,
+                                          label: 'إعادة إرسال الرسالة الفاشلة',
+                                          child: OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                            onPressed: () {
+                                              final draft = msg.failedDraftText!;
+                                              final reqId = msg.clientRequestId;
+                                              if (_controller.text.trim() ==
+                                                  draft.trim()) {
+                                                _controller.clear();
+                                              }
+                                              setState(() {
+                                                _messages.removeWhere(
+                                                  (m) =>
+                                                      m.id == msg.id ||
+                                                      (reqId != null &&
+                                                          m.role == 'user' &&
+                                                          m.clientRequestId ==
+                                                              reqId &&
+                                                          m.deliveryState ==
+                                                              'failed'),
+                                                );
+                                              });
+                                              _send(draft, null, reqId);
+                                            },
+                                            icon: const Icon(
+                                              Icons.refresh_rounded,
+                                              size: 16,
+                                            ),
+                                            label: const Text('إعادة المحاولة'),
                                           ),
-                                          onPressed: () => _send(
-                                            msg.failedDraftText,
-                                            null,
-                                            msg.clientRequestId,
-                                          ),
-                                          icon: const Icon(Icons.refresh_rounded, size: 16),
-                                          label: const Text('إعادة المحاولة'),
                                         ),
-                                        TextButton(
-                                          style: TextButton.styleFrom(
-                                            visualDensity: VisualDensity.compact,
+                                        Semantics(
+                                          button: true,
+                                          label: 'تحميل النص في مربع الكتابة لتعديله قبل الإرسال',
+                                          child: TextButton(
+                                            style: TextButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                            onPressed: () {
+                                              _controller.text =
+                                                  msg.failedDraftText!;
+                                              _controller.selection =
+                                                  TextSelection.collapsed(
+                                                offset: _controller.text.length,
+                                              );
+                                              _composerFocusNode.requestFocus();
+                                            },
+                                            child: const Text('تعديل في المربع'),
                                           ),
-                                          onPressed: () {
-                                            _controller.text = msg.failedDraftText!;
-                                          },
-                                          child: const Text('تعديل في المربع'),
                                         ),
                                       ],
                                     ),
@@ -2351,54 +2654,67 @@ class _ChatScreenState extends State<ChatScreen> {
                                     const SizedBox(height: 8),
                                     Align(
                                       alignment: AlignmentDirectional.centerStart,
-                                      child: OutlinedButton.icon(
-                                        onPressed: () => _toggleSpeakMessage(msg),
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: _speakingMsgId == msg.id
-                                              ? p.coral
-                                              : p.primary,
-                                          side: BorderSide(
-                                            color: (_speakingMsgId == msg.id
-                                                    ? p.coral
-                                                    : p.primary)
-                                                .withValues(alpha: 0.32),
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 6,
-                                          ),
-                                          visualDensity: VisualDensity.compact,
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(999),
-                                          ),
-                                        ),
-                                        icon: _loadingVoiceMsgId == msg.id
-                                            ? SizedBox(
-                                                width: 13,
-                                                height: 13,
-                                                child: CircularProgressIndicator(
-                                                  strokeWidth: 2,
-                                                  color: p.primary,
-                                                ),
-                                              )
+                                      child: Semantics(
+                                        button: true,
+                                        label: _loadingVoiceMsgId == msg.id
+                                            ? 'جاري تحضير الصوت'
                                             : _speakingMsgId == msg.id
-                                                ? VoiceWaveformBadge(
-                                                    active: true,
-                                                    color: p.coral,
-                                                  )
-                                                : const Icon(
-                                                    Icons.volume_up_rounded,
-                                                    size: 16,
+                                                ? 'إيقاف قراءة الرد'
+                                                : 'الاستماع للرد بصوت ${_voiceGender == "male" ? "ولد" : "بنت"}',
+                                        child: OutlinedButton.icon(
+                                          onPressed: () =>
+                                              _toggleSpeakMessage(msg),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor:
+                                                _speakingMsgId == msg.id
+                                                    ? p.coral
+                                                    : p.primary,
+                                            side: BorderSide(
+                                              color: (_speakingMsgId == msg.id
+                                                      ? p.coral
+                                                      : p.primary)
+                                                  .withValues(alpha: 0.32),
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 6,
+                                            ),
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                          ),
+                                          icon: _loadingVoiceMsgId == msg.id
+                                              ? SizedBox(
+                                                  width: 13,
+                                                  height: 13,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                    color: p.primary,
                                                   ),
-                                        label: Text(
-                                          _loadingVoiceMsgId == msg.id
-                                              ? 'جاري تحضير الصوت...'
+                                                )
                                               : _speakingMsgId == msg.id
-                                                  ? 'إيقاف الصوت'
-                                                  : 'استمع للرد (${_voiceGender == "male" ? "ولد" : "بنت"})',
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
+                                                  ? VoiceWaveformBadge(
+                                                      active: true,
+                                                      color: p.coral,
+                                                    )
+                                                  : const Icon(
+                                                      Icons.volume_up_rounded,
+                                                      size: 16,
+                                                    ),
+                                          label: Text(
+                                            _loadingVoiceMsgId == msg.id
+                                                ? 'جاري تحضير الصوت...'
+                                                : _speakingMsgId == msg.id
+                                                    ? 'إيقاف الصوت'
+                                                    : 'استمع للرد (${_voiceGender == "male" ? "ولد" : "بنت"})',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -2406,6 +2722,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                   ],
                                 ],
                               ),
+                            ),
                             ),
                           ),
                         );
@@ -2415,24 +2732,34 @@ class _ChatScreenState extends State<ChatScreen> {
         if (_sendQueue.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: p.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.primary.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.schedule_send_rounded, size: 16, color: p.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'رسالتك في قائمة الانتظار (${_sendQueue.length}) — ستُرسل فور انتهاء الرد الحالي',
-                      style: TextStyle(fontSize: 12, color: p.textPrimary),
+            child: Semantics(
+              liveRegion: true,
+              label:
+                  'رسالتك في قائمة الانتظار، عدد الرسائل المنتظرة ${_sendQueue.length}',
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: p.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.primary.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.schedule_send_rounded,
+                      size: 16,
+                      color: p.primary,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'رسالتك في قائمة الانتظار (${_sendQueue.length}) — ستُرسل فور انتهاء الرد الحالي',
+                        style: TextStyle(fontSize: 12, color: p.textPrimary),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -2549,59 +2876,83 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
               child: Row(
                 children: [
-                  IconButton(
-                    onPressed: _sending ? null : _pickImage,
-                    tooltip: 'رفع صورة',
-                    style: IconButton.styleFrom(
-                      backgroundColor: p.teal.withValues(alpha: 0.12),
+                  Semantics(
+                    button: true,
+                    label: 'إرفاق صورة للمحادثة',
+                    child: IconButton(
+                      onPressed: _sending ? null : _pickImage,
+                      tooltip: 'رفع صورة',
+                      style: IconButton.styleFrom(
+                        backgroundColor: p.teal.withValues(alpha: 0.12),
+                      ),
+                      icon: Icon(
+                        Icons.add_photo_alternate_rounded,
+                        color: p.teal,
+                      ),
                     ),
-                    icon: Icon(Icons.add_photo_alternate_rounded, color: p.teal),
                   ),
                   const SizedBox(width: 4),
-                  IconButton(
-                    onPressed: _sending ? null : _toggleVoiceRecording,
-                    tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
-                    style: IconButton.styleFrom(
-                      backgroundColor: _recording
-                          ? p.danger.withValues(alpha: 0.18)
-                          : p.coral.withValues(alpha: 0.14),
-                    ),
-                    icon: Icon(
-                      _recording ? Icons.stop_rounded : Icons.mic_rounded,
-                      color: _recording ? p.danger : p.coral,
+                  Semantics(
+                    button: true,
+                    label: _recording
+                        ? 'إيقاف وإرسال التسجيل الصوتي'
+                        : 'تسجيل رسالة صوتية',
+                    child: IconButton(
+                      onPressed: _sending ? null : _toggleVoiceRecording,
+                      tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
+                      style: IconButton.styleFrom(
+                        backgroundColor: _recording
+                            ? p.danger.withValues(alpha: 0.18)
+                            : p.coral.withValues(alpha: 0.14),
+                      ),
+                      icon: Icon(
+                        _recording ? Icons.stop_rounded : Icons.mic_rounded,
+                        color: _recording ? p.danger : p.coral,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'اكتب رسالتك أو طلب التذكير...',
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 10,
+                    child: Semantics(
+                      textField: true,
+                      label: 'مربع كتابة الرسالة أو طلب التذكير',
+                      child: TextField(
+                        controller: _controller,
+                        focusNode: _composerFocusNode,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
+                        decoration: const InputDecoration(
+                          hintText: 'اكتب رسالتك أو طلب التذكير...',
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 6),
-                  IconButton.filled(
-                    onPressed: () => _send(),
-                    tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
-                    style: IconButton.styleFrom(
-                      backgroundColor: p.primary,
-                      foregroundColor: p.onPrimary,
+                  Semantics(
+                    button: true,
+                    label: _sending
+                        ? 'إضافة الرسالة لقائمة الانتظار'
+                        : 'إرسال الرسالة',
+                    child: IconButton.filled(
+                      onPressed: () => _send(),
+                      tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
+                      style: IconButton.styleFrom(
+                        backgroundColor: p.primary,
+                        foregroundColor: p.onPrimary,
+                      ),
+                      icon: _sending
+                          ? const Icon(Icons.schedule_send_rounded)
+                          : const Icon(Icons.send_rounded),
                     ),
-                    icon: _sending
-                        ? const Icon(Icons.schedule_send_rounded)
-                        : const Icon(Icons.send_rounded),
                   ),
                 ],
               ),
@@ -3119,7 +3470,19 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
     _anim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduceMotion) {
+      if (_anim.isAnimating) _anim.stop();
+      _anim.value = 0.0;
+    } else if (!_anim.isAnimating) {
+      _anim.repeat();
+    }
   }
 
   @override
@@ -3131,7 +3494,13 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
   @override
   Widget build(BuildContext context) {
     final p = AppTheme.of(context);
-    return Align(
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return Semantics(
+      liveRegion: true,
+      label: widget.takingLong
+          ? 'المساعد يجهّز الرد وقد يستغرق وقتاً أطول'
+          : 'المساعد يكتبلك الآن',
+      child: Align(
       alignment: AlignmentDirectional.centerStart,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 5),
@@ -3229,7 +3598,9 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
               ),
               const SizedBox(height: 4),
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 350),
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
                 child: Text(
                   widget.tipText,
                   key: ValueKey(widget.tipText),
@@ -3244,6 +3615,7 @@ class _TypingIndicatorBubbleState extends State<_TypingIndicatorBubble>
           ],
         ),
       ),
+    ),
     );
   }
 }
@@ -3315,6 +3687,76 @@ class _FormattedChatText extends StatelessWidget {
         style: baseStyle,
         children: _parseBoldSpans(normalized, baseStyle, resolvedColor),
       ),
+    );
+  }
+}
+
+class _UserDeliveryStatusBadge extends StatelessWidget {
+  final String state; // 'sending' | 'sent' | 'failed' | 'queued'
+  final Color textColor;
+
+  const _UserDeliveryStatusBadge({
+    required this.state,
+    required this.textColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isFailed = state == 'failed';
+    final String label;
+    final IconData icon;
+    final Color fg;
+    switch (state) {
+      case 'sending':
+        label = 'جارٍ الإرسال…';
+        icon = Icons.schedule_rounded;
+        fg = textColor.withValues(alpha: 0.88);
+        break;
+      case 'failed':
+        label = 'فشل الإرسال';
+        icon = Icons.error_outline_rounded;
+        fg = const Color(0xFFFCA5A5);
+        break;
+      case 'queued':
+        label = 'في قائمة الانتظار';
+        icon = Icons.hourglass_bottom_rounded;
+        fg = textColor.withValues(alpha: 0.88);
+        break;
+      default:
+        label = 'تم الإرسال';
+        icon = Icons.done_all_rounded;
+        fg = textColor.withValues(alpha: 0.86);
+    }
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 12, color: fg),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: isFailed ? FontWeight.w700 : FontWeight.w600,
+            color: fg,
+          ),
+        ),
+      ],
+    );
+    return Semantics(
+      label: 'حالة الرسالة: $label',
+      child: isFailed
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFF3B1219),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: const Color(0xFFFCA5A5).withValues(alpha: 0.45),
+                ),
+              ),
+              child: content,
+            )
+          : content,
     );
   }
 }

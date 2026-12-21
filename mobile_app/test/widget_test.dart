@@ -2130,4 +2130,257 @@ void main() {
       expect(theme.snackBarTheme.backgroundColor, AppTheme.cardElevated);
     },
   );
+
+  testWidgets(
+    'Chat delivery states, editable retry, toggleable suggestions, structured focus_start 1-tap launch, and mobile RTL fit',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final chatCompleter = Completer<http.Response>();
+      var chatCalls = 0;
+      var focusStartCalls = 0;
+      var failNextChat = false;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/messages')) {
+            return http.Response('{"messages": []}', 200);
+          }
+          if (path.endsWith('/chat/stream')) {
+            return http.Response('{"detail": "use /chat fallback"}', 501);
+          }
+          if (path.endsWith('/chat')) {
+            chatCalls++;
+            if (chatCalls == 1) {
+              return chatCompleter.future;
+            }
+            if (failNextChat) {
+              return http.Response('{"detail": "Temporary outage"}', 503);
+            }
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'reply': 'تمام، جرب تبدأ بفتح أول صفحتين بس لمدة 5 دقايق.',
+                  'is_incognito': false,
+                  'detected_intent': 'focus_start',
+                  'structured_actions': [
+                    {
+                      'type': 'focus_start',
+                      'task': 'مراجعة الفيزياء',
+                      'duration': 5,
+                      'label': 'ابدأ جلسة تركيز (5 د)',
+                      'status': 'ready',
+                    },
+                  ],
+                  'created_reminders': [],
+                  'saved_memories': [],
+                  'persona_traits': {},
+                  'retrieved_memory_count': 0,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/focus-sessions') && req.method == 'POST') {
+            focusStartCalls++;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'session': {
+                    'id': 'foc-1tap',
+                    'user_id': 'u-ux',
+                    'task_title': 'مراجعة الفيزياء',
+                    'step_text': 'افتح مراجعة الفيزياء واشتغل 5 دقايق بهدوء',
+                    'planned_minutes': 5,
+                    'duration_minutes': 5,
+                    'remaining_seconds': 300,
+                    'status': 'active',
+                    'started_at': DateTime.now().toUtc().toIso8601String(),
+                    'target_ends_at': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(minutes: 5))
+                        .toIso8601String(),
+                    'accumulated_paused_seconds': 0,
+                    'source_type': 'chat',
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-ux',
+        'display_name': 'سارة',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'radar_opt_in': false,
+        'incognito_default': false,
+        'location_consent': false,
+        'created_at': '2026-12-15T10:00:00Z',
+      });
+
+      final focusCtrl = FocusSessionController(apiClient: api, userId: 'u-ux');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusCtrl,
+                notificationsEnabled: false,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Welcome primary focus CTA & toggleable quick suggestions when empty
+      expect(find.text('ابدأ المحادثة الآن'), findsOneWidget);
+      expect(find.text('ساعدني أبدأ ⚡'), findsOneWidget);
+      await tester.tap(find.text('إخفاء الاقتراحات'));
+      await tester.pumpAndSettle();
+      expect(find.text('ساعدني أبدأ ⚡'), findsNothing);
+      expect(find.text('عرض الاقتراحات'), findsOneWidget);
+      await tester.tap(find.text('عرض الاقتراحات'));
+      await tester.pumpAndSettle();
+      expect(find.text('ساعدني أبدأ ⚡'), findsOneWidget);
+
+      // 2. Sending shows «جارٍ الإرسال…» immediately, then transitions to «تم الإرسال» + synthesized focus_start action card
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'ساعدني أبدأ مراجعة الفيزياء، عايز جلسة تركيز',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump();
+      expect(find.text('جارٍ الإرسال…'), findsOneWidget);
+
+      chatCompleter.complete(
+        http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'reply': 'نبدأ بخطوة واضحة لـ مراجعة الفيزياء لمدة 5 دقايق.',
+              'is_incognito': false,
+              'detected_intent': 'focus_start',
+              'structured_actions': [
+                {
+                  'type': 'focus_start',
+                  'task': 'مراجعة الفيزياء',
+                  'duration': 5,
+                  'label': 'ابدأ جلسة تركيز (5 د)',
+                  'status': 'ready',
+                },
+              ],
+              'created_reminders': [],
+              'saved_memories': [],
+              'persona_traits': {},
+              'retrieved_memory_count': 0,
+            }),
+          ),
+          200,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final msgScrollable = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        find.text('تم الإرسال'),
+        -180,
+        scrollable: msgScrollable.first,
+      );
+      expect(find.text('تم الإرسال'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('ابدأ جلسة تركيز (5 د)'),
+        180,
+        scrollable: msgScrollable.first,
+      );
+      await tester.ensureVisible(find.text('ابدأ جلسة تركيز (5 د)'));
+      await tester.pumpAndSettle();
+      expect(find.text('إجراء: جلسة تركيز'), findsOneWidget);
+      expect(find.text('الحالة: جاهز للبدء'), findsOneWidget);
+      expect(find.textContaining('إشعارات المتصفح غير مفعّلة'), findsOneWidget);
+      expect(focusStartCalls, 0);
+
+      // 3. 1-tap start from the structured card launches live focus session sheet cleanly
+      await tester.tap(find.text('ابدأ جلسة تركيز (5 د)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(focusStartCalls, 1);
+      expect(find.text('إيقاف مؤقت'), findsOneWidget);
+
+      // Minimize focus sheet cleanly
+      await tester.tap(find.byTooltip('تصغير'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // 4. Failed send shows «فشل الإرسال», preserves draft in «تعديل في المربع», and retries cleanly
+      failNextChat = true;
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'رسالة هتفشل أول مرة',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.scrollUntilVisible(
+        find.text('فشل الإرسال'),
+        160,
+        scrollable: msgScrollable.first,
+      );
+      expect(find.text('فشل الإرسال'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('إعادة المحاولة'),
+        160,
+        scrollable: msgScrollable.first,
+      );
+      expect(find.text('إعادة المحاولة'), findsOneWidget);
+      expect(find.text('تعديل في المربع'), findsOneWidget);
+
+      failNextChat = false;
+      await tester.ensureVisible(find.text('تعديل في المربع'));
+      await tester.tap(find.text('تعديل في المربع'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final composerField = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+      );
+      expect(composerField.controller?.text, 'رسالة هتفشل أول مرة');
+
+      await tester.ensureVisible(find.text('إعادة المحاولة'));
+      await tester.tap(find.text('إعادة المحاولة'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('إعادة المحاولة'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('تم الإرسال'),
+        -180,
+        scrollable: msgScrollable.first,
+      );
+      expect(find.text('تم الإرسال'), findsWidgets);
+      expect(find.text('فشل الإرسال'), findsNothing);
+      focusCtrl.dispose();
+    },
+  );
 }

@@ -77,6 +77,8 @@ String friendlyUiError(Object err, {String fallback = 'تعذر الاتصال،
 class ChatTurnResult {
   final String reply;
   final bool isIncognito;
+  final String? detectedIntent;
+  final List<StructuredActionModel> structuredActions;
   final CrisisSupportCard? crisisSupport;
   final List<ReminderModel> createdReminders;
   final List<ReminderModel> updatedReminders;
@@ -93,6 +95,8 @@ class ChatTurnResult {
   const ChatTurnResult({
     required this.reply,
     required this.isIncognito,
+    this.detectedIntent,
+    this.structuredActions = const [],
     this.crisisSupport,
     required this.createdReminders,
     this.updatedReminders = const [],
@@ -108,9 +112,32 @@ class ChatTurnResult {
   });
 
   factory ChatTurnResult.fromJson(Map<String, dynamic> json) {
+    final parsedActions = ((json['structured_actions'] as List<dynamic>?) ?? const [])
+        .map((e) => StructuredActionModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    var parsedStart = json['start_suggestion'] != null
+        ? StartSuggestionModel.fromJson(
+            Map<String, dynamic>.from(json['start_suggestion'] as Map),
+          )
+        : null;
+    if (parsedStart == null) {
+      for (final act in parsedActions) {
+        if (act.type == 'focus_start') {
+          parsedStart = StartSuggestionModel(
+            taskTitle: act.task ?? 'مهمتك الحالية',
+            stepText: (json['reply'] as String?) ?? '',
+            suggestedMinutes: act.duration ?? 5,
+            sourceId: act.sourceId,
+          );
+          break;
+        }
+      }
+    }
     return ChatTurnResult(
       reply: (json['reply'] as String?) ?? '',
       isIncognito: (json['is_incognito'] as bool?) ?? false,
+      detectedIntent: json['detected_intent'] as String?,
+      structuredActions: parsedActions,
       crisisSupport: json['crisis_support'] != null
           ? CrisisSupportCard.fromJson(
               Map<String, dynamic>.from(json['crisis_support'] as Map),
@@ -126,11 +153,7 @@ class ChatTurnResult {
           ((json['deleted_reminder_ids'] as List<dynamic>?) ?? const [])
               .map((e) => e.toString())
               .toList(),
-      startSuggestion: json['start_suggestion'] != null
-          ? StartSuggestionModel.fromJson(
-              Map<String, dynamic>.from(json['start_suggestion'] as Map),
-            )
-          : null,
+      startSuggestion: parsedStart,
       planDraft: json['plan_draft'] != null
           ? PlanDraftModel.fromJson(
               Map<String, dynamic>.from(json['plan_draft'] as Map),

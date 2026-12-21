@@ -209,6 +209,35 @@ class CrisisSupportCard {
   }
 }
 
+class StructuredActionModel {
+  final String type;
+  final String? task;
+  final int? duration;
+  final String label;
+  final String status;
+  final String? sourceId;
+
+  const StructuredActionModel({
+    required this.type,
+    this.task,
+    this.duration,
+    required this.label,
+    this.status = 'ready',
+    this.sourceId,
+  });
+
+  factory StructuredActionModel.fromJson(Map<String, dynamic> json) {
+    return StructuredActionModel(
+      type: (json['type'] as String?) ?? '',
+      task: json['task'] as String?,
+      duration: json['duration'] as int?,
+      label: (json['label'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'ready',
+      sourceId: json['source_id'] as String?,
+    );
+  }
+}
+
 class ChatMessageModel {
   final String id;
   final String role;
@@ -223,6 +252,9 @@ class ChatMessageModel {
   final PlanDraftModel? planDraft;
   final RecurrenceDraftModel? recurrenceDraft;
   final PreferenceSuggestionModel? preferenceSuggestion;
+  final List<StructuredActionModel> structuredActions;
+  final String? detectedIntent;
+  final String deliveryState; // 'sending' | 'sent' | 'failed' | 'queued'
   final bool sendFailed;
   final String? failedDraftText;
   final String? clientRequestId;
@@ -241,10 +273,43 @@ class ChatMessageModel {
     this.planDraft,
     this.recurrenceDraft,
     this.preferenceSuggestion,
+    this.structuredActions = const [],
+    this.detectedIntent,
+    this.deliveryState = 'sent',
     this.sendFailed = false,
     this.failedDraftText,
     this.clientRequestId,
   });
+
+  ChatMessageModel copyWith({
+    String? id,
+    String? content,
+    String? deliveryState,
+    bool? sendFailed,
+    String? failedDraftText,
+  }) {
+    return ChatMessageModel(
+      id: id ?? this.id,
+      role: role,
+      content: content ?? this.content,
+      mediaType: mediaType,
+      isIncognito: isIncognito,
+      createdAt: createdAt,
+      crisisSupport: crisisSupport,
+      localImageBytes: localImageBytes,
+      createdReminders: createdReminders,
+      startSuggestion: startSuggestion,
+      planDraft: planDraft,
+      recurrenceDraft: recurrenceDraft,
+      preferenceSuggestion: preferenceSuggestion,
+      structuredActions: structuredActions,
+      detectedIntent: detectedIntent,
+      deliveryState: deliveryState ?? this.deliveryState,
+      sendFailed: sendFailed ?? this.sendFailed,
+      failedDraftText: failedDraftText ?? this.failedDraftText,
+      clientRequestId: clientRequestId,
+    );
+  }
 
   factory ChatMessageModel.fromJson(Map<String, dynamic> json) {
     return ChatMessageModel(

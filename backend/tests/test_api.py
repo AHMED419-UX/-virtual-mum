@@ -2634,6 +2634,64 @@ def test_funnel_analytics_events_and_summary(tmp_path: Path) -> None:
     assert summary["avg_time_to_start_click_ms"] == 3700
 
 
+def test_explicit_focus_intent_synthesizes_structured_action_without_auto_starting(tmp_path: Path) -> None:
+    """Verify explicit focus request returns structured focus_start action, strips redundant timer prompt, and never auto-starts."""
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.database import Database
+    from app.main import create_app
+
+    class TextOnlyFocusReplyAI(FakeGeminiClient):
+        def run_chat_turn(self, **kwargs: Any) -> str:
+            return "افتح الفيزياء واقرأ أول صفحة من غير توتر. تحب أظبط لك مؤقت؟"
+
+    db = Database(str(tmp_path / "focus_intent.db"))
+    app = create_app(
+        db=db,
+        ai_client=TextOnlyFocusReplyAI(),
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "focus_intent.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "كريم", "age": 20, "user_gender": "male", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    res = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "message": "ساعدني أبدأ مراجعة الفيزياء، عايز جلسة تركيز",
+            "notifications_ready": False,
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["detected_intent"] == "focus_start"
+    assert "تحب أظبط لك مؤقت" not in body["reply"]
+    assert body["start_suggestion"] is not None
+    assert "الفيزياء" in body["start_suggestion"]["task_title"]
+    assert body["start_suggestion"]["suggested_minutes"] == 5
+    assert body["start_suggestion"]["auto_saved"] is False
+    assert len(body["structured_actions"]) == 1
+    act = body["structured_actions"][0]
+    assert act["type"] == "focus_start"
+    assert "الفيزياء" in act["task"]
+    assert act["duration"] == 5
+    assert act["label"] == "ابدأ جلسة تركيز (5 د)"
+    assert act["status"] == "ready"
+    # Session must NOT be started automatically before user taps button
+    active = client.get(f"/users/{uid}/focus-sessions/active").json()
+    assert active["session"] is None
+
+
+
 
 
 

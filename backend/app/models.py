@@ -344,9 +344,26 @@ class RecurringSeriesPatchRequest(BaseModel):
     tz_name: Optional[str] = Field(default=None, max_length=80)
 
 
+class StructuredAction(BaseModel):
+    type: Literal[
+        "focus_start",
+        "reminder_card",
+        "plan_draft",
+        "recurrence_draft",
+        "preference_confirm",
+    ]
+    task: Optional[str] = None
+    duration: Optional[int] = None
+    label: str
+    status: str = "ready"
+    source_id: Optional[str] = None
+
+
 class ChatResponse(BaseModel):
     reply: str
     is_incognito: bool
+    detected_intent: Optional[str] = None
+    structured_actions: list[StructuredAction] = Field(default_factory=list)
     crisis_support: Optional[dict[str, Any]] = None
     created_reminders: list[dict[str, Any]] = Field(default_factory=list)
     updated_reminders: list[dict[str, Any]] = Field(default_factory=list)

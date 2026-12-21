@@ -18,7 +18,7 @@ from ..gemini_service import (
     apply_bounded_persona_update,
     build_dynamic_system_prompt,
 )
-from ..models import ChatRequest, ChatResponse
+from ..models import ChatRequest, ChatResponse, StructuredAction
 from ..safety import (
     assess_message_safety,
     is_prompt_injection,
@@ -284,6 +284,189 @@ def verify_reminder_truth(
                 notif_line = "تم حفظ التذكير. يُرجى تفعيل الإشعارات عشان التنبيه يوصل في موعده 🔔."
             return f"{cleaned_no_exact}\n\n{notif_line}"
     return cleaned
+
+
+_EXPLICIT_FOCUS_INTENT_RE = re.compile(
+    r"(?:"
+    r"(?:عايز|عايزة|محتاج|محتاجة|ابدا|ابدأ|نبدأ|اعمل|اعملي|شغ[ّ]?ل|ظب[ّ]?ط|افتح)\s*(?:لي\s*)?(?:جلسة\s*تركيز|مؤقت(?:\s*تركيز)?)"
+    r"|جلسة\s*تركيز"
+    r"|مؤقت\s*تركيز"
+    r"|focus\s*session|start\s*timer|pomodoro"
+    r")",
+    re.IGNORECASE,
+)
+
+_HELP_START_INTENT_RE = re.compile(
+    r"(?:ساعدني\s*أبدأ|ساعديني\s*أبدأ|عايز(?:ة)?\s*أبدأ|مش\s*عارف(?:ة)?\s*أبدأ|help\s*me\s*start)",
+    re.IGNORECASE,
+)
+
+_REDUNDANT_TIMER_Q_RE = re.compile(
+    r"(?:\s*[،.\-–]?\s*(?:"
+    r"(?:تحب|تحبي|عايز|عايزة|تريد|ودك)\s*(?:أظبط|أعمل|نعمل|تبدأ|تبدأي|تفتح|تشغل|نبدأ|أبدأ)\s*(?:لك|لكِ|ليك|ليكي)?\s*(?:ال)?(?:مؤقت|جلسة(?:\s*تركيز)?|بها)?\s*[؟?]?"
+    r"|(?:ممكن|هل)\s*(?:أبدأ|تبدأ|تبدأي|تشغل|نشغل)\s*(?:ال)?(?:مؤقت|جلسة(?:\s*تركيز)?)\s*[؟?]"
+    r"|تحب\s*تبدأ(?:ي)?\s*(?:دلوقتي|بالمؤقت|الجلسة)?\s*[؟?]"
+    r"))+",
+    re.IGNORECASE,
+)
+
+
+def _extract_focus_duration_minutes(text: str) -> int | None:
+    m = re.search(r"(\d{1,2})\s*(?:دقيقة|دقايق|دقائق|د\b|min)", text or "", re.IGNORECASE)
+    if m:
+        val = int(m.group(1))
+        if 2 <= val <= 90:
+            return val
+    if re.search(r"دقيقتين|دقيقتان", text or ""):
+        return 2
+    if re.search(r"نص\s*ساعة", text or ""):
+        return 30
+    return None
+
+
+def _extract_explicit_focus_task(text: str) -> str:
+    raw = (text or "").strip()
+    cleaned = raw
+    # Strip trailing or leading focus/start request clauses while preserving actual subject
+    for pat in (
+        r"(?:[،,\-]\s*)?(?:و?\s*(?:عايز|عايزة|محتاج|محتاجة)\s*(?:أبدأ\s*)?(?:جلسة\s*تركيز|مؤقت(?:\s*تركيز)?)\b.*)$",
+        r"(?:[،,\-]\s*)?(?:لمدة\s*)?\d{1,2}\s*(?:دقيقة|دقايق|دقائق|د)\b.*$",
+        r"^(?:ساعدني|ساعديني)\s*(?:في\s*)?(?:إني\s*)?(?:أبدأ|أخلص|أذاكر|أعمل)\s*",
+        r"^(?:عايز|عايزة|محتاج|محتاجة)\s*(?:أبدأ\s*في|أبدأ|جلسة\s*تركيز\s*(?:على|لـ|في|عن)?|مؤقت\s*(?:على|لـ|في|عن)?)\s*",
+    ):
+        cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip(" .،,:!؟-")
+    cleaned = re.sub(r"^(?:في|على|عن|بـ|لـ)\s+", "", cleaned).strip(" .،,:!؟-")
+    if len(cleaned) >= 3 and not _EXPLICIT_FOCUS_INTENT_RE.fullmatch(cleaned) and not _HELP_START_INTENT_RE.fullmatch(cleaned):
+        return cleaned[:120]
+    return ""
+
+
+def _resolve_structured_intent_and_actions(
+    *,
+    req_message: str,
+    ctx: dict[str, Any],
+    reply_text: str,
+    user_gender: str,
+    notifications_ready: bool,
+) -> tuple[str, str | None, list[StructuredAction]]:
+    """Enforce deterministic structured actions without relying on fake markdown buttons in text."""
+    wants_focus = bool(_EXPLICIT_FOCUS_INTENT_RE.search(req_message or ""))
+    wants_help_start = bool(_HELP_START_INTENT_RE.search(req_message or ""))
+    start_holder: list[dict[str, Any]] = ctx.setdefault("start_suggestion_holder", [])
+    explicit_dur = _extract_focus_duration_minutes(req_message or "")
+
+    # 1. If user explicitly asked for focus / start help and the model didn't invoke suggest_start_step
+    if (wants_focus or wants_help_start) and not start_holder:
+        extracted_task = _extract_explicit_focus_task(req_message)
+        if not extracted_task:
+            # Reuse most recent concrete pending reminder if available
+            pending = [
+                r for r in (ctx.get("all_reminders") or [])
+                if r.get("status") in {"pending", "snoozed"} and (r.get("title") or "").strip()
+            ]
+            if pending:
+                extracted_task = str(pending[0]["title"]).strip()
+        if extracted_task:
+            step_text, default_mins = _craft_micro_start_step(
+                task_title=extracted_task,
+                user_gender=user_gender,
+                shrink=False,
+            )
+            dur = explicit_dur or default_mins
+            start_holder.append(
+                {
+                    "needs_task": False,
+                    "task_title": extracted_task,
+                    "step_text": step_text,
+                    "suggested_minutes": dur,
+                    "source_type": "chat",
+                    "source_id": None,
+                    "shrink_level": 0,
+                    "auto_saved": False,
+                }
+            )
+    elif start_holder and explicit_dur:
+        start_holder[0]["suggested_minutes"] = explicit_dur
+
+    cleaned_reply = reply_text
+    if wants_focus and start_holder:
+        stripped = _REDUNDANT_TIMER_Q_RE.sub("", cleaned_reply).strip()
+        if len(stripped) >= 12:
+            cleaned_reply = stripped
+        if (
+            not notifications_ready
+            and _UNENABLED_NOTIF_PROMISE_RE.search(cleaned_reply)
+            and not _ALREADY_MENTIONS_ENABLE_NOTIF_RE.search(cleaned_reply)
+        ):
+            cleaned_reply = (
+                f"{cleaned_reply.rstrip()}\n\n"
+                "ملاحظة: تنبيه الخلفية بعد انتهاء المؤقت غير مضمون بدون تفعيل الإشعارات."
+            )
+
+    actions: list[StructuredAction] = []
+    detected_intent: str | None = None
+
+    if start_holder:
+        s = start_holder[0]
+        dur = int(s.get("suggested_minutes") or 5)
+        t_title = str(s.get("task_title") or "مهمتك").strip()
+        detected_intent = "focus_start"
+        actions.append(
+            StructuredAction(
+                type="focus_start",
+                task=t_title,
+                duration=dur,
+                label=f"ابدأ جلسة تركيز ({dur} د)",
+                status="ready",
+                source_id=s.get("source_id"),
+            )
+        )
+
+    for rem in ctx.get("created_reminders") or []:
+        detected_intent = detected_intent or "reminder_create"
+        actions.append(
+            StructuredAction(
+                type="reminder_card",
+                task=str(rem.get("title") or ""),
+                label="تأكيد التذكير",
+                status="saved" if notifications_ready else "needs_permission",
+                source_id=rem.get("id"),
+            )
+        )
+
+    for rem in ctx.get("updated_reminders") or []:
+        detected_intent = detected_intent or "reminder_update"
+        actions.append(
+            StructuredAction(
+                type="reminder_card",
+                task=str(rem.get("title") or ""),
+                label="تم تحديث التذكير",
+                status="saved" if notifications_ready else "needs_permission",
+                source_id=rem.get("id"),
+            )
+        )
+
+    if (ctx.get("plan_draft_holder") or [None])[0]:
+        detected_intent = detected_intent or "plan_draft"
+        actions.append(
+            StructuredAction(
+                type="plan_draft",
+                label="مسودة خطة اليوم — راجعها قبل الحفظ",
+                status="pending_confirmation",
+            )
+        )
+
+    if (ctx.get("recurrence_draft_holder") or [None])[0]:
+        detected_intent = detected_intent or "recurrence_draft"
+        actions.append(
+            StructuredAction(
+                type="recurrence_draft",
+                label="تأكيد التذكير المتكرر",
+                status="pending_confirmation",
+            )
+        )
+
+    return cleaned_reply, detected_intent, actions
 
 
 class ChatService:
@@ -927,6 +1110,8 @@ class ChatService:
         ctx: dict[str, Any],
         reply_text: str,
         defer_evolution: bool,
+        detected_intent: str | None = None,
+        structured_actions: list[StructuredAction] | None = None,
     ) -> ChatResponse:
         is_incognito: bool = ctx["is_incognito"]
         media_type = (
@@ -971,6 +1156,8 @@ class ChatService:
         return ChatResponse(
             reply=reply_text,
             is_incognito=is_incognito,
+            detected_intent=detected_intent,
+            structured_actions=structured_actions or [],
             crisis_support=None,
             created_reminders=ctx["created_reminders"],
             updated_reminders=ctx["updated_reminders"],
@@ -1011,20 +1198,30 @@ class ChatService:
             audio_mime_type=req.audio_mime_type,
             tool_executor=ctx["execute_tool"],
         )
+        verified = verify_reminder_truth(
+            reply_text,
+            ctx["created_reminders"],
+            notifications_ready=bool(ctx.get("notifications_ready", True)),
+            updated_reminders=ctx["updated_reminders"],
+            deleted_reminder_ids=ctx["deleted_reminder_ids"],
+            tool_outcomes=ctx["tool_outcomes"],
+            user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
+            allow_nicknames=bool(ctx["user"].get("allow_nicknames", False)),
+        )
+        final_reply, detected_intent, structured_actions = _resolve_structured_intent_and_actions(
+            req_message=req.message,
+            ctx=ctx,
+            reply_text=verified,
+            user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
+            notifications_ready=bool(ctx.get("notifications_ready", True)),
+        )
         resp = self._finalize_turn(
             req=req,
             ctx=ctx,
-            reply_text=verify_reminder_truth(
-                reply_text,
-                ctx["created_reminders"],
-                notifications_ready=bool(ctx.get("notifications_ready", True)),
-                updated_reminders=ctx["updated_reminders"],
-                deleted_reminder_ids=ctx["deleted_reminder_ids"],
-                tool_outcomes=ctx["tool_outcomes"],
-                user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
-                allow_nicknames=bool(ctx["user"].get("allow_nicknames", False)),
-            ),
+            reply_text=final_reply,
             defer_evolution=defer_evolution,
+            detected_intent=detected_intent,
+            structured_actions=structured_actions,
         )
         self.db.save_idempotent_chat_response(
             req.user_id, req.client_request_id, resp.model_dump()
@@ -1094,18 +1291,27 @@ class ChatService:
             user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
             allow_nicknames=bool(ctx["user"].get("allow_nicknames", False)),
         )
-        if verified_reply != reply_text:
-            if verified_reply.startswith(reply_text):
-                added_note = verified_reply[len(reply_text) :]
+        final_reply, detected_intent, structured_actions = _resolve_structured_intent_and_actions(
+            req_message=req.message,
+            ctx=ctx,
+            reply_text=verified_reply,
+            user_gender=str(ctx["user"].get("user_gender") or "unspecified"),
+            notifications_ready=bool(ctx.get("notifications_ready", True)),
+        )
+        if final_reply != reply_text:
+            if final_reply.startswith(reply_text):
+                added_note = final_reply[len(reply_text) :]
                 if added_note:
                     yield {"type": "delta", "text": added_note}
-            reply_text = verified_reply
+            reply_text = final_reply
 
         response = self._finalize_turn(
             req=req,
             ctx=ctx,
             reply_text=reply_text,
             defer_evolution=True,
+            detected_intent=detected_intent,
+            structured_actions=structured_actions,
         )
         self.db.save_idempotent_chat_response(
             req.user_id, req.client_request_id, response.model_dump()
