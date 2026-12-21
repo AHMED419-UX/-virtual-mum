@@ -498,7 +498,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
           return;
         }
       }
-      if (mounted && perm == 'granted') {
+      if (mounted && subscribed) {
         setState(() => _pushNotificationsReady = true);
       }
       if (mounted && supported && !subscribed && perm != 'denied') {

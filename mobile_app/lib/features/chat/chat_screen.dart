@@ -3769,12 +3769,35 @@ class _QuickChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ActionChip(
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 6),
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      onPressed: onTap,
+    final p = AppTheme.of(context);
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        color: p.surfaceElevated,
+        shape: StadiumBorder(
+          side: BorderSide(color: p.borderSubtle),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            child: Center(
+              child: Text(
+                label,
+                softWrap: false,
+                overflow: TextOverflow.visible,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
