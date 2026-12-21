@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
-
 :root {
   color-scheme: dark;
 
@@ -995,19 +993,19 @@ html[data-theme="light"] .vm-step-bg-num {
 }
 
 html.vm-anim-ready [data-hero-stagger="1"] {
-  animation: vmHeroRise var(--dur-enter) var(--ease-std) both;
+  animation: vmHeroRise 420ms var(--ease-std) both;
 }
 
 html.vm-anim-ready [data-hero-stagger="2"] {
-  animation: vmHeroRise var(--dur-enter) var(--ease-std) 110ms both;
+  animation: vmHeroRise 420ms var(--ease-std) 70ms both;
 }
 
 html.vm-anim-ready [data-hero-stagger="3"] {
-  animation: vmHeroRise var(--dur-enter) var(--ease-std) 210ms both;
+  animation: vmHeroRise 420ms var(--ease-std) 140ms both;
 }
 
 html.vm-anim-ready [data-hero-stagger="4"] {
-  animation: vmHeroRise var(--dur-enter) var(--ease-std) 310ms both;
+  animation: vmHeroRise 460ms var(--ease-std) 210ms both;
 }
 
 [data-reveal] {

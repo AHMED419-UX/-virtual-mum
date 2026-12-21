@@ -26,6 +26,9 @@ def _wrap_legal_html(
   <meta property="og:url" content="{canonical_url}" />
   <meta property="og:image" content="https://virtual-mum.vercel.app/og-preview.jpg" />
   <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" />
   <link rel="stylesheet" href="/landing.css" />
   <script src="/landing.js" defer></script>{extra_scripts}
 </head>
