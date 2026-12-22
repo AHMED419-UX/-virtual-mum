@@ -77,6 +77,8 @@ String friendlyUiError(Object err, {String fallback = 'تعذر الاتصال،
 class ChatTurnResult {
   final String reply;
   final bool isIncognito;
+  final String? threadId;
+  final String? threadTitle;
   final String? detectedIntent;
   final List<StructuredActionModel> structuredActions;
   final CrisisSupportCard? crisisSupport;
@@ -95,6 +97,8 @@ class ChatTurnResult {
   const ChatTurnResult({
     required this.reply,
     required this.isIncognito,
+    this.threadId,
+    this.threadTitle,
     this.detectedIntent,
     this.structuredActions = const [],
     this.crisisSupport,
@@ -162,6 +166,8 @@ class ChatTurnResult {
     return ChatTurnResult(
       reply: (json['reply'] as String?) ?? '',
       isIncognito: (json['is_incognito'] as bool?) ?? false,
+      threadId: json['thread_id'] as String?,
+      threadTitle: json['thread_title'] as String?,
       detectedIntent: json['detected_intent'] as String?,
       structuredActions: parsedActions,
       crisisSupport: json['crisis_support'] != null
@@ -592,22 +598,83 @@ class VirtualMumApiClient {
     return _decode(res);
   }
 
-  Future<List<ChatMessageModel>> getMessages(String userId, {int limit = 60}) async {
-    final res = await _get('/users/$userId/messages?limit=$limit');
+  Future<List<ChatThreadModel>> listChatThreads(
+    String userId, {
+    int limit = 40,
+  }) async {
+    final res = await _get('/users/$userId/chat-threads', {'limit': '$limit'});
+    final data = _decode(res);
+    return ((data['threads'] as List<dynamic>?) ?? const [])
+        .map((e) => ChatThreadModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<ChatThreadModel> createChatThread(
+    String userId, {
+    String? title,
+  }) async {
+    final res = await _post(
+      '/chat/threads',
+      body: {
+        'user_id': userId,
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      },
+    );
+    final data = _decode(res);
+    final raw = (data['thread'] as Map?) ?? data;
+    return ChatThreadModel.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  Future<ChatThreadModel> renameChatThread({
+    required String threadId,
+    required String userId,
+    required String title,
+  }) async {
+    final res = await _patch(
+      '/chat/threads/$threadId',
+      body: {'user_id': userId, 'title': title.trim()},
+    );
+    final data = _decode(res);
+    final raw = (data['thread'] as Map?) ?? data;
+    return ChatThreadModel.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  Future<void> deleteChatThread({
+    required String threadId,
+    required String userId,
+  }) async {
+    final res = await _delete('/chat/threads/$threadId', {'user_id': userId});
+    _decode(res);
+  }
+
+  Future<List<ChatMessageModel>> getMessages(
+    String userId, {
+    int limit = 60,
+    String? threadId,
+  }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
+    };
+    final res = await _get('/users/$userId/messages', query);
     final data = _decode(res);
     return ((data['messages'] as List<dynamic>?) ?? const [])
         .map((e) => ChatMessageModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
   }
 
-  Future<void> clearMessages(String userId) async {
-    final res = await _delete('/users/$userId/messages');
+  Future<void> clearMessages(String userId, {String? threadId}) async {
+    final res = await _delete(
+      '/users/$userId/messages',
+      threadId != null && threadId.isNotEmpty ? {'thread_id': threadId} : null,
+    );
     _decode(res);
   }
 
   Future<ChatTurnResult> sendChat({
     required String userId,
     required String message,
+    String? threadId,
     bool? isIncognito,
     bool? notificationsReady,
     String? clientRequestId,
@@ -622,6 +689,7 @@ class VirtualMumApiClient {
       body: {
         'user_id': userId,
         'message': message,
+        if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
         'is_incognito': ?isIncognito,
         'notifications_ready': ?notificationsReady,
         'client_request_id': ?clientRequestId,
@@ -638,6 +706,7 @@ class VirtualMumApiClient {
   Stream<ChatStreamEvent> streamChat({
     required String userId,
     required String message,
+    String? threadId,
     bool? isIncognito,
     bool? notificationsReady,
     String? clientRequestId,
@@ -663,6 +732,7 @@ class VirtualMumApiClient {
     req.body = jsonEncode({
       'user_id': userId,
       'message': message,
+      if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
       'is_incognito': ?isIncognito,
       'notifications_ready': ?notificationsReady,
       'client_request_id': ?clientRequestId,

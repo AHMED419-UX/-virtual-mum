@@ -53,6 +53,8 @@ from .models import (
     AzkarTapRequest,
     ChatRequest,
     ChatResponse,
+    ChatThreadCreateRequest,
+    ChatThreadRenameRequest,
     ContactMessageRequest,
     DailyPlanRolloverRequest,
     DailyPlanSaveRequest,
@@ -716,6 +718,7 @@ def create_app(
         background_tasks: BackgroundTasks,
         user_id: str = Form(...),
         message: str = Form(""),
+        thread_id: str | None = Form(None),
         is_incognito: bool | None = Form(None),
         client_timezone_iso: str | None = Form(None),
         image: UploadFile | None = File(None),
@@ -739,6 +742,7 @@ def create_app(
         req = ChatRequest(
             user_id=user_id,
             message=message,
+            thread_id=thread_id,
             is_incognito=is_incognito,
             image_base64=img_b64,
             image_mime_type=img_mime,
@@ -748,25 +752,79 @@ def create_app(
         )
         return chat(req, background_tasks, request)
 
+    @app.get("/users/{user_id}/chat-threads")
+    def get_chat_threads(user_id: str, request: Request) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"threads": database.list_chat_threads(user_id)}
+
+    @app.post("/chat/threads")
+    def create_chat_thread_endpoint(
+        req: ChatThreadCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, req.user_id)
+        if not database.get_user(req.user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        thread = database.create_chat_thread(
+            req.user_id, title=(req.title or "").strip() or "محادثة جديدة"
+        )
+        return {"thread": thread}
+
+    @app.patch("/chat/threads/{thread_id}")
+    def rename_chat_thread_endpoint(
+        thread_id: str, req: ChatThreadRenameRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_chat_thread(thread_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        _require_auth_user(request, existing["user_id"])
+        updated = database.update_chat_thread(thread_id, title=req.title)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return {"thread": updated}
+
+    @app.delete("/chat/threads/{thread_id}")
+    def delete_chat_thread_endpoint(
+        thread_id: str, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_chat_thread(thread_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        _require_auth_user(request, existing["user_id"])
+        if not database.delete_chat_thread(thread_id):
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return {"deleted": True}
+
     @app.get("/users/{user_id}/messages")
     def get_messages(
-        user_id: str, request: Request, limit: int = Query(default=30, ge=1, le=200)
+        user_id: str,
+        request: Request,
+        limit: int = Query(default=30, ge=1, le=200),
+        thread_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
         _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
         return {
             "messages": database.list_recent_messages(
-                user_id, limit=limit, include_incognito=True
+                user_id,
+                limit=limit,
+                include_incognito=True,
+                thread_id=thread_id,
             )
         }
 
     @app.delete("/users/{user_id}/messages")
-    def clear_messages(user_id: str, request: Request) -> dict[str, Any]:
+    def clear_messages(
+        user_id: str,
+        request: Request,
+        thread_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
         _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
-        count = database.clear_messages(user_id)
+        count = database.clear_messages(user_id, thread_id=thread_id)
         return {"deleted_count": count}
 
     # --- Memory Vault ---

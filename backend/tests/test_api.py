@@ -2797,6 +2797,88 @@ def test_clean_task_extraction_separates_available_time_and_dedupes_step(tmp_pat
     assert res3.json()["structured_actions"] == []
 
 
+def test_multi_chat_threads_isolate_messages_and_autotitle(tmp_path: Path) -> None:
+    """Verify creating multiple topic chats isolates message history, auto-titles on message 1, and supports rename/delete."""
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.database import Database
+    from app.main import create_app
+
+    seen_histories: list[list[str]] = []
+
+    class ContextRecordingAI(FakeGeminiClient):
+        def run_chat_turn(self, **kwargs: Any) -> str:
+            recent = kwargs.get("recent_messages") or []
+            seen_histories.append([str(m.get("content") or "") for m in recent])
+            return f"رد على: {kwargs.get('user_text', '')}"
+
+    db = Database(str(tmp_path / "threads.db"))
+    app = create_app(
+        db=db,
+        ai_client=ContextRecordingAI(),
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "threads.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "سلمى", "age": 21, "user_gender": "female", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    # Create two topic threads
+    t_phys = client.post("/chat/threads", json={"user_id": uid}).json()["thread"]
+    t_diet = client.post("/chat/threads", json={"user_id": uid}).json()["thread"]
+    assert t_phys["title"] == "محادثة جديدة"
+
+    # Send message in physics thread -> auto-titles from topic
+    r1 = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "thread_id": t_phys["id"],
+            "message": "ساعدني أبدأ مراجعة الفيزياء",
+        },
+    ).json()
+    assert r1["thread_id"] == t_phys["id"]
+    assert "الفيزياء" in r1["thread_title"]
+
+    # Send message in diet thread -> sees empty history (NOT physics!), auto-titles separately
+    r2 = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "thread_id": t_diet["id"],
+            "message": "خطة أكل صحي للأسبوع",
+        },
+    ).json()
+    assert r2["thread_id"] == t_diet["id"]
+    assert seen_histories[-1] == []  # Strictly isolated from Physics thread
+
+    # Verify /messages filters per thread
+    msgs_phys = client.get(f"/users/{uid}/messages?thread_id={t_phys['id']}").json()["messages"]
+    msgs_diet = client.get(f"/users/{uid}/messages?thread_id={t_diet['id']}").json()["messages"]
+    assert len(msgs_phys) == 2
+    assert len(msgs_diet) == 2
+    assert all("الفيزياء" in m["content"] for m in msgs_phys)
+    assert all("أكل صحي" in m["content"] for m in msgs_diet)
+
+    # Rename & delete thread
+    renamed = client.patch(
+        f"/chat/threads/{t_phys['id']}", json={"title": "مذاكرة الفيزياء 101"}
+    ).json()["thread"]
+    assert renamed["title"] == "مذاكرة الفيزياء 101"
+    threads = client.get(f"/users/{uid}/chat-threads").json()["threads"]
+    assert len(threads) == 2
+    del_res = client.delete(f"/chat/threads/{t_diet['id']}").json()
+    assert del_res["deleted"] is True
+    assert len(client.get(f"/users/{uid}/chat-threads").json()["threads"]) == 1
+
+
 
 
 

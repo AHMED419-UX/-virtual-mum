@@ -494,6 +494,32 @@ def _dedupe_reply_against_step(
     return "خطوة ممتازة للبداية، جهّزنا لك خطوة صغيرة ومؤقت تركيز واضح تحت."
 
 
+def derive_chat_thread_title(raw_text: str, *, max_len: int = 42) -> str:
+    """Build a crisp short topic title from a user's first message in a chat thread."""
+    txt = " ".join((raw_text or "").strip().split())
+    if not txt:
+        return "محادثة عامة"
+    if txt.startswith("["):
+        return "محادثة جديدة"
+    task_candidate = _sanitize_task_title(txt, max_len=max_len)
+    if task_candidate and len(task_candidate) >= 4:
+        return task_candidate
+    clean = re.sub(
+        r"^(?:السلام عليكم|أهلا|اهلا|مرحبا|لو سمحت|يا ماما|ممكن|قوليلي|قولي|إزاي|ازاي)\s+",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    ).strip(" .،,:؛!؟-–—")
+    if len(clean) < 3:
+        clean = txt
+    if len(clean) > max_len:
+        cut = clean[:max_len].rstrip()
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        clean = (cut or clean[:max_len]).strip(" .،,:؛!؟-–—")
+    return clean or "محادثة عامة"
+
+
 def _resolve_structured_intent_and_actions(
     *,
     req_message: str,
@@ -694,16 +720,45 @@ class ChatService:
             traits = persona["traits"]
             interaction_count = int(persona.get("interaction_count", 0))
 
+            requested_thread_id = (req.thread_id or "").strip() or None
+            active_thread: dict[str, Any] | None = None
+            if requested_thread_id:
+                found_th = self.db.get_chat_thread(requested_thread_id)
+                if found_th and found_th.get("user_id") == req.user_id:
+                    active_thread = found_th
+            if active_thread is None:
+                auto_title = (
+                    derive_chat_thread_title(req.message)
+                    if not is_incognito and req.message.strip()
+                    else "محادثة جديدة"
+                )
+                active_thread = self.db.ensure_default_thread_for_user(
+                    req.user_id, fallback_title=auto_title
+                )
+            active_thread_id = str(active_thread["id"])
+
             safety = assess_message_safety(req.message, locale=user["locale"])
             if safety.is_crisis and safety.support_card:
-                self.db.add_message(req.user_id, "user", req.message, is_incognito=True)
                 self.db.add_message(
-                    req.user_id, "assistant", safety.support_card["message"], is_incognito=True
+                    req.user_id,
+                    "user",
+                    req.message,
+                    is_incognito=True,
+                    thread_id=active_thread_id,
+                )
+                self.db.add_message(
+                    req.user_id,
+                    "assistant",
+                    safety.support_card["message"],
+                    is_incognito=True,
+                    thread_id=active_thread_id,
                 )
                 return {
                     "crisis_response": ChatResponse(
                         reply=safety.support_card["message"],
                         is_incognito=True,
+                        thread_id=active_thread_id,
+                        thread_title=str(active_thread.get("title") or ""),
                         crisis_support=safety.support_card,
                         persona_traits=traits,
                         retrieved_memory_count=0,
@@ -742,7 +797,10 @@ class ChatService:
                 timezone_offset_minutes=int(user.get("timezone_offset_minutes", 120) or 120),
             )
             older_messages, recent_messages = self.db.list_messages_for_context(
-                req.user_id, recent_limit=8, total_limit=20
+                req.user_id,
+                recent_limit=8,
+                total_limit=20,
+                thread_id=active_thread_id,
             )
             older_context_summary = summarize_older_messages(older_messages)
 
@@ -1280,6 +1338,8 @@ class ChatService:
 
         return {
             "user": user,
+            "thread_id": active_thread_id,
+            "thread_title": str(active_thread.get("title") or "محادثة جديدة"),
             "is_incognito": is_incognito,
             "traits": traits,
             "interaction_count": interaction_count,
@@ -1312,6 +1372,7 @@ class ChatService:
         structured_actions: list[StructuredAction] | None = None,
     ) -> ChatResponse:
         is_incognito: bool = ctx["is_incognito"]
+        thread_id: str | None = ctx.get("thread_id")
         media_type = (
             "image"
             if req.image_base64
@@ -1323,13 +1384,27 @@ class ChatService:
             req.message or f"[{media_type} message]",
             media_type=media_type,
             is_incognito=is_incognito,
+            thread_id=thread_id,
         )
         self.db.add_message(
             req.user_id,
             "assistant",
             reply_text,
             is_incognito=is_incognito,
+            thread_id=thread_id,
         )
+        thread_title = str(ctx.get("thread_title") or "محادثة جديدة")
+        if thread_id:
+            touched = self.db.touch_chat_thread(
+                thread_id,
+                auto_title=(
+                    derive_chat_thread_title(req.message)
+                    if not is_incognito and req.message.strip()
+                    else None
+                ),
+            )
+            if touched:
+                thread_title = str(touched.get("title") or thread_title)
 
         traits: dict[str, Any] = ctx["traits"]
         saved_memories: list[dict[str, Any]] = ctx["saved_memories"]
@@ -1354,6 +1429,8 @@ class ChatService:
         return ChatResponse(
             reply=reply_text,
             is_incognito=is_incognito,
+            thread_id=thread_id,
+            thread_title=thread_title,
             detected_intent=detected_intent,
             structured_actions=structured_actions or [],
             crisis_support=None,

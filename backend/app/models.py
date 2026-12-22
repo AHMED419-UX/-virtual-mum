@@ -139,6 +139,7 @@ class PersonaTraits(BaseModel):
 class ChatRequest(BaseModel):
     user_id: str
     message: str = ""
+    thread_id: Optional[str] = Field(default=None, max_length=80)
     is_incognito: Optional[bool] = None
     notifications_ready: Optional[bool] = None
     client_request_id: Optional[str] = Field(default=None, max_length=80)
@@ -147,6 +148,15 @@ class ChatRequest(BaseModel):
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
     client_timezone_iso: Optional[str] = None
+
+
+class ChatThreadCreateRequest(BaseModel):
+    user_id: str
+    title: Optional[str] = Field(default=None, max_length=80)
+
+
+class ChatThreadRenameRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=80)
 
 
 class MemoryCreateRequest(BaseModel):
@@ -368,6 +378,8 @@ class StructuredAction(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     is_incognito: bool
+    thread_id: Optional[str] = None
+    thread_title: Optional[str] = None
     detected_intent: Optional[str] = None
     structured_actions: list[StructuredAction] = Field(default_factory=list)
     crisis_support: Optional[dict[str, Any]] = None

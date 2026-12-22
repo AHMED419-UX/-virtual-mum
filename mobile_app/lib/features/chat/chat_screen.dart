@@ -30,6 +30,7 @@ class _QueuedChatItem {
   final Uint8List? imageBytes;
   final RecordedAudio? voiceAudio;
   final String clientRequestId;
+  final String? threadId;
 
   const _QueuedChatItem({
     required this.text,
@@ -38,6 +39,7 @@ class _QueuedChatItem {
     this.imageBytes,
     this.voiceAudio,
     required this.clientRequestId,
+    this.threadId,
   });
 }
 
@@ -50,6 +52,12 @@ class ChatScreen extends StatefulWidget {
   final Future<bool> Function()? onEnableNotificationsRequested;
   final ValueNotifier<int>? clearSignal;
   final FocusSessionController? focusController;
+  final String Function(
+    String text, {
+    String? preferredLang,
+    String voiceGender,
+    void Function()? onEnded,
+  })? speakTextOverride;
 
   const ChatScreen({
     super.key,
@@ -61,6 +69,7 @@ class ChatScreen extends StatefulWidget {
     this.onEnableNotificationsRequested,
     this.clearSignal,
     this.focusController,
+    this.speakTextOverride,
   });
 
   @override
@@ -117,6 +126,78 @@ class _ChatScreenState extends State<ChatScreen> {
   int _lastStreamUiMs = 0;
   int _lastScrollMs = 0;
   FocusSessionController? _ownedFocusController;
+  final List<ChatThreadModel> _threads = [];
+  String? _activeThreadId;
+  bool _sidebarOpen = true;
+  bool _creatingThread = false;
+  final Set<String> _prefetchingTtsKeys = <String>{};
+
+  ChatThreadModel? get _activeThread {
+    final tid = _activeThreadId;
+    if (tid == null) return null;
+    for (final t in _threads) {
+      if (t.id == tid) return t;
+    }
+    return null;
+  }
+
+  bool get _canSpeakAudio => kIsWeb || widget.speakTextOverride != null;
+
+  String _speakTextAdapter(
+    String text, {
+    String? preferredLang,
+    String voiceGender = 'female',
+    void Function()? onEnded,
+  }) {
+    final override = widget.speakTextOverride;
+    if (override != null) {
+      return override(
+        text,
+        preferredLang: preferredLang,
+        voiceGender: voiceGender,
+        onEnded: onEnded,
+      );
+    }
+    return speakText(
+      text,
+      preferredLang: preferredLang,
+      voiceGender: voiceGender,
+      onEnded: onEnded,
+    );
+  }
+
+  Future<void> _prefetchTts(
+    ChatMessageModel msg, {
+    required String gender,
+  }) async {
+    if (!kIsWeb) return;
+    final clean = msg.content.trim();
+    if (clean.isEmpty || clean.length > 1400) return;
+    final cacheKey = '${msg.id}::$gender';
+    if (_ttsAudioCache.containsKey(cacheKey) ||
+        _prefetchingTtsKeys.contains(cacheKey)) {
+      return;
+    }
+    _prefetchingTtsKeys.add(cacheKey);
+    try {
+      final res = await widget.apiClient.synthesizeSpeech(
+        userId: widget.user.id,
+        text: clean,
+        voiceGender: gender,
+        baselineRole: widget.user.baselineRole,
+        locale: widget.user.locale,
+      );
+      final b64 = (res['audio_base64'] as String?) ?? '';
+      final mime = (res['mime_type'] as String?) ?? 'audio/wav';
+      if (b64.isNotEmpty) {
+        _ttsAudioCache[cacheKey] = {'base64': b64, 'mime': mime};
+      }
+    } catch (_) {
+      // Instant Web Speech handles playback; neural prefetch is best-effort.
+    } finally {
+      _prefetchingTtsKeys.remove(cacheKey);
+    }
+  }
 
   FocusSessionController get _effectiveFocusController =>
       widget.focusController ??
@@ -163,6 +244,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     setState(() {
       _messages.clear();
+      _threads.clear();
+      _activeThreadId = null;
       _activeCrisisCard = null;
     });
   }
@@ -234,12 +317,38 @@ class _ChatScreenState extends State<ChatScreen> {
     _tipCycleTimer = null;
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> _loadHistory({String? selectThreadId}) async {
     final gen = ++_historyLoadGen;
     try {
-      final msgs = await widget.apiClient.getMessages(widget.user.id);
+      List<ChatThreadModel> threads = const [];
+      try {
+        threads = await widget.apiClient.listChatThreads(widget.user.id);
+      } catch (_) {
+        threads = const [];
+      }
+      if (!mounted || gen != _historyLoadGen) return;
+
+      String? targetThreadId = selectThreadId ?? _activeThreadId;
+      if (threads.isNotEmpty) {
+        final exists = targetThreadId != null &&
+            threads.any((t) => t.id == targetThreadId);
+        if (!exists) {
+          targetThreadId = threads.first.id;
+        }
+      } else {
+        targetThreadId = null;
+      }
+
+      final msgs = await widget.apiClient.getMessages(
+        widget.user.id,
+        threadId: targetThreadId,
+      );
       if (mounted && gen == _historyLoadGen) {
         setState(() {
+          _threads
+            ..clear()
+            ..addAll(threads);
+          _activeThreadId = targetThreadId;
           _messages
             ..clear()
             ..addAll(msgs);
@@ -251,6 +360,253 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() => _loadingHistory = false);
       }
     }
+  }
+
+  Future<void> _selectThread(String threadId) async {
+    if (threadId == _activeThreadId && !_loadingHistory) return;
+    stopSpeaking();
+    final gen = ++_historyLoadGen;
+    setState(() {
+      _activeThreadId = threadId;
+      _loadingHistory = true;
+      _messages.clear();
+      _activeCrisisCard = null;
+      _streamingText.value = '';
+      _speakingMsgId = null;
+      _loadingVoiceMsgId = null;
+    });
+    try {
+      final msgs = await widget.apiClient.getMessages(
+        widget.user.id,
+        threadId: threadId,
+      );
+      if (mounted && gen == _historyLoadGen && _activeThreadId == threadId) {
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll(msgs);
+          _loadingHistory = false;
+        });
+        _scrollToBottom();
+      }
+    } catch (e) {
+      if (mounted && gen == _historyLoadGen) {
+        setState(() => _loadingHistory = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر فتح المحادثة.'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _createNewChatThread() async {
+    if (_creatingThread) return;
+    if (_activeThreadId != null && _messages.isEmpty && !_sending) {
+      _composerFocusNode.requestFocus();
+      return;
+    }
+    setState(() => _creatingThread = true);
+    try {
+      final created = await widget.apiClient.createChatThread(widget.user.id);
+      if (!mounted) return;
+      stopSpeaking();
+      setState(() {
+        if (created.id.isNotEmpty) {
+          _threads.removeWhere((t) => t.id == created.id);
+          _threads.insert(0, created);
+          _activeThreadId = created.id;
+        }
+        _messages.clear();
+        _activeCrisisCard = null;
+        _streamingText.value = '';
+        _speakingMsgId = null;
+        _loadingVoiceMsgId = null;
+      });
+      _composerFocusNode.requestFocus();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر بدء محادثة جديدة.'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _creatingThread = false);
+    }
+  }
+
+  void _upsertThreadFromTurn(
+    ChatTurnResult res, {
+    required String? fallbackThreadId,
+    required String userPrompt,
+    required String replyText,
+  }) {
+    final tid = (res.threadId != null && res.threadId!.isNotEmpty)
+        ? res.threadId!
+        : (fallbackThreadId ?? '');
+    if (tid.isEmpty) return;
+
+    final nowIso = DateTime.now().toIso8601String();
+    final previewRaw = userPrompt.trim().isNotEmpty
+        ? userPrompt.trim()
+        : replyText.trim();
+    final preview = previewRaw.length > 72
+        ? '${previewRaw.substring(0, 72)}...'
+        : previewRaw;
+    final existingIdx = _threads.indexWhere((t) => t.id == tid);
+    if (existingIdx >= 0) {
+      final existing = _threads[existingIdx];
+      final updatedTitle =
+          (res.threadTitle != null && res.threadTitle!.trim().isNotEmpty)
+              ? res.threadTitle!.trim()
+              : existing.title;
+      final updated = existing.copyWith(
+        title: updatedTitle,
+        messageCount: existing.messageCount + 2,
+        lastMessagePreview: preview,
+        updatedAt: nowIso,
+      );
+      _threads.removeAt(existingIdx);
+      _threads.insert(0, updated);
+    } else {
+      final title =
+          (res.threadTitle != null && res.threadTitle!.trim().isNotEmpty)
+              ? res.threadTitle!.trim()
+              : 'محادثة جديدة';
+      _threads.insert(
+        0,
+        ChatThreadModel(
+          id: tid,
+          userId: widget.user.id,
+          title: title,
+          messageCount: 2,
+          lastMessagePreview: preview,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        ),
+      );
+    }
+    if (_activeThreadId == null || _activeThreadId == fallbackThreadId) {
+      _activeThreadId = tid;
+    }
+  }
+
+  Future<void> _renameThreadDialog(ChatThreadModel thread) async {
+    final nextTitle = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameThreadDialog(initialTitle: thread.title),
+    );
+    if (nextTitle == null || nextTitle.isEmpty || nextTitle == thread.title || !mounted) {
+      return;
+    }
+    try {
+      final updated = await widget.apiClient.renameChatThread(
+        threadId: thread.id,
+        userId: widget.user.id,
+        title: nextTitle,
+      );
+      if (!mounted) return;
+      setState(() {
+        final idx = _threads.indexWhere((t) => t.id == thread.id);
+        if (idx >= 0) {
+          _threads[idx] = updated.id.isNotEmpty
+              ? updated
+              : _threads[idx].copyWith(title: nextTitle);
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تغيير الاسم.'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteThreadConfirmed(ChatThreadModel thread) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف المحادثة'),
+        content: Text(
+          'هل تريد حذف محادثة «${thread.title}»؟\n\nلن تتأثر باقي محادثاتك أو معلوماتك المحفوظة.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await widget.apiClient.deleteChatThread(
+        threadId: thread.id,
+        userId: widget.user.id,
+      );
+      if (!mounted) return;
+      final wasActive = _activeThreadId == thread.id;
+      setState(() {
+        _threads.removeWhere((t) => t.id == thread.id);
+        if (wasActive) {
+          _activeThreadId = _threads.isNotEmpty ? _threads.first.id : null;
+          _messages.clear();
+          _activeCrisisCard = null;
+        }
+      });
+      if (wasActive && _activeThreadId != null) {
+        await _selectThread(_activeThreadId!);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر حذف المحادثة.'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _openThreadsSheet() async {
+    final p = AppTheme.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surfaceElevated,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: (MediaQuery.sizeOf(ctx).height * 0.68).clamp(320.0, 560.0),
+          child: _ChatTopicsSidebarPanel(
+            threads: _threads,
+            activeThreadId: _activeThreadId,
+            creatingThread: _creatingThread,
+            onNewChat: () {
+              Navigator.of(ctx).pop();
+              _createNewChatThread();
+            },
+            onSelectThread: (tid) {
+              Navigator.of(ctx).pop();
+              _selectThread(tid);
+            },
+            onRenameThread: (t) {
+              Navigator.of(ctx).pop();
+              _renameThreadDialog(t);
+            },
+            onDeleteThread: (t) {
+              Navigator.of(ctx).pop();
+              _deleteThreadConfirmed(t);
+            },
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _setBaselineRole(String nextRole) async {
@@ -331,11 +687,23 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (confirm != true || !mounted) return;
     try {
-      await widget.apiClient.clearMessages(widget.user.id);
+      await widget.apiClient.clearMessages(
+        widget.user.id,
+        threadId: _activeThreadId,
+      );
       if (mounted) {
         setState(() {
           _messages.clear();
           _activeCrisisCard = null;
+          if (_activeThreadId != null) {
+            final idx = _threads.indexWhere((t) => t.id == _activeThreadId);
+            if (idx >= 0) {
+              _threads[idx] = _threads[idx].copyWith(
+                messageCount: 0,
+                lastMessagePreview: '',
+              );
+            }
+          }
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('تم حذف المحادثة بنجاح.')),
@@ -672,7 +1040,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (!kIsWeb) {
+    if (!_canSpeakAudio) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('الاستماع الصوتي متاح حالياً في نسخة الويب 🌐'),
@@ -696,11 +1064,36 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       );
       if (playRes == 'OK') {
-        setState(() => _speakingMsgId = msg.id);
+        setState(() {
+          _loadingVoiceMsgId = null;
+          _speakingMsgId = msg.id;
+        });
         return;
       }
     }
 
+    // Play immediately with local pre-warmed speech engine so zero HTTP stall blocks the click.
+    final lang = widget.user.locale.startsWith('ar') ? 'ar-EG' : 'en-US';
+    final instantRes = _speakTextAdapter(
+      msg.content,
+      preferredLang: lang,
+      voiceGender: _voiceGender,
+      onEnded: () {
+        if (mounted && _speakingMsgId == msg.id) {
+          setState(() => _speakingMsgId = null);
+        }
+      },
+    );
+    if (instantRes == 'OK') {
+      setState(() {
+        _loadingVoiceMsgId = null;
+        _speakingMsgId = msg.id;
+      });
+      unawaited(_prefetchTts(msg, gender: _voiceGender));
+      return;
+    }
+
+    // Fall back to neural TTS synthesis only if instant browser speech is unavailable.
     setState(() {
       _loadingVoiceMsgId = msg.id;
       _speakingMsgId = null;
@@ -737,26 +1130,15 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
     } catch (_) {
-      // Seamlessly fall back to browser Web Speech with matching gender tuning
+      // Fall through to report unavailable speech below.
     }
 
     if (!mounted || _loadingVoiceMsgId != msg.id) return;
-    final lang = widget.user.locale.startsWith('ar') ? 'ar-EG' : 'en-US';
-    final res = speakText(
-      msg.content,
-      preferredLang: lang,
-      voiceGender: _voiceGender,
-      onEnded: () {
-        if (mounted && _speakingMsgId == msg.id) {
-          setState(() => _speakingMsgId = null);
-        }
-      },
-    );
     setState(() {
       _loadingVoiceMsgId = null;
-      _speakingMsgId = res == 'OK' ? msg.id : null;
+      _speakingMsgId = null;
     });
-    if (res != 'OK' && mounted) {
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('تعذر تشغيل النطق الصوتي في هذا المتصفح.')),
       );
@@ -779,6 +1161,7 @@ class _ChatScreenState extends State<ChatScreen> {
         'c-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
 
     if (_sending) {
+      final queuedThreadId = _activeThreadId;
       setState(() {
         _pendingImageBase64 = null;
         _pendingImageMimeType = null;
@@ -792,6 +1175,7 @@ class _ChatScreenState extends State<ChatScreen> {
             imageBytes: imageBytes,
             voiceAudio: voiceAudio,
             clientRequestId: clientReqId,
+            threadId: queuedThreadId,
           ),
         );
       });
@@ -806,6 +1190,7 @@ class _ChatScreenState extends State<ChatScreen> {
         imageBytes: imageBytes,
         voiceAudio: voiceAudio,
         clientRequestId: clientReqId,
+        threadId: _activeThreadId,
       ),
     );
   }
@@ -816,6 +1201,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final imageMime = item.imageMime ?? 'image/jpeg';
     final imageBytes = item.imageBytes;
     final voiceAudio = item.voiceAudio;
+    final targetThreadId = item.threadId ?? _activeThreadId;
 
     final userMsgId = 'local-${DateTime.now().millisecondsSinceEpoch}-${_reqSeq++}';
     setState(() {
@@ -861,15 +1247,21 @@ class _ChatScreenState extends State<ChatScreen> {
           await for (final ev in widget.apiClient.streamChat(
             userId: widget.user.id,
             message: text,
+            threadId: targetThreadId,
             isIncognito: _incognito,
             notificationsReady: _hasNotificationChannel,
             clientRequestId: item.clientRequestId,
             cancelToken: cancelToken,
           )) {
             if (!mounted || cancelToken.isCancelled) break;
+            final stillViewingTarget =
+                _activeThreadId == null ||
+                targetThreadId == null ||
+                _activeThreadId == targetThreadId;
             if (ev.type == 'delta' && (ev.textChunk ?? '').isNotEmpty) {
               buf.write(ev.textChunk);
               final nowMs = DateTime.now().millisecondsSinceEpoch;
+              if (!stillViewingTarget) continue;
               if (streamMsgId == null) {
                 _stopWaitingTimers();
                 streamMsgId = 'stream-$nowMs';
@@ -921,6 +1313,7 @@ class _ChatScreenState extends State<ChatScreen> {
       res ??= await widget.apiClient.sendChat(
         userId: widget.user.id,
         message: text,
+        threadId: targetThreadId,
         isIncognito: _incognito,
         notificationsReady: _hasNotificationChannel,
         clientRequestId: item.clientRequestId,
@@ -970,7 +1363,21 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           );
         }
+        ChatMessageModel? replyForPrefetch;
         setState(() {
+          _upsertThreadFromTurn(
+            finalRes,
+            fallbackThreadId: targetThreadId,
+            userPrompt: text,
+            replyText: finalRes.reply,
+          );
+          final resolvedTid = finalRes.threadId ?? targetThreadId;
+          final viewingThisThread =
+              _activeThreadId == null ||
+              resolvedTid == null ||
+              _activeThreadId == resolvedTid;
+          if (!viewingThisThread) return;
+
           final userIdx = _messages.indexWhere((m) => m.id == userMsgId);
           if (userIdx >= 0) {
             _messages[userIdx] = _messages[userIdx].copyWith(
@@ -1003,6 +1410,7 @@ class _ChatScreenState extends State<ChatScreen> {
             recurrenceDraft: finalRes.recurrenceDraft,
             preferenceSuggestion: finalRes.preferenceSuggestion,
           );
+          replyForPrefetch = persistedMsg;
           if (streamMsgId != null) {
             final idx = _messages.indexWhere((m) => m.id == streamMsgId);
             if (idx >= 0) {
@@ -1014,6 +1422,9 @@ class _ChatScreenState extends State<ChatScreen> {
             _messages.add(persistedMsg);
           }
         });
+        if (replyForPrefetch != null) {
+          unawaited(_prefetchTts(replyForPrefetch!, gender: _voiceGender));
+        }
         _scrollToBottom();
         if (!_firstChatTracked) {
           _firstChatTracked = true;
@@ -1784,6 +2195,51 @@ class _ChatScreenState extends State<ChatScreen> {
     final bubbleMaxWidth =
         screenW >= 860 ? 520.0 : (screenW * 0.80).clamp(240.0, 480.0);
 
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showDesktopSidebar = constraints.maxWidth >= 860;
+        return Row(
+          children: [
+            if (showDesktopSidebar && _sidebarOpen)
+              Container(
+                width: 256,
+                decoration: BoxDecoration(
+                  color: p.surfaceElevated.withValues(alpha: p.isDark ? 0.88 : 0.94),
+                  border: Border(
+                    left: BorderSide(color: p.borderSubtle),
+                  ),
+                ),
+                child: _ChatTopicsSidebarPanel(
+                  threads: _threads,
+                  activeThreadId: _activeThreadId,
+                  creatingThread: _creatingThread,
+                  onNewChat: _createNewChatThread,
+                  onSelectThread: _selectThread,
+                  onRenameThread: _renameThreadDialog,
+                  onDeleteThread: _deleteThreadConfirmed,
+                ),
+              ),
+            Expanded(
+              child: _buildChatCanvas(
+                p,
+                screenW,
+                bubbleMaxWidth,
+                showDesktopSidebar: showDesktopSidebar,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildChatCanvas(
+    AppPalette p,
+    double screenW,
+    double bubbleMaxWidth, {
+    required bool showDesktopSidebar,
+  }) {
+    final currentThread = _activeThread;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: p.canvasBg.withValues(alpha: p.isDark ? 0.52 : 0.42),
@@ -1804,9 +2260,25 @@ class _ChatScreenState extends State<ChatScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
                       child: Row(
                         children: [
+                          if (showDesktopSidebar) ...[
+                            IconButton(
+                              onPressed: () =>
+                                  setState(() => _sidebarOpen = !_sidebarOpen),
+                              tooltip: _sidebarOpen
+                                  ? 'إخفاء قائمة المحادثات'
+                                  : 'عرض قائمة المحادثات',
+                              icon: Icon(
+                                Icons.view_sidebar_outlined,
+                                size: 20,
+                                color: p.textMuted,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
                           AiCompanionOrb(size: 38, roastingMode: _isRoasting),
                           const SizedBox(width: 10),
                           Expanded(
@@ -1829,7 +2301,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                       ? 'الوضع المتخفي مفعّل (بدون حفظ)'
                                       : _isRoasting
                                           ? 'وضع العصبي 🔥 شغّال'
-                                          : 'ما أول إنجاز نبدأ به اليوم؟',
+                                          : currentThread != null &&
+                                                  currentThread.title.isNotEmpty
+                                              ? 'الموضوع: ${currentThread.title}'
+                                              : 'ما أول إنجاز نبدأ به اليوم؟',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -1874,6 +2349,88 @@ class _ChatScreenState extends State<ChatScreen> {
                         ],
                       ),
                     ),
+                    if (!showDesktopSidebar || !_sidebarOpen)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: showDesktopSidebar
+                                    ? () => setState(() => _sidebarOpen = true)
+                                    : _openThreadsSheet,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: p.cardSurface,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: p.borderSubtle),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.forum_outlined,
+                                        size: 15,
+                                        color: p.primary,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          currentThread != null &&
+                                                  currentThread.title.isNotEmpty
+                                              ? currentThread.title
+                                              : 'المحادثات (${_threads.length})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: p.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 17,
+                                        color: p.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              onPressed:
+                                  _creatingThread ? null : _createNewChatThread,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.primary,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: const Icon(Icons.add_rounded, size: 16),
+                              label: const Text(
+                                'جديدة',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                       child: SizedBox(
@@ -3957,4 +4514,277 @@ String buildCoherentReplyPreview(String raw) {
     }
   }
   return preview;
+}
+
+class _ChatTopicsSidebarPanel extends StatelessWidget {
+  final List<ChatThreadModel> threads;
+  final String? activeThreadId;
+  final bool creatingThread;
+  final VoidCallback onNewChat;
+  final void Function(String threadId) onSelectThread;
+  final void Function(ChatThreadModel thread) onRenameThread;
+  final void Function(ChatThreadModel thread) onDeleteThread;
+
+  const _ChatTopicsSidebarPanel({
+    required this.threads,
+    required this.activeThreadId,
+    required this.creatingThread,
+    required this.onNewChat,
+    required this.onSelectThread,
+    required this.onRenameThread,
+    required this.onDeleteThread,
+  });
+
+  String _relativeArabicTime(String iso) {
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return '';
+    final diff = DateTime.now().difference(dt);
+    if (diff.inSeconds < 60) return 'الآن';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} د';
+    if (diff.inHours < 24) return '${diff.inHours} س';
+    if (diff.inDays < 30) return '${diff.inDays} ي';
+    return '${dt.day}/${dt.month}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: OutlinedButton.icon(
+            onPressed: creatingThread ? null : onNewChat,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: p.textPrimary,
+              backgroundColor: p.cardSurface,
+              side: BorderSide(color: p.borderSubtle),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              alignment: AlignmentDirectional.centerStart,
+            ),
+            icon: creatingThread
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(Icons.add_rounded, size: 18, color: p.primary),
+            label: const Text(
+              'محادثة جديدة',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'المواضيع والمحادثات',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.textMuted,
+                  ),
+                ),
+              ),
+              if (threads.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '${threads.length}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: p.textMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Divider(height: 1, color: p.borderSubtle),
+        Expanded(
+          child: threads.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Text(
+                      'ابدأ محادثة وسننظّم كل موضوع في شات مستقل تلقائياً ✨',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: p.textMuted,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  itemCount: threads.length,
+                  itemBuilder: (ctx, i) {
+                    final t = threads[i];
+                    final isActive = t.id == activeThreadId;
+                    final rel = _relativeArabicTime(t.updatedAt);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Material(
+                        color: isActive
+                            ? p.primary.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => onSelectThread(t.id),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: isActive
+                                  ? Border.all(
+                                      color: p.primary.withValues(alpha: 0.45),
+                                    )
+                                  : null,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        t.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: isActive
+                                              ? FontWeight.w800
+                                              : FontWeight.w600,
+                                          color: isActive
+                                              ? p.textPrimary
+                                              : p.textMuted,
+                                        ),
+                                      ),
+                                      if (t.lastMessagePreview.isNotEmpty) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          t.lastMessagePreview,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: p.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                if (rel.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    rel,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: p.textMuted,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                                PopupMenuButton<String>(
+                                  tooltip: 'خيارات المحادثة',
+                                  padding: EdgeInsets.zero,
+                                  icon: Icon(
+                                    Icons.more_horiz_rounded,
+                                    size: 16,
+                                    color: p.textMuted,
+                                  ),
+                                  onSelected: (val) {
+                                    if (val == 'rename') {
+                                      onRenameThread(t);
+                                    } else if (val == 'delete') {
+                                      onDeleteThread(t);
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'rename',
+                                      child: Text('تعديل الاسم'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('حذف'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RenameThreadDialog extends StatefulWidget {
+  final String initialTitle;
+
+  const _RenameThreadDialog({required this.initialTitle});
+
+  @override
+  State<_RenameThreadDialog> createState() => _RenameThreadDialogState();
+}
+
+class _RenameThreadDialogState extends State<_RenameThreadDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.initialTitle);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('تغيير اسم المحادثة'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 70,
+        decoration: const InputDecoration(
+          labelText: 'عنوان الموضوع',
+          hintText: 'مثال: خطة المذاكرة، تمرين الجيم...',
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: const Text('حفظ'),
+        ),
+      ],
+    );
+  }
 }

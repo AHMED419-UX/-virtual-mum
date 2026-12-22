@@ -177,6 +177,18 @@
     }
   };
 
+  // Pre-warm Web Speech API voices so the first "استمع للرد" click speaks immediately.
+  try {
+    if ('speechSynthesis' in window && window.speechSynthesis.getVoices) {
+      window.speechSynthesis.getVoices();
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', function() {
+          try { window.speechSynthesis.getVoices(); } catch (e) {}
+        });
+      }
+    }
+  } catch (e) {}
+
   window.vmSpeakText = function(text, preferredLang, voiceGender, onEndedCb) {
     try {
       if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
@@ -222,7 +234,10 @@
   window.vmStopSpeaking = function() {
     releaseAudioEl();
     try {
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      if ('speechSynthesis' in window &&
+          (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+        window.speechSynthesis.cancel();
+      }
     } catch (e) {}
   };
 

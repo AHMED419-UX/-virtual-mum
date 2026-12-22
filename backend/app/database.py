@@ -335,9 +335,19 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS chat_threads (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL DEFAULT 'محادثة جديدة',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        thread_id TEXT,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
         media_type TEXT,
@@ -768,6 +778,7 @@ class Database:
             ("reminders", "recurrence_series_id", "TEXT"),
             ("reminders", "recurrence_paused", "INTEGER NOT NULL DEFAULT 0"),
             ("daily_plan_items", "item_status", "TEXT NOT NULL DEFAULT 'unscheduled'"),
+            ("messages", "thread_id", "TEXT"),
         )
         if self._is_postgres:
             existing_cols: set[tuple[str, str]] = {
@@ -801,6 +812,12 @@ class Database:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_funnel_events_name ON funnel_events(event_name, created_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_user_thread ON messages(user_id, thread_id, created_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_threads_user ON chat_threads(user_id, updated_at)"
         )
 
     @staticmethod
@@ -1502,6 +1519,185 @@ class Database:
             cur = conn.execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
             return cur.rowcount
 
+    # --- Chat Threads & Messages ---
+    _PLACEHOLDER_THREAD_TITLES: tuple[str, ...] = ("محادثة جديدة", "محادثة عامة", "المحادثة الرئيسية")
+
+    def create_chat_thread(
+        self, user_id: str, title: str = "محادثة جديدة"
+    ) -> dict[str, Any]:
+        thread_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        clean_title = (title or "").strip()[:80] or "محادثة جديدة"
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_threads (id, user_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (thread_id, user_id, clean_title, now, now),
+            )
+        return {
+            "id": thread_id,
+            "user_id": user_id,
+            "title": clean_title,
+            "message_count": 0,
+            "last_message_preview": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def get_chat_thread(self, thread_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_threads WHERE id = ?", (thread_id,)
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": str(row["id"]),
+            "user_id": str(row["user_id"]),
+            "title": str(row["title"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def update_chat_thread(
+        self, thread_id: str, *, title: str
+    ) -> dict[str, Any] | None:
+        clean_title = (title or "").strip()[:80]
+        if not clean_title:
+            return self.get_chat_thread(thread_id)
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ?",
+                (clean_title, now, thread_id),
+            )
+        return self.get_chat_thread(thread_id)
+
+    def delete_chat_thread(self, thread_id: str) -> bool:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
+            cur = conn.execute("DELETE FROM chat_threads WHERE id = ?", (thread_id,))
+            return cur.rowcount > 0
+
+    def ensure_default_thread_for_user(
+        self, user_id: str, *, fallback_title: str = "المحادثة الرئيسية"
+    ) -> dict[str, Any]:
+        """Attach any pre-existing messages without thread_id to a clean default thread."""
+        with self._conn() as conn:
+            threads = conn.execute(
+                "SELECT * FROM chat_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (user_id,),
+            ).fetchall()
+            orphan_row = conn.execute(
+                "SELECT id, content, created_at FROM messages WHERE user_id = ? AND thread_id IS NULL ORDER BY created_at ASC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if threads:
+                top = dict(threads[0])
+                if orphan_row:
+                    conn.execute(
+                        "UPDATE messages SET thread_id = ? WHERE user_id = ? AND thread_id IS NULL",
+                        (top["id"], user_id),
+                    )
+                return {
+                    "id": str(top["id"]),
+                    "user_id": str(top["user_id"]),
+                    "title": str(top["title"]),
+                    "created_at": str(top["created_at"]),
+                    "updated_at": str(top["updated_at"]),
+                }
+            if orphan_row:
+                now = utc_now_iso()
+                created = str(orphan_row["created_at"] or now)
+                tid = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO chat_threads (id, user_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (tid, user_id, fallback_title, created, now),
+                )
+                conn.execute(
+                    "UPDATE messages SET thread_id = ? WHERE user_id = ? AND thread_id IS NULL",
+                    (tid, user_id),
+                )
+                return {
+                    "id": tid,
+                    "user_id": user_id,
+                    "title": fallback_title,
+                    "created_at": created,
+                    "updated_at": now,
+                }
+        return self.create_chat_thread(user_id, title=fallback_title)
+
+    def touch_chat_thread(
+        self, thread_id: str, *, auto_title: str | None = None
+    ) -> dict[str, Any] | None:
+        th = self.get_chat_thread(thread_id)
+        if not th:
+            return None
+        now = utc_now_iso()
+        next_title = th["title"]
+        if (
+            auto_title
+            and auto_title.strip()
+            and th["title"] in self._PLACEHOLDER_THREAD_TITLES
+        ):
+            next_title = auto_title.strip()[:80]
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ?",
+                (next_title, now, thread_id),
+            )
+        th["title"] = next_title
+        th["updated_at"] = now
+        return th
+
+    def list_chat_threads(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            orphan_cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM messages WHERE user_id = ? AND thread_id IS NULL",
+                (user_id,),
+            ).fetchone()
+            if orphan_cnt and int(orphan_cnt["c"]) > 0:
+                self.ensure_default_thread_for_user(user_id)
+            rows = conn.execute(
+                """
+                SELECT
+                    t.id,
+                    t.user_id,
+                    t.title,
+                    t.created_at,
+                    t.updated_at,
+                    (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count,
+                    (
+                        SELECT m2.content
+                        FROM messages m2
+                        WHERE m2.thread_id = t.id
+                        ORDER BY m2.created_at DESC
+                        LIMIT 1
+                    ) AS last_message_preview
+                FROM chat_threads t
+                WHERE t.user_id = ?
+                ORDER BY t.updated_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "user_id": str(r["user_id"]),
+                "title": str(r["title"]),
+                "message_count": int(r["message_count"] or 0),
+                "last_message_preview": r["last_message_preview"],
+                "created_at": str(r["created_at"]),
+                "updated_at": str(r["updated_at"]),
+            }
+            for r in rows
+        ]
+
     # --- Messages ---
     def add_message(
         self,
@@ -1510,20 +1706,22 @@ class Database:
         content: str,
         media_type: str | None = None,
         is_incognito: bool = False,
+        thread_id: str | None = None,
     ) -> dict[str, Any]:
         msg_id = str(uuid.uuid4())
         now = utc_now_iso()
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO messages (id, user_id, role, content, media_type, is_incognito, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (id, user_id, thread_id, role, content, media_type, is_incognito, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (msg_id, user_id, role, content, media_type, int(is_incognito), now),
+                (msg_id, user_id, thread_id, role, content, media_type, int(is_incognito), now),
             )
         return {
             "id": msg_id,
             "user_id": user_id,
+            "thread_id": thread_id,
             "role": role,
             "content": content,
             "media_type": media_type,
@@ -1532,20 +1730,30 @@ class Database:
         }
 
     def list_recent_messages(
-        self, user_id: str, limit: int = 12, include_incognito: bool = False
+        self,
+        user_id: str,
+        limit: int = 12,
+        include_incognito: bool = False,
+        thread_id: str | None = None,
     ) -> list[dict[str, Any]]:
         query = """
             SELECT * FROM messages
             WHERE user_id = ?
         """
+        params: list[Any] = [user_id]
+        if thread_id:
+            query += " AND thread_id = ?"
+            params.append(thread_id)
         if not include_incognito:
             query += " AND is_incognito = 0"
         query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
         with self._conn() as conn:
-            rows = conn.execute(query, (user_id, limit)).fetchall()
+            rows = conn.execute(query, tuple(params)).fetchall()
         items = [
             {
                 "id": r["id"],
+                "thread_id": r["thread_id"] if "thread_id" in r.keys() else None,
                 "role": r["role"],
                 "content": r["content"],
                 "media_type": r["media_type"],
@@ -1564,19 +1772,30 @@ class Database:
         recent_limit: int = 10,
         total_limit: int = 30,
         include_incognito: bool = False,
+        thread_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return (older_messages, recent_messages) chronologically for structured context."""
         all_msgs = self.list_recent_messages(
-            user_id, limit=max(recent_limit, total_limit), include_incognito=include_incognito
+            user_id,
+            limit=max(recent_limit, total_limit),
+            include_incognito=include_incognito,
+            thread_id=thread_id,
         )
         if len(all_msgs) <= recent_limit:
             return [], all_msgs
         split_at = len(all_msgs) - recent_limit
         return all_msgs[:split_at], all_msgs[split_at:]
 
-    def clear_messages(self, user_id: str) -> int:
+    def clear_messages(self, user_id: str, thread_id: str | None = None) -> int:
         with self._conn() as conn:
+            if thread_id:
+                cur = conn.execute(
+                    "DELETE FROM messages WHERE user_id = ? AND thread_id = ?",
+                    (user_id, thread_id),
+                )
+                return cur.rowcount
             cur = conn.execute("DELETE FROM messages WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM chat_threads WHERE user_id = ?", (user_id,))
             return cur.rowcount
 
     # --- Reminders (Done / Pass / Snooze) ---
@@ -2867,6 +3086,7 @@ class Database:
             "persona": self.get_persona(user_id),
             "memories": self.list_memories(user_id),
             "reminders": self.list_reminders(user_id),
+            "chat_threads": self.list_chat_threads(user_id),
             "messages": self.list_recent_messages(
                 user_id, limit=200, include_incognito=True
             ),

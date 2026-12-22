@@ -1242,3 +1242,52 @@ class PreferenceSuggestionModel {
     );
   }
 }
+
+class ChatThreadModel {
+  final String id;
+  final String userId;
+  final String title;
+  final int messageCount;
+  final String lastMessagePreview;
+  final String createdAt;
+  final String updatedAt;
+
+  const ChatThreadModel({
+    required this.id,
+    required this.userId,
+    required this.title,
+    this.messageCount = 0,
+    this.lastMessagePreview = '',
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+
+  factory ChatThreadModel.fromJson(Map<String, dynamic> json) {
+    return ChatThreadModel(
+      id: (json['id'] as String?) ?? '',
+      userId: (json['user_id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? 'محادثة جديدة',
+      messageCount: (json['message_count'] as num?)?.toInt() ?? 0,
+      lastMessagePreview: (json['last_message_preview'] as String?) ?? '',
+      createdAt: (json['created_at'] as String?) ?? '',
+      updatedAt: (json['updated_at'] as String?) ?? '',
+    );
+  }
+
+  ChatThreadModel copyWith({
+    String? title,
+    int? messageCount,
+    String? lastMessagePreview,
+    String? updatedAt,
+  }) {
+    return ChatThreadModel(
+      id: id,
+      userId: userId,
+      title: title ?? this.title,
+      messageCount: messageCount ?? this.messageCount,
+      lastMessagePreview: lastMessagePreview ?? this.lastMessagePreview,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}

@@ -2666,4 +2666,382 @@ void main() {
       semHandle.dispose();
     },
   );
+
+  testWidgets(
+    'Instant voice playback starts immediately without waiting on slow neural TTS',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var ttsCallCount = 0;
+      final spokenTexts = <String>[];
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/chat-threads')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'threads': [
+                    {
+                      'id': 'thr-v1',
+                      'user_id': 'u-voice',
+                      'title': 'مذاكرة الفيزياء',
+                      'message_count': 2,
+                      'last_message_preview': 'ابدأ بخطوة صغيرة.',
+                      'updated_at': DateTime.now().toUtc().toIso8601String(),
+                    },
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/messages')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'messages': [
+                    {
+                      'id': 'm-ai-1',
+                      'role': 'assistant',
+                      'content': 'ابدأ دلوقتي بحل مسألة واحدة سهلة.',
+                      'is_incognito': false,
+                      'created_at': DateTime.now().toUtc().toIso8601String(),
+                    },
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/tts')) {
+            ttsCallCount++;
+            await Future<void>.delayed(const Duration(seconds: 3));
+            return http.Response('{"audio_base64":"","mime_type":"audio/wav"}', 200);
+          }
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-voice',
+        'display_name': 'كريم',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'male',
+        'voice_gender': 'female',
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                onRemindersOrMemoriesUpdated: () {},
+                speakTextOverride: (
+                  text, {
+                  preferredLang,
+                  voiceGender = 'female',
+                  onEnded,
+                }) {
+                  spokenTexts.add(text);
+                  return 'OK';
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('استمع للرد (بنت)'), findsOneWidget);
+      await tester.tap(find.text('استمع للرد (بنت)'));
+      // Only a single frame pump: audio must begin immediately with ZERO waiting spinner!
+      await tester.pump();
+
+      expect(spokenTexts.length, 1);
+      expect(spokenTexts.first, contains('ابدأ دلوقتي'));
+      expect(ttsCallCount, 0);
+      expect(find.text('جاري تحضير الصوت...'), findsNothing);
+      expect(find.text('إيقاف الصوت'), findsOneWidget);
+
+      await tester.tap(find.text('إيقاف الصوت'));
+      await tester.pump();
+      expect(find.text('استمع للرد (بنت)'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Multi-chat topics sidebar creates, isolates, auto-titles, renames, deletes threads and fits 390x844 mobile cleanly',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final threadsStore = <Map<String, dynamic>>[
+        {
+          'id': 'thr-phy',
+          'user_id': 'u-threads',
+          'title': 'مذاكرة الفيزياء',
+          'message_count': 2,
+          'last_message_preview': 'مراجعة الفصل التاني',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+        {
+          'id': 'thr-gym',
+          'user_id': 'u-threads',
+          'title': 'خطة التمرين والأكل',
+          'message_count': 2,
+          'last_message_preview': 'تمرين صدر وكتف النهارده',
+          'updated_at': DateTime.now()
+              .toUtc()
+              .subtract(const Duration(hours: 3))
+              .toIso8601String(),
+        },
+      ];
+      final messagesByThread = <String, List<Map<String, dynamic>>>{
+        'thr-phy': [
+          {
+            'id': 'mp1',
+            'role': 'user',
+            'content': 'عايز أراجع قانون أوم',
+            'is_incognito': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+          {
+            'id': 'mp2',
+            'role': 'assistant',
+            'content': 'رسالة الفيزياء المعزولة.',
+            'is_incognito': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+        ],
+        'thr-gym': [
+          {
+            'id': 'mg1',
+            'role': 'user',
+            'content': 'تمرين النهارده إيه؟',
+            'is_incognito': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+          {
+            'id': 'mg2',
+            'role': 'assistant',
+            'content': 'رسالة التمرين المعزولة.',
+            'is_incognito': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+        ],
+      };
+
+      var nextSeq = 1;
+      String? lastChatThreadId;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          final method = req.method;
+          if (path.endsWith('/chat-threads') && method == 'GET') {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'threads': threadsStore})),
+              200,
+            );
+          }
+          if (path.endsWith('/chat/threads') && method == 'POST') {
+            final newId = 'thr-new-${nextSeq++}';
+            final thread = {
+              'id': newId,
+              'user_id': 'u-threads',
+              'title': 'محادثة جديدة',
+              'message_count': 0,
+              'last_message_preview': '',
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            };
+            threadsStore.insert(0, thread);
+            messagesByThread[newId] = [];
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'thread': thread})),
+              200,
+            );
+          }
+          if (path.contains('/chat/threads/') && method == 'PATCH') {
+            final tid = path.split('/').last;
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            final idx = threadsStore.indexWhere((t) => t['id'] == tid);
+            if (idx >= 0) {
+              threadsStore[idx]['title'] = body['title'];
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'thread': threadsStore[idx]})),
+                200,
+              );
+            }
+          }
+          if (path.contains('/chat/threads/') && method == 'DELETE') {
+            final tid = path.split('/').last;
+            threadsStore.removeWhere((t) => t['id'] == tid);
+            messagesByThread.remove(tid);
+            return http.Response('{"ok": true}', 200);
+          }
+          if (path.endsWith('/messages') && method == 'GET') {
+            final tid = req.url.queryParameters['thread_id'] ?? 'thr-phy';
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({'messages': messagesByThread[tid] ?? const []}),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/chat/stream')) {
+            return http.Response('{"detail": "fallback"}', 501);
+          }
+          if (path.endsWith('/chat') && method == 'POST') {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            final tid = (body['thread_id'] as String?) ?? 'thr-phy';
+            lastChatThreadId = tid;
+            const autoTitle = 'خطة حفظ القرآن';
+            final idx = threadsStore.indexWhere((t) => t['id'] == tid);
+            if (idx >= 0) {
+              threadsStore[idx]['title'] = autoTitle;
+            }
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'reply': 'ممتاز! نبدأ بنص صفحة النهارده.',
+                  'is_incognito': false,
+                  'thread_id': tid,
+                  'thread_title': autoTitle,
+                  'created_reminders': [],
+                  'saved_memories': [],
+                  'persona_traits': {},
+                  'retrieved_memory_count': 0,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-threads',
+        'display_name': 'سيف',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'male',
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Desktop sidebar renders both topics + shows isolated Physics messages.
+      expect(find.text('محادثة جديدة'), findsOneWidget);
+      expect(find.text('مذاكرة الفيزياء'), findsOneWidget);
+      expect(find.text('خطة التمرين والأكل'), findsOneWidget);
+      expect(
+        find.text('رسالة الفيزياء المعزولة.', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('رسالة التمرين المعزولة.', findRichText: true),
+        findsNothing,
+      );
+
+      // Switch to Gym thread -> isolated messages swap cleanly.
+      await tester.tap(find.text('خطة التمرين والأكل'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('رسالة التمرين المعزولة.', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('رسالة الفيزياء المعزولة.', findRichText: true),
+        findsNothing,
+      );
+
+      // Create new topic chat and send a message -> thread gets auto-titled in sidebar.
+      await tester.tap(find.text('محادثة جديدة'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('رسالة التمرين المعزولة.', findRichText: true),
+        findsNothing,
+      );
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'عايز خطة حفظ القرآن',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(lastChatThreadId, 'thr-new-1');
+      expect(find.text('خطة حفظ القرآن'), findsOneWidget);
+      expect(
+        find.text('ممتاز! نبدأ بنص صفحة النهارده.', findRichText: true),
+        findsOneWidget,
+      );
+
+      // Rename first thread via overflow menu and confirm updated title renders.
+      await tester.tap(find.byTooltip('خيارات المحادثة').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تعديل الاسم'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'عنوان الموضوع'),
+        'حفظ الجزء الثلاثين',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'حفظ'));
+      await tester.pumpAndSettle();
+      expect(find.text('حفظ الجزء الثلاثين'), findsOneWidget);
+
+      // Delete the renamed thread via overflow menu and confirm fallback to next thread.
+      await tester.tap(find.byTooltip('خيارات المحادثة').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('حذف'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'حذف'));
+      await tester.pumpAndSettle();
+      expect(find.text('حفظ الجزء الثلاثين'), findsNothing);
+      expect(find.text('مذاكرة الفيزياء'), findsOneWidget);
+
+      // Resize to narrow Mobile 390x844 -> header compact bar fits with zero overflow.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('جديدة'), findsOneWidget);
+
+      // Open Mobile bottom sheet topic switcher.
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('المواضيع والمحادثات'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
