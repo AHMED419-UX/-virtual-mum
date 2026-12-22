@@ -96,27 +96,11 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
   }
 
   Future<void> _bootstrap() async {
-    if (widget.enableNotifications) {
-      // Initialize notifications in the background so startup & first frame aren't delayed
-      unawaited(
-        NotificationService.instance.init(
-          onAction: (reminderId, action) async {
-            try {
-              await _apiClient.reminderAction(
-                reminderId: reminderId,
-                action: action,
-              );
-            } catch (_) {}
-          },
-        ),
-      );
-    }
-
     try {
       final prefs = await SharedPreferences.getInstance();
       _themeController.loadFromPrefs(prefs);
-      // Remove any legacy persisted backend_url override cleanly
-      await prefs.remove('backend_url');
+      // Remove any legacy persisted backend_url override without blocking first frame
+      unawaited(prefs.remove('backend_url'));
 
       if (kIsWeb) {
         final googleToken = Uri.base.queryParameters['google_token'];
@@ -186,7 +170,7 @@ class _VirtualMumAppState extends State<VirtualMumApp> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('user_id', user.id);
-      await prefs.remove('backend_url');
+      unawaited(prefs.remove('backend_url'));
       if (_apiClient.sessionToken != null) {
         await prefs.setString('session_token', _apiClient.sessionToken!);
       }
@@ -295,6 +279,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   bool _enablingPush = false;
   String _cachedVapidKey = '';
   Timer? _dueCheckTimer;
+  Timer? _bootSyncTimer;
   late FocusSessionController _focusController;
 
   @override
@@ -314,7 +299,25 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
         _enforceTermsDialog();
       }
       if (widget.enableBackgroundSync) {
-        _syncPushAndCheckDue();
+        // Defer non-critical notification plugin init and VAPID/due polling slightly after first paint
+        unawaited(
+          NotificationService.instance.init(
+            onAction: (reminderId, action) async {
+              try {
+                await widget.apiClient.reminderAction(
+                  reminderId: reminderId,
+                  action: action,
+                );
+              } catch (_) {}
+            },
+          ),
+        );
+        _bootSyncTimer = Timer(
+          const Duration(milliseconds: 200),
+          () {
+            if (mounted) _syncPushAndCheckDue();
+          },
+        );
         _dueCheckTimer = Timer.periodic(
           const Duration(seconds: 45),
           (_) => _checkDueOnly(),
@@ -368,6 +371,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _bootSyncTimer?.cancel();
     _dueCheckTimer?.cancel();
     _focusController.dispose();
     _remindersRefresh.dispose();

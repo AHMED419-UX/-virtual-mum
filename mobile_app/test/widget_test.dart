@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -2381,6 +2382,288 @@ void main() {
       expect(find.text('تم الإرسال'), findsWidgets);
       expect(find.text('فشل الإرسال'), findsNothing);
       focusCtrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'Acceptance: Focus card keeps clean taskTitle, preserves 5m over 10m available, supports 5/10/25/custom, fails honestly, and has zero duplicate Semantics buttons',
+    (WidgetTester tester) async {
+      final semHandle = tester.ensureSemantics();
+
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final capturedFocusPayloads = <Map<String, dynamic>>[];
+      var failFocusStart = false;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/messages')) {
+            return http.Response('{"messages": []}', 200);
+          }
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          if (path.endsWith('/chat/stream')) {
+            return http.Response('{"detail": "use /chat fallback"}', 501);
+          }
+          if (path.endsWith('/chat')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'reply': 'ممتاز إنك قررت تبدأ! جهّزت لك خطوة صغيرة ومؤقت تحت.',
+                  'is_incognito': false,
+                  'detected_intent': 'focus_start',
+                  'structured_actions': [
+                    {
+                      'type': 'focus_start',
+                      'task': 'مراجعة فصل في الفيزياء',
+                      'task_title': 'مراجعة فصل في الفيزياء',
+                      'full_task_context':
+                          'ساعدني أبدأ مراجعة فصل في الفيزياء، عندي 10 دقايق ومش عارف أبدأ. عايز خطوة صغيرة وجلسة تركيز',
+                      'step_text': 'افتح الفصل واقرأ العناوين الرئيسية بس.',
+                      'duration': 5,
+                      'suggested_minutes': 5,
+                      'selected_minutes': 5,
+                      'available_minutes': 10,
+                      'label': 'ابدأ جلسة تركيز (5 د)',
+                      'status': 'ready',
+                    },
+                  ],
+                  'created_reminders': [],
+                  'saved_memories': [],
+                  'persona_traits': {},
+                  'retrieved_memory_count': 0,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/focus-sessions') && req.method == 'POST') {
+            if (failFocusStart) {
+              return http.Response('{"detail": "DB unavailable"}', 500);
+            }
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            capturedFocusPayloads.add(body);
+            final mins = (body['duration_minutes'] as int?) ?? 5;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'session': {
+                    'id': 'foc-acc-${capturedFocusPayloads.length}',
+                    'user_id': 'u-acc',
+                    'task_title': body['task_title'],
+                    'step_text': body['step_text'],
+                    'duration_minutes': mins,
+                    'remaining_seconds': mins * 60,
+                    'status': 'active',
+                    'started_at': DateTime.now().toUtc().toIso8601String(),
+                    'target_ends_at': DateTime.now()
+                        .toUtc()
+                        .add(Duration(minutes: mins))
+                        .toIso8601String(),
+                    'paused_total_seconds': 0,
+                    'source_type': 'chat',
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-acc',
+        'display_name': 'عمر',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'male',
+        'radar_opt_in': false,
+        'incognito_default': false,
+        'location_consent': false,
+        'created_at': '2026-12-22T10:00:00Z',
+      });
+
+      final focusCtrl = FocusSessionController(apiClient: api, userId: 'u-acc');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusCtrl,
+                notificationsEnabled: false,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      List<String> collectButtonLabels() {
+        SemanticsNode root = tester.getSemantics(find.byType(ChatScreen));
+        while (root.parent != null) {
+          root = root.parent!;
+        }
+        final labels = <String>[];
+        String findSubtreeTooltip(SemanticsNode n) {
+          final d = n.getSemanticsData();
+          if (d.tooltip.isNotEmpty) return d.tooltip;
+          var found = '';
+          n.visitChildren((c) {
+            if (found.isEmpty) found = findSubtreeTooltip(c);
+            return found.isEmpty;
+          });
+          return found;
+        }
+        void visit(SemanticsNode node, String inheritedTooltip) {
+          final data = node.getSemanticsData();
+          final effTooltip =
+              data.tooltip.isNotEmpty ? data.tooltip : inheritedTooltip;
+          if (data.flagsCollection.isButton) {
+            final t = effTooltip.isNotEmpty
+                ? effTooltip
+                : findSubtreeTooltip(node);
+            final name = (data.label.isNotEmpty ? data.label : t).trim();
+            labels.add(name);
+          }
+          node.visitChildren((child) {
+            visit(child, effTooltip);
+            return true;
+          });
+        }
+        visit(root, '');
+        return labels;
+      }
+
+      // 1. Pre-send Semantics check: ZERO duplicate button nodes & ZERO emoji in quick-chip names
+      final preButtons = collectButtonLabels();
+      expect(
+        preButtons.where((l) => l.contains('تخصيص المساعد')).length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(
+        preButtons.where((l) => l.contains('إخفاء الاقتراحات')).length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(
+        preButtons.where((l) => l == 'ساعدني أبدأ').length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(
+        preButtons.where((l) => l == 'شجعني على طريقتك').length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(preButtons.any((l) => l.contains('⚡') || l.contains('😂')), isFalse);
+      expect(
+        preButtons.where((l) => l == 'رفع صورة').length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(
+        preButtons.where((l) => l == 'تسجيل صوت').length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+      expect(
+        preButtons.where((l) => l == 'إرسال').length,
+        1,
+        reason: 'preButtons=$preButtons',
+      );
+
+      // 2. Send Physics request mentioning 10m available: keeps 5m default, clean taskTitle, no step duplication
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        'ساعدني أبدأ مراجعة فصل في الفيزياء، عندي 10 دقايق ومش عارف أبدأ. عايز خطوة صغيرة وجلسة تركيز',
+      );
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.text('المهمة: مراجعة فصل في الفيزياء'), findsOneWidget);
+      expect(find.text('الخطوة: افتح الفصل واقرأ العناوين الرئيسية بس.'), findsOneWidget);
+      expect(find.text('عندك 10 د متاحة، والخطوة المقترحة 5 د'), findsOneWidget);
+      expect(find.text('ابدأ جلسة تركيز (5 د)'), findsOneWidget);
+
+      // 3. Post-send Semantics check: ZERO outer bubble button wrapping & each card action appears ONCE
+      final postButtons = collectButtonLabels();
+      expect(
+        postButtons.where((l) => l.contains('ممتاز إنك قررت تبدأ')).length,
+        0,
+      );
+      expect(
+        postButtons.where((l) => l == 'ابدأ جلسة تركيز (5 د)').length,
+        1,
+      );
+      expect(
+        postButtons.where((l) => l == 'صغّر الخطوة').length,
+        1,
+      );
+      expect(
+        postButtons.where((l) => l == 'غيّر المهمة').length,
+        1,
+      );
+
+      // 4. Switch durations 5 -> 10 -> 25 -> custom 18 and verify Semantics + start label update cleanly
+      await tester.tap(find.text('10 د'));
+      await tester.pumpAndSettle();
+      expect(find.text('ابدأ جلسة تركيز (10 د)'), findsOneWidget);
+      expect(
+        find.text('المدة المختارة الآن 10 د (المقترحة كانت 5 د)'),
+        findsOneWidget,
+      );
+      expect(
+        collectButtonLabels().where((l) => l == 'ابدأ جلسة تركيز (10 د)').length,
+        1,
+      );
+
+      await tester.tap(find.text('25 د'));
+      await tester.pumpAndSettle();
+      expect(find.text('ابدأ جلسة تركيز (25 د)'), findsOneWidget);
+
+      await tester.tap(find.text('مخصصة'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'عدد الدقائق (من 2 إلى 90)'),
+        '18',
+      );
+      await tester.tap(find.text('تطبيق'));
+      await tester.pumpAndSettle();
+      expect(find.text('ابدأ جلسة تركيز (18 د)'), findsOneWidget);
+
+      // 5. Failed focus start shows honest status without opening timer sheet, then retry succeeds
+      failFocusStart = true;
+      await tester.tap(find.text('ابدأ جلسة تركيز (18 د)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('الحالة: تعذر البدء'), findsOneWidget);
+      expect(find.text('إيقاف مؤقت'), findsNothing);
+      expect(capturedFocusPayloads, isEmpty);
+
+      failFocusStart = false;
+      await tester.tap(find.text('ابدأ جلسة تركيز (18 د)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(capturedFocusPayloads.length, 1);
+      expect(capturedFocusPayloads.first['task_title'], 'مراجعة فصل في الفيزياء');
+      expect(capturedFocusPayloads.first['duration_minutes'], 18);
+      expect(find.text('مراجعة فصل في الفيزياء'), findsWidgets);
+      expect(find.text('إيقاف مؤقت'), findsOneWidget);
+      focusCtrl.dispose();
+      semHandle.dispose();
     },
   );
 }

@@ -303,42 +303,195 @@ _HELP_START_INTENT_RE = re.compile(
 
 _REDUNDANT_TIMER_Q_RE = re.compile(
     r"(?:\s*[،.\-–]?\s*(?:"
-    r"(?:تحب|تحبي|عايز|عايزة|تريد|ودك)\s*(?:أظبط|أعمل|نعمل|تبدأ|تبدأي|تفتح|تشغل|نبدأ|أبدأ)\s*(?:لك|لكِ|ليك|ليكي)?\s*(?:ال)?(?:مؤقت|جلسة(?:\s*تركيز)?|بها)?\s*[؟?]?"
+    r"(?:تحب|تحبي|عايز|عايزة|تريد|ودك)\s*(?:أظبط|أعمل|نعمل|تبدأ|تبدأي|تفتح|تشغل|نبدأ|أبدأ)\s*(?:لك|لكِ|ليك|ليكي)?\s*(?:ال)?(?:مؤقت|جلسة(?:\s*تركيز)?)\s*[؟?]?"
     r"|(?:ممكن|هل)\s*(?:أبدأ|تبدأ|تبدأي|تشغل|نشغل)\s*(?:ال)?(?:مؤقت|جلسة(?:\s*تركيز)?)\s*[؟?]"
-    r"|تحب\s*تبدأ(?:ي)?\s*(?:دلوقتي|بالمؤقت|الجلسة)?\s*[؟?]"
+    r"|تحب\s*تبدأ(?:ي)?\s*(?:دلوقتي\s*)?(?:بالمؤقت|الجلسة)\s*[؟?]"
     r"))+",
     re.IGNORECASE,
 )
 
 
-def _extract_focus_duration_minutes(text: str) -> int | None:
-    m = re.search(r"(\d{1,2})\s*(?:دقيقة|دقايق|دقائق|د\b|min)", text or "", re.IGNORECASE)
+_AVAILABLE_MINUTES_RE = re.compile(
+    r"(?:عندي|معايا|معاي|قدامي|فاضي(?:ة)?|وقتي(?:\s*المتاح)?|متاح(?:\s*(?:لي|لك))?)\s*(?:حوالي\s*)?(\d{1,2})\s*(?:دقيقة|دقايق|دقائق|د\b|min)",
+    re.IGNORECASE,
+)
+
+_AVAILABLE_HALF_HOUR_RE = re.compile(
+    r"(?:عندي|معايا|معاي|قدامي|متاح(?:\s*(?:لي|لك))?)\s*نص\s*ساعة",
+    re.IGNORECASE,
+)
+
+_REQUESTED_FOCUS_TIMER_RE = re.compile(
+    r"(?:(?:جلسة\s*تركيز|مؤقت(?:\s*تركيز)?|تايمر)\s*(?:لمدة|بـ|لـ)?\s*(\d{1,2})\s*(?:دقيقة|دقايق|دقائق|د\b|min)"
+    r"|(?<!عندي\s)(?<!معايا\s)(?<!قدامي\s)(?<!متاح\s)لمدة\s*(\d{1,2})\s*(?:دقيقة|دقايق|دقائق|د\b|min))",
+    re.IGNORECASE,
+)
+
+_UI_BUTTON_NARRATION_RE = re.compile(
+    r"(?:\s*[،.\-–]*\s*(?:الزرار|الزر)\s*(?:تحت|قدامك|أسفل)?\s*(?:جاهز|موجود)[^.\n]*[.!]?)+",
+    re.IGNORECASE,
+)
+
+
+def _extract_available_minutes(text: str) -> int | None:
+    m = _AVAILABLE_MINUTES_RE.search(text or "")
     if m:
         val = int(m.group(1))
-        if 2 <= val <= 90:
+        if 2 <= val <= 180:
             return val
-    if re.search(r"دقيقتين|دقيقتان", text or ""):
-        return 2
-    if re.search(r"نص\s*ساعة", text or ""):
+    if _AVAILABLE_HALF_HOUR_RE.search(text or ""):
         return 30
     return None
 
 
-def _extract_explicit_focus_task(text: str) -> str:
-    raw = (text or "").strip()
-    cleaned = raw
-    # Strip trailing or leading focus/start request clauses while preserving actual subject
+def _extract_focus_duration_minutes(text: str) -> int | None:
+    m = _REQUESTED_FOCUS_TIMER_RE.search(text or "")
+    if m:
+        raw_num = m.group(1) or m.group(2)
+        if raw_num:
+            val = int(raw_num)
+            if 2 <= val <= 90:
+                return val
+    return None
+
+
+def _sanitize_task_title(raw_title: str, *, max_len: int = 56) -> str:
+    txt = (raw_title or "").strip().strip("«»\"'`“” ")
+    if not txt:
+        return ""
     for pat in (
-        r"(?:[،,\-]\s*)?(?:و?\s*(?:عايز|عايزة|محتاج|محتاجة)\s*(?:أبدأ\s*)?(?:جلسة\s*تركيز|مؤقت(?:\s*تركيز)?)\b.*)$",
-        r"(?:[،,\-]\s*)?(?:لمدة\s*)?\d{1,2}\s*(?:دقيقة|دقايق|دقائق|د)\b.*$",
-        r"^(?:ساعدني|ساعديني)\s*(?:في\s*)?(?:إني\s*)?(?:أبدأ|أخلص|أذاكر|أعمل)\s*",
-        r"^(?:عايز|عايزة|محتاج|محتاجة)\s*(?:أبدأ\s*في|أبدأ|جلسة\s*تركيز\s*(?:على|لـ|في|عن)?|مؤقت\s*(?:على|لـ|في|عن)?)\s*",
+        r"^(?:ساعدني|ساعديني|خلي?ني|خلّيني|ابدا|ابدأ|نبدأ)\s*(?:في\s*)?(?:إني\s*)?(?:أبدأ|أخلص|أذاكر|أعمل|أنجز|أرتب)?\s*",
+        r"^(?:عايز|عايزة|محتاج|محتاجة|نفسي|ممكن)\s*(?:أبدأ\s*(?:في)?|أخلص|أذاكر|أعمل|جلسة\s*تركيز\s*(?:على|لـ|في|عن)?|مؤقت\s*(?:على|لـ|في|عن)?|خطوة\s*صغيرة\s*(?:في|لـ|عن)?)\s*",
+        r"^(?:عندي|معايا|معاي|قدامي|متاح(?:\s*(?:لي|لك))?)\s+(?:\d{1,2}\s*(?:دقيقة|دقايق|دقائق|د\b|ساعة|ساعات|min)|(?:نص|ربع)\s*ساعة)\s*(?:و)?\s*",
+        r"^(?:عندي|معايا|ورايا|بفكر\s*في|مضغوط(?:ة)?\s*من|متكسل(?:ة)?\s*(?:من|عن)|مهمة)\s+",
     ):
-        cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip(" .،,:!؟-")
-    cleaned = re.sub(r"^(?:في|على|عن|بـ|لـ)\s+", "", cleaned).strip(" .،,:!؟-")
-    if len(cleaned) >= 3 and not _EXPLICIT_FOCUS_INTENT_RE.fullmatch(cleaned) and not _HELP_START_INTENT_RE.fullmatch(cleaned):
-        return cleaned[:120]
-    return ""
+        txt = re.sub(pat, "", txt, flags=re.IGNORECASE).strip(" .،,:؛!؟-–—")
+    for pat in (
+        r"[.!\n؟]+.*$",
+        r"[،,؛\-–—]+\s*(?:و?\s*(?:عندي|معايا|معاي|قدامي|متاح|عايز|عايزة|محتاج|محتاجة|مش\s*عارف|مش\s*عارفة|مش\s*قادر|مش\s*قادرة|بس|عشان|لأن|لأني|دلوقتي|النهارده|النهاردة|بكرة|لمدة|خطوة\s*صغيرة|جلسة\s*تركيز|مؤقت).*)$",
+        r"\s+(?:و?\s*(?:عندي|معايا|معاي|قدامي|متاح)\s*(?:\d|نص|ساعة|دقيقة|دقايق|دقائق|$)).*$",
+        r"\s+(?:و?\s*(?:مش\s*عارف(?:ة)?\s*أبدأ|مش\s*قادر(?:ة)?\s*أبدأ|عايز(?:ة)?\s*(?:أبدأ|خطوة|جلسة|مؤقت)|محتاج(?:ة)?\s*(?:أبدأ|خطوة|جلسة|مؤقت)|لمدة\s*\d+|عشان\s*عندي|لأني\s*)).*$",
+        r"[،,؛\-–—]+\s*$",
+    ):
+        txt = re.sub(pat, "", txt, flags=re.IGNORECASE).strip(" .،,:؛!؟-–—«»\"'")
+    txt = re.sub(r"^(?:في|على|عن|بـ|لـ)\s+", "", txt).strip(" .،,:؛!؟-–—")
+    for _ in range(3):
+        next_txt = re.sub(
+            r"(?:[،,\s]+(?:عندي|معايا|بس|و|او|أو|عايز|عايزة|محتاج|محتاجة|دلوقتي|النهارده|النهاردة))\s*$",
+            "",
+            txt,
+            flags=re.IGNORECASE,
+        ).strip(" .،,:؛!؟-–—")
+        if next_txt == txt:
+            break
+        txt = next_txt
+    if not txt or len(txt) < 3:
+        return ""
+    if (
+        _EXPLICIT_FOCUS_INTENT_RE.fullmatch(txt)
+        or _HELP_START_INTENT_RE.fullmatch(txt)
+        or re.fullmatch(
+            r"(?:خطوة\s*صغيرة|جلسة\s*تركيز|مؤقت(?:\s*تركيز)?|مذاكرة\s*وبس|عندي|مش\s*عارف(?:ة)?\s*أبدأ|(?:لمدة\s*)?\d+\s*(?:دقيقة|دقايق|دقائق|ساعة|ساعات|د|min)|نص\s*ساعة|ربع\s*ساعة|دقيقتين|دقيقتان)",
+            txt,
+            re.IGNORECASE,
+        )
+    ):
+        return ""
+    if len(txt) > max_len:
+        cut = txt[:max_len].rstrip()
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0].strip(" .،,:؛!؟-–—")
+        txt = cut or txt[:max_len].strip()
+    return txt
+
+
+def _extract_explicit_focus_task(text: str) -> str:
+    return _sanitize_task_title(text or "")
+
+
+def _sanitize_step_text(
+    raw_step: str,
+    *,
+    task_title: str,
+    user_gender: str,
+    duration_minutes: int,
+) -> str:
+    cleaned = (raw_step or "").strip()
+    if not cleaned:
+        step, _ = _craft_micro_start_step(
+            task_title=task_title,
+            user_gender=user_gender,
+            shrink=duration_minutes <= 2,
+            duration_minutes=duration_minutes,
+        )
+        return step
+    cleaned = _UI_BUTTON_NARRATION_RE.sub("", cleaned).strip()
+    cleaned = _REDUNDANT_TIMER_Q_RE.sub("", cleaned).strip()
+    # Prevent wrapping/treating the task title like a quoted file or book name ("افتح «مراجعة فصل...»")
+    if task_title:
+        cleaned = re.sub(
+            rf"(?:افتح|افتحي|اختار|اختاري|جهز|جهزي|جهّز|جهّزي)\s*[«\"']?\s*{re.escape(task_title)}(?:[،,]\s*عندي)?\s*[»\"']?",
+            lambda m: (
+                "افتحي الفصل أو الدرس"
+                if user_gender == "female"
+                and m.group(0).startswith("افتح")
+                else (
+                    "افتح الفصل أو الدرس"
+                    if m.group(0).startswith("افتح")
+                    else "اختاري أول جزء بسيط"
+                    if user_gender == "female"
+                    else "اختار أول جزء بسيط"
+                )
+            ),
+            cleaned,
+        )
+    cleaned = re.sub(r"[«»]", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def _dedupe_reply_against_step(
+    reply_text: str,
+    *,
+    step_text: str,
+    user_gender: str,
+) -> str:
+    cleaned = _REDUNDANT_TIMER_Q_RE.sub("", reply_text or "").strip()
+    cleaned = _UI_BUTTON_NARRATION_RE.sub("", cleaned).strip()
+    if not step_text or not cleaned:
+        return cleaned
+    step_tokens = {
+        t
+        for t in re.findall(r"[\w\u0600-\u06FF]+", step_text.lower())
+        if len(t) >= 3
+    }
+    if not step_tokens:
+        return cleaned
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!؟\n])\s+", cleaned)
+        if s.strip()
+    ]
+    kept: list[str] = []
+    for sent in sentences:
+        sent_tokens = {
+            t
+            for t in re.findall(r"[\w\u0600-\u06FF]+", sent.lower())
+            if len(t) >= 3
+        }
+        shared = len(sent_tokens & step_tokens)
+        overlap_sent = shared / max(1, len(sent_tokens))
+        overlap_step = shared / max(1, len(step_tokens))
+        if overlap_sent >= 0.45 or overlap_step >= 0.55:
+            continue
+        kept.append(sent)
+    if kept:
+        return " ".join(kept[:2]).strip()
+    if user_gender == "female":
+        return "ممتاز إنك قررتي تبدأي، جهّزت لكِ خطوة صغيرة ومؤقت تركيز واضح تحت."
+    if user_gender == "male":
+        return "ممتاز إنك قررت تبدأ، جهّزت لك خطوة صغيرة ومؤقت تركيز واضح تحت."
+    return "خطوة ممتازة للبداية، جهّزنا لك خطوة صغيرة ومؤقت تركيز واضح تحت."
 
 
 def _resolve_structured_intent_and_actions(
@@ -354,10 +507,13 @@ def _resolve_structured_intent_and_actions(
     wants_help_start = bool(_HELP_START_INTENT_RE.search(req_message or ""))
     start_holder: list[dict[str, Any]] = ctx.setdefault("start_suggestion_holder", [])
     explicit_dur = _extract_focus_duration_minutes(req_message or "")
+    available_mins = _extract_available_minutes(req_message or "")
 
     # 1. If user explicitly asked for focus / start help and the model didn't invoke suggest_start_step
     if (wants_focus or wants_help_start) and not start_holder:
         extracted_task = _extract_explicit_focus_task(req_message)
+        resolved_source = "chat"
+        resolved_id = None
         if not extracted_task:
             # Reuse most recent concrete pending reminder if available
             pending = [
@@ -365,34 +521,60 @@ def _resolve_structured_intent_and_actions(
                 if r.get("status") in {"pending", "snoozed"} and (r.get("title") or "").strip()
             ]
             if pending:
-                extracted_task = str(pending[0]["title"]).strip()
+                extracted_task = _sanitize_task_title(str(pending[0]["title"])) or str(pending[0]["title"]).strip()
+                resolved_source = "reminder"
+                resolved_id = pending[0].get("id")
         if extracted_task:
+            target_dur = explicit_dur or 5
             step_text, default_mins = _craft_micro_start_step(
                 task_title=extracted_task,
                 user_gender=user_gender,
                 shrink=False,
+                duration_minutes=target_dur,
             )
             dur = explicit_dur or default_mins
             start_holder.append(
                 {
                     "needs_task": False,
                     "task_title": extracted_task,
+                    "full_task_context": (req_message or "").strip()[:300],
                     "step_text": step_text,
                     "suggested_minutes": dur,
-                    "source_type": "chat",
-                    "source_id": None,
+                    "available_minutes": available_mins,
+                    "source_type": resolved_source,
+                    "source_id": resolved_id,
                     "shrink_level": 0,
                     "auto_saved": False,
                 }
             )
-    elif start_holder and explicit_dur:
-        start_holder[0]["suggested_minutes"] = explicit_dur
+    elif start_holder:
+        # Clean & enforce single source of truth even when Gemini called suggest_start_step
+        s0 = start_holder[0]
+        clean_title = (
+            _sanitize_task_title(str(s0.get("task_title") or ""))
+            or _extract_explicit_focus_task(req_message)
+            or "مهمتك الحالية"
+        )
+        if explicit_dur:
+            s0["suggested_minutes"] = explicit_dur
+        dur = int(s0.get("suggested_minutes") or 5)
+        s0["task_title"] = clean_title
+        s0["full_task_context"] = (req_message or "").strip()[:300]
+        s0["available_minutes"] = available_mins
+        s0["step_text"] = _sanitize_step_text(
+            str(s0.get("step_text") or ""),
+            task_title=clean_title,
+            user_gender=user_gender,
+            duration_minutes=dur,
+        )
 
     cleaned_reply = reply_text
-    if wants_focus and start_holder:
-        stripped = _REDUNDANT_TIMER_Q_RE.sub("", cleaned_reply).strip()
-        if len(stripped) >= 12:
-            cleaned_reply = stripped
+    if (wants_focus or wants_help_start) and start_holder:
+        cleaned_reply = _dedupe_reply_against_step(
+            cleaned_reply,
+            step_text=str(start_holder[0].get("step_text") or ""),
+            user_gender=user_gender,
+        )
         if (
             not notifications_ready
             and _UNENABLED_NOTIF_PROMISE_RE.search(cleaned_reply)
@@ -410,12 +592,20 @@ def _resolve_structured_intent_and_actions(
         s = start_holder[0]
         dur = int(s.get("suggested_minutes") or 5)
         t_title = str(s.get("task_title") or "مهمتك").strip()
+        s_text = str(s.get("step_text") or "").strip()
+        avail = s.get("available_minutes")
         detected_intent = "focus_start"
         actions.append(
             StructuredAction(
                 type="focus_start",
                 task=t_title,
+                task_title=t_title,
+                full_task_context=s.get("full_task_context"),
+                step_text=s_text,
                 duration=dur,
+                suggested_minutes=dur,
+                selected_minutes=dur,
+                available_minutes=avail if isinstance(avail, int) else None,
                 label=f"ابدأ جلسة تركيز ({dur} د)",
                 status="ready",
                 source_id=s.get("source_id"),
@@ -813,21 +1003,29 @@ class ChatService:
                     return err
 
             if name == "suggest_start_step":
-                t_title = str(args.get("task_title") or "").strip() or "مهمتك الحالية"
+                raw_t = str(args.get("task_title") or "").strip()
+                t_title = _sanitize_task_title(raw_t) or _extract_explicit_focus_task(req.message) or "مهمتك الحالية"
+                dur = max(2, min(15, int(args.get("duration_minutes") or 5)))
                 raw_step = str(args.get("step_text") or "").strip()
+                u_gender = str(user.get("user_gender") or "unspecified")
                 s_text = polish_reply_consistency(
                     raw_step,
-                    user_gender=str(user.get("user_gender") or "unspecified"),
+                    user_gender=u_gender,
                     allow_nicknames=bool(user.get("allow_nicknames", False)),
                 )
-                dur = max(2, min(15, int(args.get("duration_minutes") or 5)))
-                if not s_text:
-                    s_text = f"ابدأ بجزء واحد صغير جدًا من «{t_title}» لمدة {dur} دقايق بس."
+                s_text = _sanitize_step_text(
+                    s_text,
+                    task_title=t_title,
+                    user_gender=u_gender,
+                    duration_minutes=dur,
+                )
                 suggestion = {
                     "needs_task": False,
                     "task_title": t_title,
+                    "full_task_context": req.message.strip()[:300],
                     "step_text": s_text,
                     "suggested_minutes": dur,
+                    "available_minutes": _extract_available_minutes(req.message),
                     "source_type": "chat",
                     "source_id": None,
                     "shrink_level": 0,
@@ -1442,29 +1640,23 @@ class ChatService:
                     }
                 )
 
-        resolved_title = (task_title or "").strip()
+        resolved_title = _sanitize_task_title(task_title or "") if task_title else ""
         resolved_source = source_type
         resolved_id = source_id
 
         if not change_task and not resolved_title:
             # 1. Check recent user chat messages for an explicit active task before falling back to lists
             recent_msgs = self.db.list_recent_messages(user_id, limit=8)
-            task_cue_re = re.compile(
-                r"(?:عايز(?:ة)?\s+(?:أبدأ|أذاكر|أعمل|أخلص)|عندي\s+|ورايا\s+|بذاكر\s+|بحضر\s+|مهمة\s+|مضغوط(?:ة)?\s+من\s+|متكسل(?:ة)?\s+(?:من|عن)\s+)([^\n.!؟]{3,90})"
-            )
             for m in reversed(recent_msgs):
                 if m.get("role") != "user":
                     continue
                 txt = str(m.get("content") or "").strip()
-                match = task_cue_re.search(txt)
-                if match:
-                    extracted = match.group(1).strip(" .،:!؟")
-                    extracted = re.sub(r"^(?:في|على|عن|بـ?)\s+", "", extracted).strip()
-                    if extracted and len(extracted) >= 3 and "عارف أبدأ" not in extracted and "عارفة أبدأ" not in extracted:
-                        resolved_title = extracted
-                        resolved_source = "chat"
-                        resolved_id = None
-                        break
+                extracted = _sanitize_task_title(txt)
+                if extracted:
+                    resolved_title = extracted
+                    resolved_source = "chat"
+                    resolved_id = None
+                    break
             # 2. Otherwise reuse unfinished daily plan or pending reminder
             if not resolved_title and candidates:
                 resolved_title = str(candidates[0]["task_title"])
@@ -1510,8 +1702,9 @@ def _craft_micro_start_step(
     user_gender: str,
     shrink: bool = False,
     current_step: str | None = None,
+    duration_minutes: int | None = None,
 ) -> tuple[str, int]:
-    """Build ONE realistic ~5-min (or ~2-min shrunk) step tied directly to task_title."""
+    """Build ONE realistic action-verb starter step without wrapping task_title as a file/book name."""
     lower = task_title.lower()
     is_fem = user_gender == "female"
     is_male = user_gender == "male"
@@ -1523,36 +1716,36 @@ def _craft_micro_start_step(
         minutes = 2
         if any(k in lower for k in ("مذاكر", "درس", "كتاب", "unit", "فصل", "محاضر", "قراء", "امتحان", "فيزياء", "كيمياء", "تاريخ", "إنجليز", "رياض")):
             step = (
-                f"{addr('افتح', 'افتحي', 'افتح')} «{task_title}» "
+                f"{addr('افتح', 'افتحي', 'افتح')} أول صفحة "
                 f"{addr('واقرأ', 'واقرأي', 'واقرأ')} أول عنوانين بس لمدة دقيقتين، من غير الدخول في التفاصيل أو التزام بالتكملة."
             )
         elif any(k in lower for k in ("كود", "برمج", "تقرير", "مشروع", "شغل", "بحث", "مقال", "إيميل", "عرض")):
             step = (
-                f"{addr('افتح', 'افتحي', 'افتح')} ملف «{task_title}» "
-                f"{addr('واكتب', 'واكتبي', 'واكتب')} عنوان واحد أو سطرين تمهيد بس في دقيقتين."
+                f"{addr('افتح', 'افتحي', 'افتح')} مساحة العمل "
+                f"{addr('واكتب', 'واكتبي', 'واكتب')} عنوانًا واحدًا أو سطرين تمهيد بس في دقيقتين."
             )
         else:
             step = (
-                f"{addr('جهّز', 'جهّزي', 'جهّز')} الحاجات المطلوبة لـ«{task_title}» قدامك في دقيقتين بس، ولو الخطوة تقيلة {addr('اعمل', 'اعملي', 'اعمل')} أول 30 ثانية فقط."
+                f"{addr('جهّز', 'جهّزي', 'جهّز')} ما يلزم للمهمة قدامك في دقيقتين بس، ولو الخطوة تقيلة {addr('اعمل', 'اعملي', 'اعمل')} أول 30 ثانية فقط."
             )
         return step, minutes
 
-    minutes = 5
+    minutes = duration_minutes or 5
     if any(k in lower for k in ("مذاكر", "درس", "كتاب", "unit", "فصل", "محاضر", "قراء", "امتحان", "فيزياء", "كيمياء", "تاريخ", "إنجليز", "رياض")):
         step = (
-            f"{addr('افتح', 'افتحي', 'افتح')} «{task_title}» "
-            f"{addr('واقرأ', 'واقرأي', 'واقرأ')} العناوين الرئيسية بس لمدة 5 دقائق، من غير الدخول في التفاصيل."
+            f"{addr('افتح', 'افتحي', 'افتح')} الفصل أو الدرس "
+            f"{addr('واقرأ', 'واقرأي', 'واقرأ')} العناوين الرئيسية بس لمدة {minutes} دقائق، من غير الدخول في التفاصيل."
         )
     elif any(k in lower for k in ("كود", "برمج", "تقرير", "مشروع", "شغل", "بحث", "مقال", "إيميل", "عرض")):
         step = (
-            f"{addr('ابدأ', 'ابدأي', 'ابدأ')} في «{task_title}» بكتابة أول نقطة أو فقرة صغيرة لمدة 5 دقائق بهدوء ومن غير سعي للكمال."
+            f"{addr('ابدأ', 'ابدأي', 'ابدأ')} بكتابة أول نقطة أو فقرة صغيرة لمدة {minutes} دقائق بهدوء ومن غير سعي للكمال."
         )
     elif any(k in lower for k in ("ترتيب", "تنظيف", "أوض", "بيت", "رياض")):
         step = (
-            f"{addr('اشتغل', 'اشتغلي', 'ابدأ')} على ركن واحد صغير أو أول 5 دقائق فقط من «{task_title}»، وبعدين {addr('قرر لو حابب تكمل', 'قرري لو حابة تكملي', 'نقرر نكمل ولا نوقف')}."
+            f"{addr('اشتغل', 'اشتغلي', 'ابدأ')} على ركن واحد صغير لأول {minutes} دقائق فقط، وبعدين {addr('قرر لو حابب تكمل', 'قرري لو حابة تكملي', 'نقرر نكمل ولا نوقف')}."
         )
     else:
         step = (
-            f"{addr('اختار', 'اختاري', 'اختار')} أصغر جزء واضح في «{task_title}» {addr('وابدأ', 'وابدأي', 'وابدأ')} فيه لمدة 5 دقائق بس."
+            f"{addr('اختار', 'اختاري', 'اختار')} أصغر جزء واضح في المهمة {addr('وابدأ', 'وابدأي', 'وابدأ')} فيه لمدة {minutes} دقائق بس."
         )
     return step, minutes

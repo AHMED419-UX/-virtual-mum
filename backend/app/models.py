@@ -353,7 +353,13 @@ class StructuredAction(BaseModel):
         "preference_confirm",
     ]
     task: Optional[str] = None
+    task_title: Optional[str] = None
+    full_task_context: Optional[str] = None
+    step_text: Optional[str] = None
     duration: Optional[int] = None
+    suggested_minutes: Optional[int] = None
+    selected_minutes: Optional[int] = None
+    available_minutes: Optional[int] = None
     label: str
     status: str = "ready"
     source_id: Optional[str] = None

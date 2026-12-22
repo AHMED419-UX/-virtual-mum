@@ -221,13 +221,16 @@ VIRTUAL_MUM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "suggest_start_step",
-        "description": "Propose ONE tiny ~5-min starter step for a known task (NEVER auto-saves reminder/task).",
+        "description": (
+            "Propose ONE short standalone task_title (no time expressions or trailing clauses like ', عندي') "
+            "and ONE concrete ~5-min starter step_text with a clear action verb (NEVER quote task_title as a file/book name)."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "task_title": {"type": "string"},
-                "step_text": {"type": "string"},
-                "duration_minutes": {"type": "integer", "description": "Default 5, or 2-3 if simplified."},
+                "task_title": {"type": "string", "description": "Short standalone task label, e.g. 'مراجعة فصل في الفيزياء'."},
+                "step_text": {"type": "string", "description": "One clear actionable step, e.g. 'افتح الفصل واقرأ العناوين الرئيسية بس.'."},
+                "duration_minutes": {"type": "integer", "description": "Recommended step duration in minutes (default 5, or 2-3 if simplified; do not change to total available time like 10)."},
             },
             "required": ["task_title", "step_text"],
         },
@@ -561,9 +564,12 @@ You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI lif
 5. CONTEXT & MEMORY: Use relevant context/memories only; never invent personal facts; newer user statements override older conflicting facts; never re-ask already answered info.
 6. BREVITY & OVERWHELM RULE:
    - Help starting or Focus timer request («ساعدني أبدأ» / «عايز جلسة تركيز»):
-     * Check context/reminders/daily list first — if a task is known or stated, ALWAYS call `suggest_start_step` directly with ONE ~5-min concrete step (or user-stated duration like 10 or 25 min, NO auto-save; e.g. «افتح الفصل واقرأ العناوين الرئيسية بس لمدة 5 دقايق.»).
-     * If user ALREADY asked for a focus session/timer («عايز جلسة تركيز» / «شغل مؤقت»), NEVER ask again «تحب أظبط لك مؤقت؟» or «تحب تبدأ؟» — state the suggested step concisely and let the UI action button (`ابدأ جلسة تركيز`) handle launching the session on user tap.
-     * ONLY ask ONE short question matching gender when the task itself is missing and no reasonable active task exists in context. Never write fake markdown buttons inside reply text.
+     * Check context/reminders/daily list first — if a concrete task is stated or known, ALWAYS call `suggest_start_step` directly with:
+       - a SHORT standalone `task_title` (never include tails like «، عندي», durations like «10 دقايق», or filler words like «عايز/محتاج»).
+       - ONE concrete `step_text` with a clear action verb (e.g. «افتح الفصل واقرأ العناوين الرئيسية بس» — NEVER wrap `task_title` in quotes like a book/file name such as «افتح «مراجعة فصل في الفيزياء»»).
+       - `duration_minutes` = 5 by default (keep 5 even if user mentions total available time like «عندي 10 دقايق»; only use another duration if user specifically asked for a timer of that length).
+     * Keep your chat text reply brief (1-2 supportive sentences ONLY). Do NOT repeat the exact step details shown in the action card, do NOT mention UI buttons («الزرار تحت جاهز»), and if user ALREADY asked for a focus session/timer («عايز جلسة تركيز» / «شغل مؤقت»), NEVER ask again «تحب أظبط لك مؤقت؟» or «تحب تبدأ؟».
+     * ONLY ask ONE short question matching gender when the concrete task itself is missing and no reasonable active task exists in context (never invent a broken task title). Never write fake markdown buttons inside reply text.
    - Overwhelm/stress («مضغوط»): Give ONE short empathetic sentence followed by ONLY 2 small, concrete steps completely inside the reply.
    - Daily Plan: Use ONLY real stated tasks/time (ask AT MOST ONE focused question if essential info is missing); call `propose_daily_plan_draft` (max ~3 priorities, no auto-save/auto-alarm).
 7. TRUTHFULNESS: Don't agree with false claims; if outside context/unknown, say honestly that you don't know rather than guessing; only report verified tool outcomes.

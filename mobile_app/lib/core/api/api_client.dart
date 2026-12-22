@@ -115,23 +115,49 @@ class ChatTurnResult {
     final parsedActions = ((json['structured_actions'] as List<dynamic>?) ?? const [])
         .map((e) => StructuredActionModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+    StructuredActionModel? focusAction;
+    for (final act in parsedActions) {
+      if (act.type == 'focus_start') {
+        focusAction = act;
+        break;
+      }
+    }
     var parsedStart = json['start_suggestion'] != null
         ? StartSuggestionModel.fromJson(
             Map<String, dynamic>.from(json['start_suggestion'] as Map),
           )
         : null;
-    if (parsedStart == null) {
-      for (final act in parsedActions) {
-        if (act.type == 'focus_start') {
-          parsedStart = StartSuggestionModel(
-            taskTitle: act.task ?? 'مهمتك الحالية',
-            stepText: (json['reply'] as String?) ?? '',
-            suggestedMinutes: act.duration ?? 5,
-            sourceId: act.sourceId,
-          );
-          break;
-        }
-      }
+    if (parsedStart == null && focusAction != null) {
+      parsedStart = StartSuggestionModel(
+        taskTitle: focusAction.taskTitle ?? focusAction.task ?? 'مهمتك الحالية',
+        fullTaskContext: focusAction.fullTaskContext,
+        stepText: focusAction.stepText ?? '',
+        suggestedMinutes:
+            focusAction.suggestedMinutes ?? focusAction.duration ?? 5,
+        availableMinutes: focusAction.availableMinutes,
+        sourceId: focusAction.sourceId,
+      );
+    } else if (parsedStart != null && focusAction != null) {
+      parsedStart = StartSuggestionModel(
+        needsTask: parsedStart.needsTask,
+        question: parsedStart.question,
+        taskTitle: (focusAction.taskTitle?.isNotEmpty == true)
+            ? focusAction.taskTitle!
+            : parsedStart.taskTitle,
+        fullTaskContext:
+            parsedStart.fullTaskContext ?? focusAction.fullTaskContext,
+        stepText: parsedStart.stepText.isNotEmpty
+            ? parsedStart.stepText
+            : (focusAction.stepText ?? ''),
+        suggestedMinutes:
+            focusAction.suggestedMinutes ?? parsedStart.suggestedMinutes,
+        availableMinutes:
+            parsedStart.availableMinutes ?? focusAction.availableMinutes,
+        sourceType: parsedStart.sourceType,
+        sourceId: parsedStart.sourceId ?? focusAction.sourceId,
+        shrinkLevel: parsedStart.shrinkLevel,
+        candidates: parsedStart.candidates,
+      );
     }
     return ChatTurnResult(
       reply: (json['reply'] as String?) ?? '',

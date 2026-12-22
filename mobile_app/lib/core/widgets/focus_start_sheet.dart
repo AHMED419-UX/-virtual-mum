@@ -281,13 +281,13 @@ class FocusActiveBanner extends StatelessWidget {
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 780),
-            child: Semantics(
-              button: true,
-              label: 'جلسة التركيز الحالية ${sess.taskTitle}',
+            child: MergeSemantics(
               child: InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: onOpenSheet,
-                child: Container(
+                child: Semantics(
+                  label: 'فتح جلسة التركيز الحالية ${sess.taskTitle}',
+                  child: Container(
                   width: double.infinity,
                   margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
                   padding:
@@ -359,6 +359,7 @@ class FocusActiveBanner extends StatelessWidget {
                           size: 16, color: accent),
                     ],
                   ),
+                ),
                 ),
               ),
             ),
@@ -782,7 +783,9 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                   children: [
                     if (_suggestion!.suggestedMinutes < 5 || _selectedMinutes < 5)
                       ChoiceChip(
-                        label: Text('${_suggestion!.suggestedMinutes < 5 ? _suggestion!.suggestedMinutes : _selectedMinutes} د (أصغر)'),
+                        label: Text(
+                          '${_suggestion!.suggestedMinutes < 5 ? _suggestion!.suggestedMinutes : _selectedMinutes} د (أصغر)',
+                        ),
                         selected: _selectedMinutes < 5,
                         onSelected: (_) => setState(
                           () => _selectedMinutes = _suggestion!.suggestedMinutes < 5
@@ -790,11 +793,18 @@ class _HelpMeStartSheetBodyState extends State<_HelpMeStartSheetBody> {
                               : 2,
                         ),
                       ),
-                    for (final m in const [5, 10, 25])
+                    for (final m in ({
+                      5,
+                      10,
+                      25,
+                      if (_suggestion!.suggestedMinutes >= 5)
+                        _suggestion!.suggestedMinutes,
+                      if (_selectedMinutes >= 5) _selectedMinutes,
+                    }.toList()..sort()))
                       ChoiceChip(
                         label: Text(
-                          m == 5 && _suggestion!.suggestedMinutes == 5
-                              ? '5 د (مقترحة)'
+                          m == _suggestion!.suggestedMinutes
+                              ? '$m د (مقترحة)'
                               : '$m د',
                         ),
                         selected: _selectedMinutes == m,

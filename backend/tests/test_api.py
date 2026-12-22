@@ -2691,6 +2691,112 @@ def test_explicit_focus_intent_synthesizes_structured_action_without_auto_starti
     assert active["session"] is None
 
 
+def test_clean_task_extraction_separates_available_time_and_dedupes_step(tmp_path: Path) -> None:
+    """Verify 'عندي 10 دقايق' keeps 5m default, strips ', عندي', avoids filename quotes, and prevents bubble/card duplication."""
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.database import Database
+    from app.main import create_app
+
+    class ContaminatedToolAndEchoAI(FakeGeminiClient):
+        def run_chat_turn(self, **kwargs: Any) -> str:
+            tool_fn = kwargs.get("tool_executor")
+            last_text = kwargs.get("user_text") or ""
+            if "الكيمياء" in last_text:
+                if tool_fn:
+                    tool_fn(
+                        "suggest_start_step",
+                        {
+                            "task_title": "مراجعة الكيمياء",
+                            "step_text": "افتح الكتاب واقرأ ملخص الدرس الأول بس.",
+                            "duration_minutes": 15,
+                        },
+                    )
+                return "خليها بداية هادية، خطوتك تحت وجاهز تبدأ."
+            if "مش عارف أبدأ" in last_text and "الفيزياء" not in last_text:
+                return "إيه المهمة الواحدة اللي تحب تبدأ فيها دلوقتي؟"
+            if tool_fn:
+                tool_fn(
+                    "suggest_start_step",
+                    {
+                        "task_title": "مراجعة فصل في الفيزياء، عندي",
+                        "step_text": "افتح «مراجعة فصل في الفيزياء، عندي» واقرأ العناوين الرئيسية بس لمدة 5 دقايق.",
+                        "duration_minutes": 5,
+                    },
+                )
+            return "جميل إنك عايز تبدأ! افتح «مراجعة فصل في الفيزياء، عندي» واقرأ العناوين الرئيسية بس لمدة 5 دقايق. الزرار تحت جاهز يفتح الجلسة. تحب أظبط لك مؤقت؟"
+
+    db = Database(str(tmp_path / "clean_focus.db"))
+    app = create_app(
+        db=db,
+        ai_client=ContaminatedToolAndEchoAI(),
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "clean_focus.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "طارق", "age": 22, "user_gender": "male", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    # 1. Ambiguous prompt with available time ("عندي 10 دقايق") MUST NOT steal 10m over 5m or leak ', عندي'
+    res = client.post(
+        "/chat",
+        json={
+            "user_id": uid,
+            "message": "ساعدني أبدأ مراجعة فصل في الفيزياء، عندي 10 دقايق ومش عارف أبدأ. عايز خطوة صغيرة وجلسة تركيز",
+            "notifications_ready": False,
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["detected_intent"] == "focus_start"
+    sugg = body["start_suggestion"]
+    assert sugg["task_title"] == "مراجعة فصل في الفيزياء"
+    assert "، عندي" not in sugg["task_title"]
+    assert "، عندي" not in sugg["step_text"]
+    assert "«" not in sugg["step_text"]
+    assert "مراجعة فصل في الفيزياء" not in sugg["step_text"]
+    assert sugg["suggested_minutes"] == 5
+    assert sugg["available_minutes"] == 10
+    act = body["structured_actions"][0]
+    assert act["task"] == "مراجعة فصل في الفيزياء"
+    assert act["task_title"] == "مراجعة فصل في الفيزياء"
+    assert act["suggested_minutes"] == 5
+    assert act["selected_minutes"] == 5
+    assert act["available_minutes"] == 10
+    assert act["label"] == "ابدأ جلسة تركيز (5 د)"
+    assert "تحب أظبط لك مؤقت" not in body["reply"]
+    assert "الزرار تحت" not in body["reply"]
+    assert "العناوين الرئيسية" not in body["reply"]
+
+    # 2. Explicit timer duration ("جلسة تركيز 15 دقيقة") updates suggested_minutes & selected_minutes to 15
+    res2 = client.post(
+        "/chat",
+        json={"user_id": uid, "message": "عايز جلسة تركيز 15 دقيقة لمراجعة الكيمياء", "notifications_ready": True},
+    )
+    assert res2.status_code == 200
+    act2 = res2.json()["structured_actions"][0]
+    assert act2["task_title"] == "مراجعة الكيمياء"
+    assert act2["suggested_minutes"] == 15
+    assert act2["selected_minutes"] == 15
+    assert act2["label"] == "ابدأ جلسة تركيز (15 د)"
+
+    # 3. Missing concrete task does NOT invent a broken ', عندي' card
+    res3 = client.post(
+        "/chat",
+        json={"user_id": uid, "message": "ساعدني أبدأ، عندي 10 دقايق ومش عارف أبدأ", "notifications_ready": True},
+    )
+    assert res3.status_code == 200
+    assert res3.json()["start_suggestion"] is None
+    assert res3.json()["structured_actions"] == []
+
+
 
 
 

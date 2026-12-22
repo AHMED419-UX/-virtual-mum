@@ -212,7 +212,13 @@ class CrisisSupportCard {
 class StructuredActionModel {
   final String type;
   final String? task;
+  final String? taskTitle;
+  final String? fullTaskContext;
+  final String? stepText;
   final int? duration;
+  final int? suggestedMinutes;
+  final int? selectedMinutes;
+  final int? availableMinutes;
   final String label;
   final String status;
   final String? sourceId;
@@ -220,17 +226,33 @@ class StructuredActionModel {
   const StructuredActionModel({
     required this.type,
     this.task,
+    this.taskTitle,
+    this.fullTaskContext,
+    this.stepText,
     this.duration,
+    this.suggestedMinutes,
+    this.selectedMinutes,
+    this.availableMinutes,
     required this.label,
     this.status = 'ready',
     this.sourceId,
   });
 
   factory StructuredActionModel.fromJson(Map<String, dynamic> json) {
+    final parsedDur = json['duration'] as int?;
+    final parsedSuggested = (json['suggested_minutes'] as int?) ?? parsedDur;
+    final parsedSelected =
+        (json['selected_minutes'] as int?) ?? parsedSuggested;
     return StructuredActionModel(
       type: (json['type'] as String?) ?? '',
       task: json['task'] as String?,
-      duration: json['duration'] as int?,
+      taskTitle: (json['task_title'] as String?) ?? (json['task'] as String?),
+      fullTaskContext: json['full_task_context'] as String?,
+      stepText: json['step_text'] as String?,
+      duration: parsedDur,
+      suggestedMinutes: parsedSuggested,
+      selectedMinutes: parsedSelected,
+      availableMinutes: json['available_minutes'] as int?,
       label: (json['label'] as String?) ?? '',
       status: (json['status'] as String?) ?? 'ready',
       sourceId: json['source_id'] as String?,
@@ -995,8 +1017,10 @@ class StartSuggestionModel {
   final bool needsTask;
   final String? question;
   final String taskTitle;
+  final String? fullTaskContext;
   final String stepText;
   final int suggestedMinutes;
+  final int? availableMinutes;
   final String sourceType;
   final String? sourceId;
   final int shrinkLevel;
@@ -1006,8 +1030,10 @@ class StartSuggestionModel {
     this.needsTask = false,
     this.question,
     this.taskTitle = '',
+    this.fullTaskContext,
     this.stepText = '',
     this.suggestedMinutes = 5,
+    this.availableMinutes,
     this.sourceType = 'chat',
     this.sourceId,
     this.shrinkLevel = 0,
@@ -1019,8 +1045,10 @@ class StartSuggestionModel {
       needsTask: (json['needs_task'] as bool?) ?? false,
       question: json['question'] as String?,
       taskTitle: (json['task_title'] as String?) ?? '',
+      fullTaskContext: json['full_task_context'] as String?,
       stepText: (json['step_text'] as String?) ?? '',
       suggestedMinutes: (json['suggested_minutes'] as int?) ?? 5,
+      availableMinutes: json['available_minutes'] as int?,
       sourceType: (json['source_type'] as String?) ?? 'chat',
       sourceId: json['source_id'] as String?,
       shrinkLevel: (json['shrink_level'] as int?) ?? 0,
