@@ -2546,6 +2546,24 @@ void main() {
         return labels;
       }
 
+      List<String> collectAllSemanticsLabels() {
+        SemanticsNode root = tester.getSemantics(find.byType(ChatScreen));
+        while (root.parent != null) {
+          root = root.parent!;
+        }
+        final labels = <String>[];
+        void visit(SemanticsNode node) {
+          final l = node.getSemanticsData().label.trim();
+          if (l.isNotEmpty) labels.add(l);
+          node.visitChildren((child) {
+            visit(child);
+            return true;
+          });
+        }
+        visit(root);
+        return labels;
+      }
+
       // 1. Pre-send Semantics check: ZERO duplicate button nodes & ZERO emoji in quick-chip names
       final preButtons = collectButtonLabels();
       expect(
@@ -2616,6 +2634,21 @@ void main() {
         postButtons.where((l) => l == 'غيّر المهمة').length,
         1,
       );
+
+      // Delivery status badge must expose ONE Semantics node ("حالة الرسالة: تم الإرسال")
+      // and never duplicate "تم الإرسال" via an un-excluded child Text node.
+      await tester.ensureVisible(find.text('تم الإرسال'));
+      await tester.pumpAndSettle();
+      final statusLabels = collectAllSemanticsLabels()
+          .where((l) => l.contains('تم الإرسال') || l.contains('حالة الرسالة'))
+          .toList();
+      expect(
+        statusLabels,
+        equals(const ['حالة الرسالة: تم الإرسال']),
+        reason: 'Expected single status node without duplication, got $statusLabels',
+      );
+      await tester.ensureVisible(find.text('10 د'));
+      await tester.pumpAndSettle();
 
       // 4. Switch durations 5 -> 10 -> 25 -> custom 18 and verify Semantics + start label update cleanly
       await tester.tap(find.text('10 د'));

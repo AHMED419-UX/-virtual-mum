@@ -3309,6 +3309,8 @@ class _ChatScreenState extends State<ChatScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
             child: Semantics(
+              container: true,
+              excludeSemantics: true,
               liveRegion: true,
               label:
                   'رسالتك في قائمة الانتظار، عدد الرسائل المنتظرة ${_sendQueue.length}',
@@ -4299,6 +4301,8 @@ class _UserDeliveryStatusBadge extends StatelessWidget {
       ],
     );
     return Semantics(
+      container: true,
+      excludeSemantics: true,
       label: 'حالة الرسالة: $label',
       child: isFailed
           ? Container(
