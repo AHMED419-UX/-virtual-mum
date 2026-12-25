@@ -330,6 +330,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         followup_sent INTEGER NOT NULL DEFAULT 0,
         email_sent_at TEXT,
         push_sent_at TEXT,
+        steps_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -501,6 +502,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         remind_enabled INTEGER NOT NULL DEFAULT 1,
         reminder_id TEXT,
         is_done INTEGER NOT NULL DEFAULT 0,
+        steps_json TEXT,
         position INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -554,6 +556,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         target_ends_at TEXT NOT NULL,
         paused_at TEXT,
         paused_total_seconds INTEGER NOT NULL DEFAULT 0,
+        where_left_off TEXT,
+        resume_dismissed INTEGER NOT NULL DEFAULT 0,
         ended_at TEXT,
         updated_at TEXT NOT NULL
     )
@@ -576,6 +580,23 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         time_to_click_ms INTEGER,
         path TEXT,
         created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_closures (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        closure_date TEXT NOT NULL,
+        completed_count INTEGER NOT NULL DEFAULT 0,
+        incomplete_count INTEGER NOT NULL DEFAULT 0,
+        focus_sessions_count INTEGER NOT NULL DEFAULT 0,
+        focus_minutes_total INTEGER NOT NULL DEFAULT 0,
+        decisions_json TEXT NOT NULL DEFAULT '[]',
+        tomorrow_priorities_json TEXT NOT NULL DEFAULT '[]',
+        note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(user_id, closure_date)
     )
     """,
 )
@@ -779,6 +800,10 @@ class Database:
             ("reminders", "recurrence_paused", "INTEGER NOT NULL DEFAULT 0"),
             ("daily_plan_items", "item_status", "TEXT NOT NULL DEFAULT 'unscheduled'"),
             ("messages", "thread_id", "TEXT"),
+            ("focus_sessions", "where_left_off", "TEXT"),
+            ("focus_sessions", "resume_dismissed", "INTEGER NOT NULL DEFAULT 0"),
+            ("daily_plan_items", "steps_json", "TEXT"),
+            ("reminders", "steps_json", "TEXT"),
         )
         if self._is_postgres:
             existing_cols: set[tuple[str, str]] = {
@@ -1918,6 +1943,7 @@ class Database:
                 "recurrence_description": describe_recurrence_ar(parsed_rule),
                 "recurrence_series_id": r.get("recurrence_series_id"),
                 "recurrence_paused": bool(r.get("recurrence_paused", 0)),
+                "steps": self._parse_steps_json(r.get("steps_json")),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -3097,6 +3123,8 @@ class Database:
             "blocked_users": self.list_blocked_users(user_id),
             "shared_goals": self.list_shared_goals(user_id),
             "daily_plan_items": self.list_all_daily_plan_items(user_id),
+            "daily_closures": self.list_daily_closures(user_id),
+            "focus_sessions": self.list_focus_sessions(user_id, limit=200),
         }
 
     # --- Daily Detailed Study/Task List & Azkar Tracker ---
@@ -3166,7 +3194,60 @@ class Database:
         return local_dt.date().isoformat()
 
     @staticmethod
-    def _format_plan_row(row: dict[str, Any]) -> dict[str, Any]:
+    def _parse_steps_json(raw_val: Any) -> list[dict[str, Any]]:
+        if not raw_val:
+            return []
+        try:
+            loaded = json.loads(str(raw_val)) if isinstance(raw_val, str) else raw_val
+            if not isinstance(loaded, list):
+                return []
+        except Exception:
+            return []
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(loaded[:8]):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            sid = str(item.get("id") or "").strip() or f"step-{idx + 1}"
+            out.append(
+                {
+                    "id": sid,
+                    "title": title[:250],
+                    "is_done": bool(item.get("is_done", False)),
+                    "position": int(item.get("position", idx) if item.get("position") is not None else idx),
+                }
+            )
+        out.sort(key=lambda s: s["position"])
+        for i, s in enumerate(out):
+            s["position"] = i
+        return out
+
+    @classmethod
+    def _normalize_steps_list(cls, raw_steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        if not raw_steps:
+            return []
+        normalized: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_steps[:8]):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            sid = str(item.get("id") or "").strip() or f"stp-{uuid.uuid4().hex[:8]}"
+            normalized.append(
+                {
+                    "id": sid,
+                    "title": title[:250],
+                    "is_done": bool(item.get("is_done", False)),
+                    "position": len(normalized),
+                }
+            )
+        return normalized
+
+    @classmethod
+    def _format_plan_row(cls, row: dict[str, Any]) -> dict[str, Any]:
         is_done = bool(row.get("is_done", 0))
         remind_enabled = bool(row.get("remind_enabled", 0))
         has_time = bool(row.get("remind_at_time"))
@@ -3180,6 +3261,7 @@ class Database:
             "remind_enabled": remind_enabled,
             "is_done": is_done,
             "item_status": row.get("item_status") or derived_status,
+            "steps": cls._parse_steps_json(row.get("steps_json")),
         }
 
     def list_all_daily_plan_items(self, user_id: str) -> list[dict[str, Any]]:
@@ -3305,6 +3387,18 @@ class Database:
                 reminder_id = None
 
             created_at = existing["created_at"] if existing else now
+            raw_steps_opt = raw.get("steps")
+            if raw_steps_opt is not None:
+                item_steps = self._normalize_steps_list(
+                    [dict(s) for s in raw_steps_opt]
+                )
+            elif existing:
+                item_steps = list(existing.get("steps") or [])
+            else:
+                item_steps = []
+            steps_json_str = (
+                json.dumps(item_steps, ensure_ascii=False) if item_steps else None
+            )
             with self._conn() as conn:
                 if existing:
                     conn.execute(
@@ -3312,7 +3406,7 @@ class Database:
                         UPDATE daily_plan_items
                         SET category = ?, details = ?, remind_at_time = ?,
                             remind_enabled = ?, reminder_id = ?, is_done = ?,
-                            item_status = ?, position = ?, updated_at = ?
+                            item_status = ?, steps_json = ?, position = ?, updated_at = ?
                         WHERE id = ? AND user_id = ?
                         """,
                         (
@@ -3323,6 +3417,7 @@ class Database:
                             reminder_id,
                             1 if is_done else 0,
                             item_status,
+                            steps_json_str,
                             idx,
                             now,
                             item_id,
@@ -3335,9 +3430,9 @@ class Database:
                         INSERT INTO daily_plan_items (
                             id, user_id, plan_date, category, details,
                             remind_at_time, remind_enabled, reminder_id,
-                            is_done, item_status, position, created_at, updated_at
+                            is_done, item_status, steps_json, position, created_at, updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item_id,
@@ -3350,6 +3445,7 @@ class Database:
                             reminder_id,
                             1 if is_done else 0,
                             item_status,
+                            steps_json_str,
                             idx,
                             created_at,
                             now,
@@ -3368,6 +3464,7 @@ class Database:
                     "reminder_id": reminder_id,
                     "is_done": is_done,
                     "item_status": item_status,
+                    "steps": item_steps,
                     "position": idx,
                     "created_at": created_at,
                     "updated_at": now,
@@ -3420,6 +3517,7 @@ class Database:
         user_id: str,
         item_id: str,
         target_date: str,
+        move_reminder: bool = True,
         timezone_offset_minutes: int | None = None,
     ) -> dict[str, Any] | None:
         """Move an incomplete plan item cleanly to another date without marking failure."""
@@ -3439,7 +3537,12 @@ class Database:
         remind_enabled = bool(row.get("remind_enabled"))
         remind_at = row.get("remind_at_time")
         rem_id = row.get("reminder_id")
-        if remind_enabled and remind_at and rem_id:
+        if rem_id and not move_reminder:
+            # Explicitly detach reminder from the moved task copy while preserving the reminder untouched!
+            rem_id = None
+            remind_enabled = False
+            remind_at = None
+        elif remind_enabled and remind_at and rem_id:
             user = self.get_user(user_id)
             offset = (
                 timezone_offset_minutes
@@ -3456,15 +3559,351 @@ class Database:
             conn.execute(
                 """
                 UPDATE daily_plan_items
-                SET plan_date = ?, position = ?, reminder_id = ?, item_status = ?, updated_at = ?
+                SET plan_date = ?, position = ?, reminder_id = ?,
+                    remind_enabled = ?, remind_at_time = ?, item_status = ?, updated_at = ?
                 WHERE id = ? AND user_id = ?
                 """,
-                (target_date, next_pos, rem_id, next_status, now, item_id, user_id),
+                (
+                    target_date,
+                    next_pos,
+                    rem_id,
+                    1 if remind_enabled else 0,
+                    remind_at,
+                    next_status,
+                    now,
+                    item_id,
+                    user_id,
+                ),
             )
             updated = conn.execute(
                 "SELECT * FROM daily_plan_items WHERE id = ?", (item_id,)
             ).fetchone()
         return self._format_plan_row(updated) if updated else None
+
+    def list_daily_closures(self, user_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM daily_closures WHERE user_id = ? ORDER BY closure_date DESC LIMIT 90",
+                (user_id,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                decs = json.loads(str(r.get("decisions_json") or "[]"))
+            except Exception:
+                decs = []
+            try:
+                prios = json.loads(str(r.get("tomorrow_priorities_json") or "[]"))
+            except Exception:
+                prios = []
+            out.append(
+                {
+                    "id": r["id"],
+                    "user_id": r["user_id"],
+                    "closure_date": r["closure_date"],
+                    "completed_count": int(r.get("completed_count") or 0),
+                    "incomplete_count": int(r.get("incomplete_count") or 0),
+                    "focus_sessions_count": int(r.get("focus_sessions_count") or 0),
+                    "focus_minutes_total": int(r.get("focus_minutes_total") or 0),
+                    "decisions": decs if isinstance(decs, list) else [],
+                    "tomorrow_priorities": prios if isinstance(prios, list) else [],
+                    "note": r.get("note"),
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+            )
+        return out
+
+    def get_daily_closure_summary(
+        self,
+        user_id: str,
+        plan_date: str,
+    ) -> dict[str, Any]:
+        """Compute factual end-of-day summary strictly from persisted DB records."""
+        user = self.get_user(user_id)
+        if not user:
+            raise ValueError("User not found")
+        offset = int(user.get("timezone_offset_minutes", 120) or 120)
+        plan_items = self.list_daily_plan_items(user_id, plan_date)
+        completed_items = [i for i in plan_items if i["is_done"]]
+        incomplete_items_raw = [i for i in plan_items if not i["is_done"]]
+
+        reminders = self.list_reminders(user_id)
+        linked_rem_ids = {
+            str(i.get("reminder_id"))
+            for i in plan_items
+            if i.get("reminder_id")
+        }
+        rem_by_id = {str(r["id"]): r for r in reminders}
+        done_reminders_today: list[dict[str, Any]] = []
+        for rem in reminders:
+            if str(rem["id"]) in linked_rem_ids:
+                continue
+            try:
+                dt = datetime.fromisoformat(str(rem["due_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                local_d = (dt.astimezone(timezone.utc) + timedelta(minutes=offset)).date().isoformat()
+                if local_d == plan_date and rem["status"] == "done":
+                    done_reminders_today.append(rem)
+            except Exception:
+                continue
+
+        incomplete_enriched: list[dict[str, Any]] = []
+        for item in incomplete_items_raw:
+            rid = item.get("reminder_id")
+            rem = rem_by_id.get(str(rid)) if rid else None
+            incomplete_enriched.append(
+                {
+                    **item,
+                    "has_linked_reminder": bool(item.get("remind_enabled") and rem is not None),
+                    "reminder_due_at": rem.get("due_at") if rem else None,
+                    "reminder_title": rem.get("title") if rem else None,
+                }
+            )
+
+        all_sessions = self.list_focus_sessions(user_id, limit=80)
+        focus_today_count = 0
+        focus_seconds_total = 0
+        for s in all_sessions:
+            try:
+                st_dt = datetime.fromisoformat(str(s["started_at"]).replace("Z", "+00:00"))
+                if st_dt.tzinfo is None:
+                    st_dt = st_dt.replace(tzinfo=timezone.utc)
+                s_local_d = (st_dt.astimezone(timezone.utc) + timedelta(minutes=offset)).date().isoformat()
+                if s_local_d != plan_date:
+                    continue
+                focus_today_count += 1
+                total_sec = int(s["duration_minutes"]) * 60
+                if s["status"] in {"active", "paused"}:
+                    elapsed = max(0, total_sec - int(s.get("remaining_seconds") or 0))
+                    focus_seconds_total += elapsed
+                elif s.get("ended_at"):
+                    en_dt = datetime.fromisoformat(str(s["ended_at"]).replace("Z", "+00:00"))
+                    if en_dt.tzinfo is None:
+                        en_dt = en_dt.replace(tzinfo=timezone.utc)
+                    raw_elapsed = max(0, int((en_dt - st_dt).total_seconds()) - int(s.get("paused_total_seconds") or 0))
+                    focus_seconds_total += min(total_sec, raw_elapsed)
+            except Exception:
+                continue
+
+        base_d = datetime.strptime(plan_date, "%Y-%m-%d").date()
+        tomorrow_date = (base_d + timedelta(days=1)).isoformat()
+        tomorrow_items = self.list_daily_plan_items(user_id, tomorrow_date)
+
+        closures = [c for c in self.list_daily_closures(user_id) if c["closure_date"] == plan_date]
+        existing_closure = closures[0] if closures else None
+
+        completed_total = len(completed_items) + len(done_reminders_today)
+        incomplete_total = len(incomplete_enriched)
+        has_sufficient_data = (completed_total + incomplete_total + focus_today_count) > 0
+
+        return {
+            "plan_date": plan_date,
+            "tomorrow_date": tomorrow_date,
+            "completed_count": completed_total,
+            "incomplete_count": incomplete_total,
+            "focus_sessions_count": focus_today_count,
+            "focus_minutes_total": round(focus_seconds_total / 60),
+            "completed_items": completed_items,
+            "incomplete_items": incomplete_enriched,
+            "tomorrow_items": tomorrow_items,
+            "existing_closure": existing_closure,
+            "has_sufficient_data": has_sufficient_data,
+        }
+
+    def save_daily_closure(
+        self,
+        *,
+        user_id: str,
+        plan_date: str,
+        decisions: list[dict[str, Any]],
+        tomorrow_priorities: list[dict[str, Any]],
+        note: str | None = None,
+        timezone_offset_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        """Apply explicit end-of-day decisions & idempotently persist tomorrow's max-3 priorities."""
+        user = self.get_user(user_id)
+        if not user:
+            raise ValueError("User not found")
+        summary_before = self.get_daily_closure_summary(user_id, plan_date)
+        tomorrow_date = summary_before["tomorrow_date"]
+        now = utc_now_iso()
+
+        # 1. Apply explicit move decisions only when not already moved to target_date (idempotent!)
+        moved_id_map: dict[str, str] = {}
+        for dec in decisions:
+            item_id = str(dec.get("item_id") or "").strip()
+            action = str(dec.get("action") or "keep")
+            if not item_id or action == "keep":
+                continue
+            target_d = tomorrow_date if action == "tomorrow" else str(dec.get("target_date") or "").strip()
+            if not target_d:
+                continue
+            with self._conn() as conn:
+                cur_row = conn.execute(
+                    "SELECT * FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                    (item_id, user_id),
+                ).fetchone()
+            if not cur_row or bool(cur_row.get("is_done")):
+                continue
+            if str(cur_row.get("plan_date")) == target_d:
+                # Already on target_d from an earlier save; do not duplicate or re-modify reminder!
+                moved_id_map[item_id] = item_id
+                continue
+            moved = self.rollover_daily_plan_item(
+                user_id=user_id,
+                item_id=item_id,
+                target_date=target_d,
+                move_reminder=bool(dec.get("move_reminder", False)),
+                timezone_offset_minutes=timezone_offset_minutes,
+            )
+            if moved:
+                moved_id_map[item_id] = str(moved["id"])
+
+        # 2. Enforce max 3 tomorrow priorities and apply edits/ordering without creating duplicates
+        capped_priorities = list(tomorrow_priorities[:3])
+        tomorrow_existing = self.list_daily_plan_items(user_id, tomorrow_date)
+        by_id = {str(it["id"]): it for it in tomorrow_existing}
+        ordered_priority_ids: list[str] = []
+        clean_priorities_snapshot: list[dict[str, Any]] = []
+
+        for idx, pr in enumerate(capped_priorities):
+            pid = str(pr.get("id") or "").strip()
+            resolved_id = moved_id_map.get(pid, pid) if pid else ""
+            details_text = str(pr.get("details") or "").strip()
+            category_text = str(pr.get("category") or "مهامي").strip() or "مهامي"
+            if not details_text:
+                continue
+            if resolved_id and resolved_id in by_id:
+                existing_row = by_id[resolved_id]
+                rem_id = existing_row.get("reminder_id")
+                rem_title = f"{category_text}: {details_text}"[:240]
+                if rem_id and details_text != existing_row.get("details"):
+                    self.update_reminder(str(rem_id), title=rem_title)
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE daily_plan_items SET details = ?, category = ?, position = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                        (details_text, category_text, idx, now, resolved_id, user_id),
+                    )
+                ordered_priority_ids.append(resolved_id)
+                clean_priorities_snapshot.append(
+                    {"id": resolved_id, "category": category_text, "details": details_text}
+                )
+            else:
+                # Check if same details already exist on tomorrow_date before inserting (reopen safety!)
+                dup_match = next(
+                    (
+                        it
+                        for it in tomorrow_existing
+                        if str(it["details"]).strip() == details_text
+                    ),
+                    None,
+                )
+                if dup_match:
+                    resolved_id = str(dup_match["id"])
+                    with self._conn() as conn:
+                        conn.execute(
+                            "UPDATE daily_plan_items SET position = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                            (idx, now, resolved_id, user_id),
+                        )
+                else:
+                    resolved_id = str(uuid.uuid4())
+                    with self._conn() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO daily_plan_items (
+                                id, user_id, plan_date, category, details,
+                                remind_at_time, remind_enabled, reminder_id,
+                                is_done, item_status, position, created_at, updated_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, NULL, 0, NULL, 0, 'unscheduled', ?, ?, ?)
+                            """,
+                            (
+                                resolved_id,
+                                user_id,
+                                tomorrow_date,
+                                category_text,
+                                details_text,
+                                idx,
+                                now,
+                                now,
+                            ),
+                        )
+                ordered_priority_ids.append(resolved_id)
+                clean_priorities_snapshot.append(
+                    {"id": resolved_id, "category": category_text, "details": details_text}
+                )
+
+        # Shift any remaining non-priority tomorrow items after capped priorities cleanly
+        pos_cursor = len(ordered_priority_ids)
+        for it in self.list_daily_plan_items(user_id, tomorrow_date):
+            if str(it["id"]) in ordered_priority_ids:
+                continue
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE daily_plan_items SET position = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (pos_cursor, now, it["id"], user_id),
+                )
+            pos_cursor += 1
+
+        clean_decisions = [dict(d) for d in decisions]
+        with self._conn() as conn:
+            existing_row = conn.execute(
+                "SELECT id FROM daily_closures WHERE user_id = ? AND closure_date = ?",
+                (user_id, plan_date),
+            ).fetchone()
+            if existing_row:
+                conn.execute(
+                    """
+                    UPDATE daily_closures
+                    SET completed_count = ?, incomplete_count = ?,
+                        focus_sessions_count = ?, focus_minutes_total = ?,
+                        decisions_json = ?, tomorrow_priorities_json = ?,
+                        note = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        summary_before["completed_count"],
+                        summary_before["incomplete_count"],
+                        summary_before["focus_sessions_count"],
+                        summary_before["focus_minutes_total"],
+                        json.dumps(clean_decisions, ensure_ascii=False),
+                        json.dumps(clean_priorities_snapshot, ensure_ascii=False),
+                        (note.strip()[:400] if note and note.strip() else None),
+                        now,
+                        existing_row["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO daily_closures (
+                        id, user_id, closure_date, completed_count, incomplete_count,
+                        focus_sessions_count, focus_minutes_total, decisions_json,
+                        tomorrow_priorities_json, note, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        plan_date,
+                        summary_before["completed_count"],
+                        summary_before["incomplete_count"],
+                        summary_before["focus_sessions_count"],
+                        summary_before["focus_minutes_total"],
+                        json.dumps(clean_decisions, ensure_ascii=False),
+                        json.dumps(clean_priorities_snapshot, ensure_ascii=False),
+                        (note.strip()[:400] if note and note.strip() else None),
+                        now,
+                        now,
+                    ),
+                )
+
+        refreshed = self.get_daily_closure_summary(user_id, plan_date)
+        refreshed["saved"] = True
+        return refreshed
 
     def get_daily_azkar(self, user_id: str, plan_date: str) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -3996,9 +4435,102 @@ class Database:
             )
 
     # --- Timestamp-Based Focus Sessions ---
+    def update_daily_plan_item_steps(
+        self,
+        user_id: str,
+        item_id: str,
+        steps: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Persist approved breakdown steps on an existing daily plan task without altering is_done."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            clean_steps = self._normalize_steps_list(steps)
+            steps_str = json.dumps(clean_steps, ensure_ascii=False) if clean_steps else None
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE daily_plan_items SET steps_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (steps_str, now, item_id, user_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM daily_plan_items WHERE id = ?", (item_id,)
+            ).fetchone()
+        return self._format_plan_row(updated) if updated else None
+
+    def update_reminder_steps(
+        self,
+        user_id: str,
+        reminder_id: str,
+        steps: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Persist approved breakdown steps on an existing reminder without altering status."""
+        existing = self.get_reminder(reminder_id)
+        if not existing or existing["user_id"] != user_id:
+            return None
+        clean_steps = self._normalize_steps_list(steps)
+        steps_str = json.dumps(clean_steps, ensure_ascii=False) if clean_steps else None
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE reminders SET steps_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (steps_str, now, reminder_id, user_id),
+            )
+        return self.get_reminder(reminder_id)
+
+    def _get_linked_task_steps(
+        self, user_id: str, source_type: str | None, source_id: str | None
+    ) -> list[dict[str, Any]]:
+        if not source_id:
+            return []
+        if source_type == "daily_plan":
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT steps_json FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                    (source_id, user_id),
+                ).fetchone()
+            return self._parse_steps_json((row or {}).get("steps_json"))
+        if source_type == "reminder":
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT steps_json FROM reminders WHERE id = ? AND user_id = ?",
+                    (source_id, user_id),
+                ).fetchone()
+            return self._parse_steps_json((row or {}).get("steps_json"))
+        return []
+
+    def _is_linked_task_completed(
+        self, user_id: str, source_type: str | None, source_id: str | None
+    ) -> bool:
+        """Return True only when a linked daily plan item or reminder is already completed."""
+        if not source_id:
+            return False
+        if source_type == "daily_plan":
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT is_done FROM daily_plan_items WHERE id = ? AND user_id = ?",
+                    (source_id, user_id),
+                ).fetchone()
+            return bool(row.get("is_done")) if row else True
+        if source_type == "reminder":
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT status FROM reminders WHERE id = ? AND user_id = ?",
+                    (source_id, user_id),
+                ).fetchone()
+            return (str(row.get("status")) == "done") if row else True
+        return False
+
     @staticmethod
     def _serialize_focus_session(
-        row: dict[str, Any], *, now_utc: datetime | None = None
+        row: dict[str, Any],
+        *,
+        now_utc: datetime | None = None,
+        linked_task_done: bool = False,
+        linked_steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         now = now_utc or datetime.now(timezone.utc)
         status = str(row["status"])
@@ -4044,6 +4576,10 @@ class Database:
             "target_ends_at": row["target_ends_at"],
             "paused_at": row.get("paused_at"),
             "paused_total_seconds": int(row.get("paused_total_seconds") or 0),
+            "where_left_off": row.get("where_left_off"),
+            "resume_dismissed": bool(row.get("resume_dismissed", 0)),
+            "linked_task_done": linked_task_done,
+            "steps": linked_steps if linked_steps is not None else [],
             "ended_at": row.get("ended_at"),
             "remaining_seconds": remaining,
             "expired_while_away": expired_while_away,
@@ -4057,7 +4593,16 @@ class Database:
             row = conn.execute(
                 "SELECT * FROM focus_sessions WHERE id = ?", (session_id,)
             ).fetchone()
-        return self._serialize_focus_session(row, now_utc=now_utc) if row else None
+        if not row:
+            return None
+        uid = str(row["user_id"])
+        stype = row.get("source_type")
+        sid = row.get("source_id")
+        linked_done = self._is_linked_task_completed(uid, stype, sid)
+        linked_steps = self._get_linked_task_steps(uid, stype, sid)
+        return self._serialize_focus_session(
+            row, now_utc=now_utc, linked_task_done=linked_done, linked_steps=linked_steps
+        )
 
     def get_active_focus_session(
         self, user_id: str, *, now_utc: datetime | None = None
@@ -4071,7 +4616,15 @@ class Database:
                 """,
                 (user_id,),
             ).fetchone()
-        return self._serialize_focus_session(row, now_utc=now_utc) if row else None
+        if not row:
+            return None
+        stype = row.get("source_type")
+        sid = row.get("source_id")
+        linked_done = self._is_linked_task_completed(user_id, stype, sid)
+        linked_steps = self._get_linked_task_steps(user_id, stype, sid)
+        return self._serialize_focus_session(
+            row, now_utc=now_utc, linked_task_done=linked_done, linked_steps=linked_steps
+        )
 
     def create_focus_session(
         self,
@@ -4084,8 +4637,12 @@ class Database:
         step_text: str | None = None,
         started_at_utc: datetime | None = None,
     ) -> dict[str, Any]:
-        if self.get_active_focus_session(user_id) is not None:
-            raise ValueError("active_session_exists")
+        existing_active = self.get_active_focus_session(user_id)
+        if existing_active is not None:
+            if existing_active.get("linked_task_done"):
+                self.finish_focus_session(existing_active["id"], outcome="done")
+            else:
+                raise ValueError("active_session_exists")
         now = started_at_utc or datetime.now(timezone.utc)
         mins = max(1, min(180, int(duration_minutes)))
         target = now + timedelta(minutes=mins)
@@ -4097,9 +4654,9 @@ class Database:
                 INSERT INTO focus_sessions (
                     id, user_id, task_title, source_type, source_id, step_text,
                     duration_minutes, status, started_at, target_ends_at,
-                    paused_total_seconds, updated_at
+                    paused_total_seconds, resume_dismissed, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, 0, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, 0, 0, ?)
                 """,
                 (
                     sid,
@@ -4162,12 +4719,83 @@ class Database:
                 """
                 UPDATE focus_sessions
                 SET status = 'active', paused_at = NULL, target_ends_at = ?,
-                    paused_total_seconds = ?, updated_at = ?
+                    paused_total_seconds = ?, resume_dismissed = 0, updated_at = ?
                 WHERE id = ?
                 """,
                 (new_target.isoformat(), next_paused_total, now_iso, session_id),
             )
         return self.get_focus_session(session_id, now_utc=now)
+
+    def save_focus_checkpoint(
+        self, session_id: str, note: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        """Persist user-approved 'where I left off' note without changing timer state."""
+        sess = self.get_focus_session(session_id, now_utc=now_utc)
+        if not sess:
+            return None
+        clean_note = note.strip()[:300]
+        now = now_utc or datetime.now(timezone.utc)
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE focus_sessions SET where_left_off = ?, updated_at = ? WHERE id = ?",
+                (clean_note or None, now.isoformat(), session_id),
+            )
+        return self.get_focus_session(session_id, now_utc=now)
+
+    def dismiss_focus_resume_card(
+        self, session_id: str, *, now_utc: datetime | None = None
+    ) -> dict[str, Any] | None:
+        """Hide the resume card cleanly without deleting any underlying task or reminder."""
+        sess = self.get_focus_session(session_id, now_utc=now_utc)
+        if not sess:
+            return None
+        now = now_utc or datetime.now(timezone.utc)
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE focus_sessions SET resume_dismissed = 1, updated_at = ? WHERE id = ?",
+                (now.isoformat(), session_id),
+            )
+        return self.get_focus_session(session_id, now_utc=now)
+
+    def restart_focus_session(
+        self,
+        session_id: str,
+        *,
+        duration_minutes: int | None = None,
+        step_text: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Close the previous session and start a single fresh one without duplicates."""
+        old = self.get_focus_session(session_id, now_utc=now_utc)
+        if not old:
+            return None
+        now = now_utc or datetime.now(timezone.utc)
+        mins = (
+            max(1, min(180, int(duration_minutes)))
+            if duration_minutes is not None
+            else int(old["duration_minutes"])
+        )
+        next_step = (
+            step_text.strip()
+            if (step_text is not None and step_text.strip())
+            else old.get("step_text")
+        )
+        if old["status"] in {"active", "paused"}:
+            self.finish_focus_session(
+                session_id, outcome="ended_early", now_utc=now
+            )
+        # Ensure any stale active/paused session for this user is closed cleanly before creating.
+        while (extra := self.get_active_focus_session(old["user_id"], now_utc=now)) is not None:
+            self.finish_focus_session(extra["id"], outcome="ended_early", now_utc=now)
+        return self.create_focus_session(
+            user_id=old["user_id"],
+            task_title=old["task_title"],
+            duration_minutes=mins,
+            source_type=old.get("source_type") or "chat",
+            source_id=old.get("source_id"),
+            step_text=next_step,
+            started_at_utc=now,
+        )
 
     def finish_focus_session(
         self,

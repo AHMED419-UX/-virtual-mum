@@ -22,6 +22,8 @@ class FocusSessionController extends ChangeNotifier {
   final ValueNotifier<int> remainingSecondsNotifier = ValueNotifier<int>(0);
   Timer? _ticker;
   bool _disposed = false;
+  bool _restoredFromStorage = false;
+  bool _checkpointQuestionSkipped = false;
 
   FocusSessionController({
     required this.apiClient,
@@ -32,13 +34,25 @@ class FocusSessionController extends ChangeNotifier {
   FocusSessionModel? get activeSession => _activeSession;
   bool get busy => _busy;
   int get displaySeconds => _displaySeconds;
+  bool get checkpointQuestionSkipped => _checkpointQuestionSkipped;
   bool get hasActiveOrPaused =>
       _activeSession != null &&
       (_activeSession!.status == 'active' || _activeSession!.status == 'paused');
 
+  bool get shouldShowResumeCard {
+    final sess = _activeSession;
+    if (sess == null || !hasActiveOrPaused) return false;
+    if (sess.resumeDismissed || sess.linkedTaskDone) return false;
+    final isExpired = sess.status == 'active' && _displaySeconds <= 0;
+    return _restoredFromStorage ||
+        sess.status == 'paused' ||
+        sess.expiredWhileAway ||
+        isExpired;
+  }
+
   String get _cacheKey => 'active_focus_session_$userId';
 
-  Future<void> restore() async {
+  Future<void> restore({bool fromResumeLifecycle = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final cachedRaw = prefs.getString(_cacheKey);
@@ -47,7 +61,12 @@ class FocusSessionController extends ChangeNotifier {
           Map<String, dynamic>.from(jsonDecode(cachedRaw) as Map),
         );
         if (decoded.status == 'active' || decoded.status == 'paused') {
-          _setActive(decoded, persistCache: false);
+          if (!fromResumeLifecycle &&
+              !decoded.resumeDismissed &&
+              !decoded.linkedTaskDone) {
+            _restoredFromStorage = true;
+          }
+          await _setActive(decoded, persistCache: false);
         }
       }
     } catch (_) {}
@@ -56,8 +75,17 @@ class FocusSessionController extends ChangeNotifier {
       final remote = await apiClient.getActiveFocusSession(userId);
       if (_disposed) return;
       if (remote != null) {
+        if (!remote.resumeDismissed && !remote.linkedTaskDone) {
+          if (!fromResumeLifecycle ||
+              remote.expiredWhileAway ||
+              remote.remainingSeconds <= 0) {
+            _restoredFromStorage = true;
+          }
+        }
+        // Never auto-resume or re-schedule notifications on restore().
         await _setActive(remote);
       } else if (_activeSession != null) {
+        _restoredFromStorage = false;
         await _clearActive();
       }
     } catch (_) {
@@ -71,9 +99,9 @@ class FocusSessionController extends ChangeNotifier {
     if (_activeSession != null) {
       _recomputeDisplay();
       _syncTicker();
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
-    await restore();
+    await restore(fromResumeLifecycle: true);
   }
 
   Future<void> _setActive(
@@ -117,7 +145,9 @@ class FocusSessionController extends ChangeNotifier {
   void _syncTicker() {
     _ticker?.cancel();
     _ticker = null;
-    if (_activeSession == null || _activeSession!.status != 'active') {
+    if (_activeSession == null ||
+        _activeSession!.status != 'active' ||
+        _displaySeconds <= 0) {
       return;
     }
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -156,6 +186,8 @@ class FocusSessionController extends ChangeNotifier {
         stepText: stepText,
         durationMinutes: durationMinutes,
       );
+      _restoredFromStorage = false;
+      _checkpointQuestionSkipped = false;
       await _setActive(created);
       final targetDt = DateTime.tryParse(created.targetEndsAt);
       if (targetDt != null) {
@@ -197,7 +229,7 @@ class FocusSessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> resume() async {
+  Future<void> resume({bool fromUserClick = true}) async {
     final cur = _activeSession;
     if (cur == null || cur.status != 'paused' || _busy) return;
     _busy = true;
@@ -207,6 +239,9 @@ class FocusSessionController extends ChangeNotifier {
         sessionId: cur.id,
         action: 'resume',
       );
+      if (fromUserClick) {
+        _restoredFromStorage = false;
+      }
       await _setActive(updated);
       final targetDt = DateTime.tryParse(updated.targetEndsAt);
       if (targetDt != null) {
@@ -216,6 +251,87 @@ class FocusSessionController extends ChangeNotifier {
           dueAt: targetDt.toLocal(),
         );
       }
+    } finally {
+      _busy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> saveCheckpoint(String note) async {
+    final cur = _activeSession;
+    final clean = note.trim();
+    if (cur == null || clean.isEmpty || _busy) return;
+    _busy = true;
+    if (!_disposed) notifyListeners();
+    try {
+      final updated = await apiClient.updateFocusSession(
+        sessionId: cur.id,
+        action: 'save_checkpoint',
+        whereLeftOff: clean,
+      );
+      await _setActive(updated);
+    } finally {
+      _busy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void skipCheckpointPrompt() {
+    _checkpointQuestionSkipped = true;
+    if (!_disposed) notifyListeners();
+  }
+
+  void markResumePromptHandled() {
+    _restoredFromStorage = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> dismissResumeCard() async {
+    final cur = _activeSession;
+    if (cur == null || _busy) return;
+    _busy = true;
+    if (!_disposed) notifyListeners();
+    try {
+      final updated = await apiClient.updateFocusSession(
+        sessionId: cur.id,
+        action: 'dismiss_resume',
+      );
+      _restoredFromStorage = false;
+      await _setActive(updated);
+    } finally {
+      _busy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<FocusSessionModel?> restartSession({
+    int? durationMinutes,
+    String? stepText,
+  }) async {
+    final cur = _activeSession;
+    if (cur == null || _busy) return null;
+    _busy = true;
+    if (!_disposed) notifyListeners();
+    try {
+      await NotificationService.instance.cancelReminder('focus-${cur.id}');
+      final fresh = await apiClient.updateFocusSession(
+        sessionId: cur.id,
+        action: 'restart',
+        durationMinutes: durationMinutes ?? cur.durationMinutes,
+        stepText: stepText ?? cur.stepText,
+      );
+      _restoredFromStorage = false;
+      _checkpointQuestionSkipped = false;
+      await _setActive(fresh);
+      final targetDt = DateTime.tryParse(fresh.targetEndsAt);
+      if (targetDt != null) {
+        await NotificationService.instance.scheduleReminder(
+          reminderId: 'focus-${fresh.id}',
+          title: 'انتهت جلسة التركيز: ${fresh.taskTitle}',
+          dueAt: targetDt.toLocal(),
+        );
+      }
+      return fresh;
     } finally {
       _busy = false;
       if (!_disposed) notifyListeners();
@@ -234,6 +350,8 @@ class FocusSessionController extends ChangeNotifier {
         outcome: outcome,
       );
       await NotificationService.instance.cancelReminder('focus-${cur.id}');
+      _restoredFromStorage = false;
+      _checkpointQuestionSkipped = false;
       await _clearActive();
       return finished;
     } finally {
@@ -267,7 +385,12 @@ class FocusActiveBanner extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final sess = controller.activeSession;
-        if (sess == null) return const SizedBox.shrink();
+        if (sess == null ||
+            sess.resumeDismissed ||
+            sess.linkedTaskDone ||
+            controller.shouldShowResumeCard) {
+          return const SizedBox.shrink();
+        }
         final secs = controller.displaySeconds;
         final isPaused = sess.status == 'paused';
         final isFinished = secs <= 0 && !isPaused;
@@ -370,6 +493,395 @@ class FocusActiveBanner extends StatelessWidget {
   }
 }
 
+/// Compact dismissible «كمّل من مكانك» recovery card rendered inside Chat & Daily Hub.
+class ResumeFocusCard extends StatefulWidget {
+  final FocusSessionController controller;
+  final VoidCallback onOpenSheet;
+  final EdgeInsetsGeometry margin;
+
+  const ResumeFocusCard({
+    super.key,
+    required this.controller,
+    required this.onOpenSheet,
+    this.margin = const EdgeInsets.fromLTRB(16, 8, 16, 4),
+  });
+
+  @override
+  State<ResumeFocusCard> createState() => _ResumeFocusCardState();
+}
+
+class _ResumeFocusCardState extends State<ResumeFocusCard> {
+  final TextEditingController _checkpointCtrl = TextEditingController();
+  bool _savingNote = false;
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _checkpointCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveNote() async {
+    final text = _checkpointCtrl.text.trim();
+    if (text.isEmpty || _savingNote) return;
+    setState(() {
+      _savingNote = true;
+      _errorText = null;
+    });
+    try {
+      await widget.controller.saveCheckpoint(text);
+      _checkpointCtrl.clear();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر حفظ النقطة.'));
+      }
+    } finally {
+      if (mounted) setState(() => _savingNote = false);
+    }
+  }
+
+  Future<void> _handleContinue(FocusSessionModel sess) async {
+    setState(() => _errorText = null);
+    try {
+      if (sess.status == 'paused') {
+        await widget.controller.resume(fromUserClick: true);
+      } else {
+        widget.controller.markResumePromptHandled();
+      }
+      if (mounted) widget.onOpenSheet();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر استكمال الجلسة.'));
+      }
+    }
+  }
+
+  Future<void> _handleRestart() async {
+    setState(() => _errorText = null);
+    try {
+      await widget.controller.restartSession();
+      if (mounted) widget.onOpenSheet();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر بدء جلسة جديدة.'));
+      }
+    }
+  }
+
+  Future<void> _handleDismiss() async {
+    setState(() => _errorText = null);
+    try {
+      await widget.controller.dismissResumeCard();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر إغلاق البطاقة.'));
+      }
+    }
+  }
+
+  Future<void> _handleExpiredDone(FocusSessionModel sess) async {
+    setState(() => _errorText = null);
+    try {
+      final finished = await widget.controller.finish('done');
+      if (finished != null &&
+          sess.sourceId != null &&
+          (sess.sourceType == 'daily_plan' || sess.sourceType == 'reminder') &&
+          widget.controller.onConfirmLinkedTaskDone != null) {
+        await widget.controller.onConfirmLinkedTaskDone!(
+          sess.sourceType,
+          sess.sourceId,
+        );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تسجيل إنجاز المهمة ✅')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر تسجيل النتيجة.'));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = AppTheme.of(context);
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        if (!widget.controller.shouldShowResumeCard) {
+          return const SizedBox.shrink();
+        }
+        final sess = widget.controller.activeSession!;
+        return ValueListenableBuilder<int>(
+          valueListenable: widget.controller.remainingSecondsNotifier,
+          builder: (context, liveSecs, _) {
+            final isExpired = sess.expiredWhileAway ||
+                (sess.status == 'active' && liveSecs <= 0);
+            final isPaused = sess.status == 'paused' && !isExpired;
+            final mm = (liveSecs ~/ 60).toString().padLeft(2, '0');
+            final ss = (liveSecs % 60).toString().padLeft(2, '0');
+            final accent = isExpired
+                ? pal.amberGlow
+                : (isPaused ? pal.coral : pal.teal);
+            final statusBadgeText = isExpired
+                ? 'منتهية — مش شغالة'
+                : (isPaused ? 'متوقفة مؤقتًا' : 'محفوظة بالوقت الفعلي');
+            final showQuestion = (sess.whereLeftOff ?? '').trim().isEmpty &&
+                !widget.controller.checkpointQuestionSkipped;
+
+            final card = Container(
+              margin: widget.margin,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: pal.cardElevated,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        isExpired
+                            ? Icons.flag_circle_rounded
+                            : Icons.play_circle_outline_rounded,
+                        size: 18,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'كمّل من مكانك',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: pal.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Semantics(
+                        container: true,
+                        excludeSemantics: true,
+                        label: 'حالة الاستعادة: $statusBadgeText',
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            statusBadgeText,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              sess.taskTitle,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.textPrimary,
+                              ),
+                            ),
+                            if (sess.stepText != null &&
+                                sess.stepText!.trim().isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                'الخطوة التالية: ${sess.stepText}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: pal.textMuted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: pal.surfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: pal.borderSubtle),
+                        ),
+                        child: Text(
+                          isExpired ? '00:00' : '$mm:$ss',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if ((sess.whereLeftOff ?? '').trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'فين وقفت: ${sess.whereLeftOff}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: pal.teal,
+                      ),
+                    ),
+                  ],
+                  if (isExpired) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'انتهى وقت الجلسة أثناء غيابك — هل خلصت المهمة؟',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: pal.amberGlow,
+                      ),
+                    ),
+                  ],
+                  if (showQuestion && !isExpired) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _checkpointCtrl,
+                      maxLength: 200,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        counterText: '',
+                        labelText: 'فين وقفت؟ (اختياري)',
+                        hintText: 'اكتب آخر نقطة وصلت لها لو حابب...',
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        FilledButton.tonal(
+                          onPressed: _savingNote ? null : _saveNote,
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: Text(
+                            _savingNote ? 'جاري الحفظ...' : 'حفظ النقطة',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.controller.skipCheckpointPrompt,
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('تخطي', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (_errorText != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _errorText!,
+                      style: const TextStyle(color: AppTheme.danger, fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (isExpired)
+                        FilledButton.icon(
+                          onPressed: widget.controller.busy
+                              ? null
+                              : () => _handleExpiredDone(sess),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: pal.teal,
+                            foregroundColor: Colors.white,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.check_rounded, size: 16),
+                          label: const Text('أيوه، خلصت ✅'),
+                        )
+                      else
+                        FilledButton.icon(
+                          onPressed: widget.controller.busy
+                              ? null
+                              : () => _handleContinue(sess),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: pal.primary,
+                            foregroundColor: Colors.white,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                          label: const Text('كمّل الجلسة'),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed:
+                            widget.controller.busy ? null : _handleRestart,
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('ابدأ من جديد'),
+                      ),
+                      TextButton(
+                        onPressed:
+                            widget.controller.busy ? null : _handleDismiss,
+                        style: TextButton.styleFrom(
+                          foregroundColor: pal.textMuted,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('إغلاق'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+
+            if (reduceMotion) return card;
+            return TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 180),
+              builder: (context, t, child) => Opacity(
+                opacity: t,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - t) * -6),
+                  child: child,
+                ),
+              ),
+              child: card,
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
 /// Shared flow for «ساعدني أبدأ» across Chat, Daily Hub, and Reminders.
 Future<void> showHelpMeStartSheet({
   required BuildContext context,
@@ -418,6 +930,7 @@ Future<void> showFocusSessionSheet({
   String sourceType = 'chat',
   String? sourceId,
   String? stepText,
+  List<TaskStepModel> taskSteps = const [],
   int initialMinutes = 10,
   bool notificationsEnabled = false,
   Future<bool> Function()? onEnableNotificationsRequested,
@@ -437,6 +950,7 @@ Future<void> showFocusSessionSheet({
       sourceType: sourceType,
       sourceId: sourceId,
       stepText: stepText,
+      taskSteps: taskSteps,
       initialMinutes: initialMinutes,
       notificationsEnabled: notificationsEnabled,
       onEnableNotificationsRequested: onEnableNotificationsRequested,
@@ -864,6 +1378,7 @@ class _FocusSessionSheetBody extends StatefulWidget {
   final String sourceType;
   final String? sourceId;
   final String? stepText;
+  final List<TaskStepModel> taskSteps;
   final int initialMinutes;
   final bool notificationsEnabled;
   final Future<bool> Function()? onEnableNotificationsRequested;
@@ -876,6 +1391,7 @@ class _FocusSessionSheetBody extends StatefulWidget {
     required this.sourceType,
     this.sourceId,
     this.stepText,
+    this.taskSteps = const [],
     required this.initialMinutes,
     required this.notificationsEnabled,
     this.onEnableNotificationsRequested,
@@ -888,6 +1404,7 @@ class _FocusSessionSheetBody extends StatefulWidget {
 class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
   final _customMinCtrl = TextEditingController(text: '15');
   late int _pickedMinutes;
+  String? _chosenStepText;
   bool _starting = false;
   bool _notifReady = false;
   String? _error;
@@ -897,6 +1414,9 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
     super.initState();
     _pickedMinutes = widget.initialMinutes;
     _notifReady = widget.notificationsEnabled;
+    if (widget.stepText != null && widget.stepText!.trim().isNotEmpty) {
+      _chosenStepText = widget.stepText!.trim();
+    }
   }
 
   @override
@@ -941,6 +1461,10 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
   Future<void> _startNew() async {
     final title = (widget.initialTaskTitle ?? '').trim();
     if (title.isEmpty) return;
+    if (widget.taskSteps.isNotEmpty && _chosenStepText == null) {
+      setState(() => _error = 'اختار الخطوة اللي تحب تشتغل عليها أولاً.');
+      return;
+    }
     setState(() {
       _starting = true;
       _error = null;
@@ -951,7 +1475,9 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
         durationMinutes: _pickedMinutes,
         sourceType: widget.sourceType,
         sourceId: widget.sourceId,
-        stepText: widget.stepText,
+        stepText: (_chosenStepText != null && _chosenStepText!.isNotEmpty)
+            ? _chosenStepText
+            : widget.stepText,
       );
     } catch (e) {
       if (mounted) {
@@ -1135,7 +1661,54 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    if (widget.stepText != null && widget.stepText!.isNotEmpty) ...[
+                    if (widget.taskSteps.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'اختر الخطوة النشطة لهذه الجلسة:',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.of(context).textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (int i = 0; i < widget.taskSteps.length; i++)
+                            ChoiceChip(
+                              label: Text(
+                                '${i + 1}. ${widget.taskSteps[i].title}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  decoration: widget.taskSteps[i].isDone
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
+                              selected: _chosenStepText ==
+                                  widget.taskSteps[i].title,
+                              onSelected: (_) => setState(() {
+                                _error = null;
+                                _chosenStepText = widget.taskSteps[i].title;
+                              }),
+                            ),
+                          ChoiceChip(
+                            label: const Text(
+                              'المهمة كلها بدون خطوة محددة',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                            selected: _chosenStepText == '',
+                            onSelected: (_) => setState(() {
+                              _error = null;
+                              _chosenStepText = '';
+                            }),
+                          ),
+                        ],
+                      ),
+                    ] else if (widget.stepText != null &&
+                        widget.stepText!.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
                         widget.stepText!,
@@ -1214,6 +1787,45 @@ class _FocusSessionSheetBodyState extends State<_FocusSessionSheetBody> {
                       label: Text(_starting ? 'جاري البدء...' : 'ابدأ الجلسة الآن ($_pickedMinutes د)'),
                     ),
                   ] else ...[
+                    if (widget.initialTaskTitle != null &&
+                        widget.initialTaskTitle!.trim().isNotEmpty &&
+                        widget.initialTaskTitle!.trim() != sess.taskTitle.trim()) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.of(context).amberGlow.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: AppTheme.of(context).amberGlow.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'توجد جلسة مفتوحة الآن لمهمة «${sess.taskTitle}» — لا يمكن فتح جلستين في نفس الوقت.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.of(context).textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            OutlinedButton(
+                              onPressed: widget.focusController.busy
+                                  ? null
+                                  : () => _runControllerAction(() async {
+                                        await widget.focusController
+                                            .finish('ended_early');
+                                        await _startNew();
+                                      }),
+                              child: Text('أنهِ السابقة وابدأ «${widget.initialTaskTitle}»'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(

@@ -241,6 +241,23 @@ class SharedGoalCreateRequest(BaseModel):
     category: str = Field(default="study", max_length=50)
 
 
+class TaskStepPayload(BaseModel):
+    id: Optional[str] = None
+    title: str = Field(..., min_length=1, max_length=250)
+    is_done: bool = False
+    position: int = Field(default=0, ge=0, le=20)
+
+
+class TaskBreakdownSuggestRequest(BaseModel):
+    task_title: str = Field(..., min_length=1, max_length=300)
+    source_type: Literal["chat", "daily_plan", "reminder"] = "chat"
+    source_id: Optional[str] = None
+
+
+class TaskStepsSaveRequest(BaseModel):
+    steps: list[TaskStepPayload] = Field(default_factory=list, max_length=8)
+
+
 class DailyPlanItemInput(BaseModel):
     id: Optional[str] = None
     category: str = Field(default="مذاكرة", min_length=1, max_length=60)
@@ -249,6 +266,7 @@ class DailyPlanItemInput(BaseModel):
     remind_enabled: bool = False
     item_status: Optional[Literal["unscheduled", "scheduled", "done"]] = None
     is_done: bool = False
+    steps: Optional[list[TaskStepPayload]] = None
 
 
 class DailyPlanSaveRequest(BaseModel):
@@ -259,6 +277,30 @@ class DailyPlanSaveRequest(BaseModel):
 
 class DailyPlanRolloverRequest(BaseModel):
     target_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    move_reminder: bool = True
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+
+
+class DailyClosureDecisionInput(BaseModel):
+    item_id: str = Field(..., min_length=1, max_length=100)
+    action: Literal["keep", "tomorrow", "later"] = "keep"
+    target_date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    move_reminder: bool = False
+
+
+class DailyClosurePriorityInput(BaseModel):
+    id: Optional[str] = None
+    category: str = Field(default="مهامي", min_length=1, max_length=60)
+    details: str = Field(..., min_length=1, max_length=350)
+
+
+class DailyClosureSaveRequest(BaseModel):
+    plan_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    decisions: list[DailyClosureDecisionInput] = Field(default_factory=list, max_length=50)
+    tomorrow_priorities: list[DailyClosurePriorityInput] = Field(
+        default_factory=list, max_length=3
+    )
+    note: Optional[str] = Field(default=None, max_length=400)
     timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
 
 
@@ -307,10 +349,20 @@ class FocusSessionCreateRequest(BaseModel):
 
 
 class FocusSessionActionRequest(BaseModel):
-    action: Literal["pause", "resume", "finish"]
+    action: Literal[
+        "pause",
+        "resume",
+        "finish",
+        "save_checkpoint",
+        "dismiss_resume",
+        "restart",
+    ]
     outcome: Optional[
         Literal["done", "need_more_time", "could_not_start", "ended_early"]
     ] = None
+    where_left_off: Optional[str] = Field(default=None, max_length=300)
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=180)
+    step_text: Optional[str] = Field(default=None, max_length=400)
 
 
 class UserPreferencesUpdateRequest(BaseModel):

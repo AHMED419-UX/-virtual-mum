@@ -56,6 +56,7 @@ from .models import (
     ChatThreadCreateRequest,
     ChatThreadRenameRequest,
     ContactMessageRequest,
+    DailyClosureSaveRequest,
     DailyPlanRolloverRequest,
     DailyPlanSaveRequest,
     DailyPlanToggleRequest,
@@ -87,6 +88,8 @@ from .models import (
     ReminderUpdateRequest,
     SharedGoalCreateRequest,
     SosTriggerRequest,
+    TaskBreakdownSuggestRequest,
+    TaskStepsSaveRequest,
     TtsSynthesizeRequest,
     UserCreateRequest,
     UserPreferencesUpdateRequest,
@@ -960,6 +963,25 @@ def create_app(
             raise HTTPException(status_code=404, detail="Reminder not found")
         return {"reminder": updated}
 
+    @app.patch("/reminders/{reminder_id}/steps")
+    def update_reminder_steps(
+        reminder_id: str, req: TaskStepsSaveRequest, request: Request
+    ) -> dict[str, Any]:
+        existing = database.get_reminder(reminder_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        _require_auth_user(request, existing["user_id"])
+        updated = database.update_reminder_steps(
+            existing["user_id"],
+            reminder_id,
+            [s.model_dump() for s in req.steps],
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        steps_list = updated.get("steps") or []
+        all_done = bool(steps_list) and all(bool(s.get("is_done")) for s in steps_list)
+        return {"reminder": updated, "all_steps_done": all_done}
+
     @app.delete("/reminders/{reminder_id}")
     def delete_reminder(reminder_id: str, request: Request) -> dict[str, Any]:
         existing = database.get_reminder(reminder_id)
@@ -1280,6 +1302,18 @@ def create_app(
             updated = database.pause_focus_session(session_id)
         elif req.action == "resume":
             updated = database.resume_focus_session(session_id)
+        elif req.action == "save_checkpoint":
+            updated = database.save_focus_checkpoint(
+                session_id, req.where_left_off or ""
+            )
+        elif req.action == "dismiss_resume":
+            updated = database.dismiss_focus_resume_card(session_id)
+        elif req.action == "restart":
+            updated = database.restart_focus_session(
+                session_id,
+                duration_minutes=req.duration_minutes,
+                step_text=req.step_text,
+            )
         else:
             outcome = req.outcome or "ended_early"
             updated = database.finish_focus_session(session_id, outcome=outcome)
@@ -1755,6 +1789,39 @@ def create_app(
             "azkar": database.get_daily_azkar(user_id, req.plan_date),
         }
 
+    @app.post("/users/{user_id}/tasks/breakdown")
+    def suggest_task_breakdown(
+        user_id: str, req: TaskBreakdownSuggestRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        try:
+            service = ChatService(database, ai_client)
+            return service.suggest_task_breakdown(
+                user_id=user_id,
+                task_title=req.task_title,
+                source_type=req.source_type,
+                source_id=req.source_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.patch("/users/{user_id}/daily-plan/items/{item_id}/steps")
+    def update_daily_plan_item_steps(
+        user_id: str,
+        item_id: str,
+        req: TaskStepsSaveRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        updated = database.update_daily_plan_item_steps(
+            user_id, item_id, [s.model_dump() for s in req.steps]
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Daily plan item not found")
+        steps_list = updated.get("steps") or []
+        all_done = bool(steps_list) and all(bool(s.get("is_done")) for s in steps_list)
+        return {"item": updated, "all_steps_done": all_done}
+
     @app.patch("/users/{user_id}/daily-plan/items/{item_id}")
     def toggle_daily_plan_item(
         user_id: str,
@@ -1782,6 +1849,7 @@ def create_app(
             user_id=user_id,
             item_id=item_id,
             target_date=req.target_date,
+            move_reminder=req.move_reminder,
             timezone_offset_minutes=req.timezone_offset_minutes,
         )
         if not moved:
@@ -1790,6 +1858,37 @@ def create_app(
                 detail="لا يمكن نقل مهمة غير موجودة أو مكتملة بالفعل.",
             )
         return {"item": moved}
+
+    @app.get("/users/{user_id}/daily-closure")
+    def get_daily_closure(
+        user_id: str,
+        request: Request,
+        plan_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        target_date = plan_date or database.user_local_date(user_id)
+        return database.get_daily_closure_summary(user_id, target_date)
+
+    @app.post("/users/{user_id}/daily-closure")
+    def save_daily_closure(
+        user_id: str, req: DailyClosureSaveRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_auth_user(request, user_id)
+        if not database.get_user(user_id):
+            raise HTTPException(status_code=404, detail="User not found")
+        try:
+            return database.save_daily_closure(
+                user_id=user_id,
+                plan_date=req.plan_date,
+                decisions=[d.model_dump() for d in req.decisions],
+                tomorrow_priorities=[p.model_dump() for p in req.tomorrow_priorities],
+                note=req.note,
+                timezone_offset_minutes=req.timezone_offset_minutes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/users/{user_id}/daily-plan/azkar/tap")
     def tap_daily_azkar(

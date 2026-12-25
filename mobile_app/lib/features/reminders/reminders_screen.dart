@@ -12,6 +12,7 @@ import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/focus_start_sheet.dart';
 import '../../core/widgets/preferences_sheet.dart';
+import '../../core/widgets/task_breakdown_sheet.dart';
 
 class RemindersScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -733,10 +734,57 @@ class _RemindersScreenState extends State<RemindersScreen> {
       initialTaskTitle: rem.title,
       sourceType: 'reminder',
       sourceId: rem.id,
+      taskSteps: rem.steps,
       initialMinutes: 10,
       notificationsEnabled: _notifChannelReady,
       onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
     );
+  }
+
+  Future<void> _openBreakdownForReminder(ReminderModel rem) async {
+    await showTaskBreakdownEditor(
+      context: context,
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      taskTitle: rem.title,
+      sourceType: 'reminder',
+      sourceId: rem.id,
+      initialSteps: rem.steps,
+      onApprove: (approved) async {
+        await widget.apiClient.saveReminderSteps(
+          reminderId: rem.id,
+          steps: approved,
+        );
+        await _loadReminders();
+      },
+    );
+  }
+
+  Future<void> _toggleReminderStep(
+    ReminderModel rem,
+    int idx,
+    bool nextDone,
+  ) async {
+    if (idx < 0 || idx >= rem.steps.length) return;
+    final nextSteps = [
+      for (int i = 0; i < rem.steps.length; i++)
+        i == idx ? rem.steps[i].copyWith(isDone: nextDone) : rem.steps[i],
+    ];
+    await widget.apiClient.saveReminderSteps(
+      reminderId: rem.id,
+      steps: nextSteps,
+    );
+    await _loadReminders();
+    final allDone = nextSteps.isNotEmpty && nextSteps.every((s) => s.isDone);
+    if (allDone && rem.status != 'done' && mounted) {
+      final confirmDone = await askCompleteParentTaskAfterAllSteps(
+        context,
+        rem.title,
+      );
+      if (confirmDone && mounted) {
+        await _handleAction(rem, 'done');
+      }
+    }
   }
 
   Future<void> _openHelpStartForReminder(ReminderModel rem) async {
@@ -1579,6 +1627,16 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 ),
               ],
               const SizedBox(height: 12),
+              if (rem.steps.isNotEmpty) ...[
+                TaskStepsChecklistWidget(
+                  steps: rem.steps,
+                  onToggleStep: isDone
+                      ? null
+                      : (i, v) => _toggleReminderStep(rem, i, v),
+                  onEditSteps: isDone ? null : () => _openBreakdownForReminder(rem),
+                ),
+                const SizedBox(height: 10),
+              ],
               if (!isDone && (rem.snoozeCount + rem.passCount >= 2)) ...[
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -1644,6 +1702,22 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       ),
                       icon: const Icon(Icons.bolt_rounded, size: 16),
                       label: const Text('ساعدني أبدأ'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _openBreakdownForReminder(rem),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: p.textPrimary,
+                        side: BorderSide(color: p.borderStrong),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.splitscreen_rounded, size: 16),
+                      label: Text(
+                        rem.steps.isNotEmpty ? 'تعديل الخطوات' : 'قسّم المهمة',
+                      ),
                     ),
                   ] else
                     Text(

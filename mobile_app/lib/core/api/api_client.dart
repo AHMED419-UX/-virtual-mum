@@ -942,6 +942,20 @@ class VirtualMumApiClient {
     return ReminderModel.fromJson(Map<String, dynamic>.from(data['reminder'] as Map));
   }
 
+  Future<ReminderModel> saveReminderSteps({
+    required String reminderId,
+    required List<TaskStepModel> steps,
+  }) async {
+    final res = await _patch(
+      '/reminders/$reminderId/steps',
+      body: {'steps': steps.map((s) => s.toJson()).toList()},
+    );
+    final data = _decode(res);
+    return ReminderModel.fromJson(
+      Map<String, dynamic>.from(data['reminder'] as Map),
+    );
+  }
+
   Future<void> deleteReminder(String reminderId) async {
     final res = await _delete('/reminders/$reminderId');
     _decode(res);
@@ -1462,6 +1476,41 @@ class VirtualMumApiClient {
     );
   }
 
+  Future<List<TaskStepModel>> suggestTaskBreakdown({
+    required String userId,
+    required String taskTitle,
+    String sourceType = 'chat',
+    String? sourceId,
+  }) async {
+    final res = await _post(
+      '/users/$userId/tasks/breakdown',
+      body: {
+        'task_title': taskTitle,
+        'source_type': sourceType,
+        'source_id': ?sourceId,
+      },
+    );
+    final data = _decode(res);
+    return ((data['steps'] as List<dynamic>?) ?? const [])
+        .map((e) => TaskStepModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<DailyPlanItemModel> saveDailyPlanItemSteps({
+    required String userId,
+    required String itemId,
+    required List<TaskStepModel> steps,
+  }) async {
+    final res = await _patch(
+      '/users/$userId/daily-plan/items/$itemId/steps',
+      body: {'steps': steps.map((s) => s.toJson()).toList()},
+    );
+    final data = _decode(res);
+    return DailyPlanItemModel.fromJson(
+      Map<String, dynamic>.from(data['item'] as Map),
+    );
+  }
+
   Future<DailyPlanItemModel> rolloverDailyPlanItem({
     required String userId,
     required String itemId,
@@ -1479,6 +1528,38 @@ class VirtualMumApiClient {
     return DailyPlanItemModel.fromJson(
       Map<String, dynamic>.from(data['item'] as Map),
     );
+  }
+
+  Future<DailyClosureSummaryModel> getDailyClosure(
+    String userId, {
+    String? planDate,
+  }) async {
+    final q = (planDate != null && planDate.isNotEmpty)
+        ? {'plan_date': planDate}
+        : null;
+    final res = await _get('/users/$userId/daily-closure', q);
+    return DailyClosureSummaryModel.fromJson(_decode(res));
+  }
+
+  Future<DailyClosureSummaryModel> saveDailyClosure({
+    required String userId,
+    required String planDate,
+    required List<Map<String, dynamic>> decisions,
+    required List<Map<String, dynamic>> tomorrowPriorities,
+    String? note,
+    int? timezoneOffsetMinutes,
+  }) async {
+    final res = await _post(
+      '/users/$userId/daily-closure',
+      body: {
+        'plan_date': planDate,
+        'decisions': decisions,
+        'tomorrow_priorities': tomorrowPriorities,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'timezone_offset_minutes': ?timezoneOffsetMinutes,
+      },
+    );
+    return DailyClosureSummaryModel.fromJson(_decode(res));
   }
 
   Future<Map<String, dynamic>> createRecurringReminder({
@@ -1659,14 +1740,21 @@ class VirtualMumApiClient {
 
   Future<FocusSessionModel> updateFocusSession({
     required String sessionId,
-    required String action, // pause | resume | finish
+    required String
+        action, // pause | resume | finish | save_checkpoint | dismiss_resume | restart
     String? outcome,
+    String? whereLeftOff,
+    int? durationMinutes,
+    String? stepText,
   }) async {
     final res = await _patch(
       '/focus-sessions/$sessionId',
       body: {
         'action': action,
         'outcome': ?outcome,
+        'where_left_off': ?whereLeftOff,
+        'duration_minutes': ?durationMinutes,
+        'step_text': ?stepText,
       },
     );
     final data = _decode(res);

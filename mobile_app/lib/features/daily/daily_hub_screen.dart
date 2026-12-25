@@ -10,7 +10,9 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/push_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
+import '../../core/widgets/daily_closure_card.dart';
 import '../../core/widgets/focus_start_sheet.dart';
+import '../../core/widgets/task_breakdown_sheet.dart';
 
 class DailyHubScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -46,6 +48,7 @@ class _DraftPlanItem {
   bool remindEnabled;
   final String? reminderId;
   bool isDone;
+  List<TaskStepModel> steps;
 
   _DraftPlanItem({
     this.id,
@@ -55,7 +58,10 @@ class _DraftPlanItem {
     this.remindEnabled = false,
     this.reminderId,
     this.isDone = false,
+    this.steps = const [],
   }) : detailsCtrl = TextEditingController(text: details);
+
+  int get doneStepsCount => steps.where((s) => s.isDone).length;
 
   void dispose() => detailsCtrl.dispose();
 }
@@ -95,6 +101,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
   bool _briefExpanded = false;
   bool _showWellbeingSection = true;
   bool _wellbeingExpanded = false;
+  bool _showDailyClosureCard = false;
   PrayerScheduleModel? _prayerSchedule;
   bool _savingPrayer = false;
   bool _pushGranted = false;
@@ -365,10 +372,73 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           remindEnabled: item.remindEnabled,
           reminderId: item.reminderId,
           isDone: item.isDone,
+          steps: item.steps,
         ),
       );
     }
     _planDirty = false;
+  }
+
+  Future<void> _openTaskBreakdown(_DraftPlanItem row) async {
+    final details = row.detailsCtrl.text.trim();
+    if (details.isEmpty) return;
+    final taskLabel = '${row.category}: $details';
+    await showTaskBreakdownEditor(
+      context: context,
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      taskTitle: taskLabel,
+      sourceType: 'daily_plan',
+      sourceId: row.id,
+      initialSteps: row.steps,
+      onApprove: (approved) async {
+        setState(() => row.steps = approved);
+        if (row.id != null) {
+          await widget.apiClient.saveDailyPlanItemSteps(
+            userId: widget.user.id,
+            itemId: row.id!,
+            steps: approved,
+          );
+          await _loadDailyPlanOnly(_selectedPlanDate);
+        } else {
+          await _saveDailyPlan();
+        }
+        widget.onRemindersUpdated?.call();
+      },
+    );
+  }
+
+  Future<void> _toggleTaskStep(
+    _DraftPlanItem row,
+    int stepIdx,
+    bool nextDone,
+  ) async {
+    if (stepIdx < 0 || stepIdx >= row.steps.length) return;
+    final updatedSteps = [
+      for (int i = 0; i < row.steps.length; i++)
+        i == stepIdx ? row.steps[i].copyWith(isDone: nextDone) : row.steps[i],
+    ];
+    setState(() => row.steps = updatedSteps);
+    if (row.id != null) {
+      await widget.apiClient.saveDailyPlanItemSteps(
+        userId: widget.user.id,
+        itemId: row.id!,
+        steps: updatedSteps,
+      );
+    } else {
+      _planDirty = true;
+    }
+    final allDone =
+        updatedSteps.isNotEmpty && updatedSteps.every((s) => s.isDone);
+    if (allDone && !row.isDone && mounted) {
+      final confirmParent = await askCompleteParentTaskAfterAllSteps(
+        context,
+        row.detailsCtrl.text.trim(),
+      );
+      if (confirmParent && mounted) {
+        await _toggleDraftDone(row, true);
+      }
+    }
   }
 
   void _addBlankPlanRow() {
@@ -567,6 +637,7 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
           remindEnabled: row.remindEnabled,
           reminderId: row.reminderId,
           isDone: row.isDone,
+          steps: row.steps,
           position: i,
         ),
       );
@@ -2101,12 +2172,27 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                                         '${row.category}: ${row.detailsCtrl.text.trim()}',
                                     sourceType: 'daily_plan',
                                     sourceId: row.id,
+                                    taskSteps: row.steps,
                                     initialMinutes: 10,
                                     notificationsEnabled:
                                         widget.notificationsEnabled,
                                     onEnableNotificationsRequested:
                                         widget.onEnableNotificationsRequested,
                                   ),
+                                ),
+                                ActionChip(
+                                  avatar: Icon(
+                                    Icons.splitscreen_rounded,
+                                    size: 15,
+                                    color: pal.primary,
+                                  ),
+                                  label: Text(
+                                    row.steps.isNotEmpty
+                                        ? 'الخطوات (${row.doneStepsCount}/${row.steps.length})'
+                                        : 'قسّم المهمة',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () => _openTaskBreakdown(row),
                                 ),
                                 if (row.id != null)
                                   ActionChip(
@@ -2124,6 +2210,13 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                               ],
                             ],
                           ),
+                          if (row.steps.isNotEmpty)
+                            TaskStepsChecklistWidget(
+                              steps: row.steps,
+                              onToggleStep: (sIdx, v) =>
+                                  _toggleTaskStep(row, sIdx, v),
+                              onEditSteps: () => _openTaskBreakdown(row),
+                            ),
                         ],
                       ),
                     );
@@ -2387,30 +2480,92 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.all(16),
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'يومي',
-                          style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'خطتك ومهامك لليوم',
-                          style: TextStyle(color: pal.textMuted, fontSize: 12.5),
-                        ),
-                      ],
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'يومي',
+                        style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'خطتك ومهامك لليوم',
+                        style: TextStyle(color: pal.textMuted, fontSize: 12.5),
+                      ),
+                    ],
                   ),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    onPressed: () => showHelpMeStartSheet(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => setState(
+                          () => _showDailyClosureCard = !_showDailyClosureCard,
+                        ),
+                        icon: const Icon(Icons.nights_stay_outlined, size: 16),
+                        label: const Text('اقفل اليوم'),
+                      ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => showHelpMeStartSheet(
+                          context: context,
+                          apiClient: widget.apiClient,
+                          userId: widget.user.id,
+                          focusController: _effectiveFocus,
+                          sourceType: 'daily_plan',
+                          notificationsEnabled: widget.notificationsEnabled,
+                          onEnableNotificationsRequested:
+                              widget.onEnableNotificationsRequested,
+                        ),
+                        icon: const Icon(Icons.bolt_rounded, size: 17),
+                        label: const Text('ساعدني أبدأ'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              ResumeFocusCard(
+                margin: const EdgeInsets.only(top: 12),
+                controller: _effectiveFocus,
+                onOpenSheet: () => showFocusSessionSheet(
+                  context: context,
+                  focusController: _effectiveFocus,
+                  apiClient: widget.apiClient,
+                  userId: widget.user.id,
+                  notificationsEnabled: widget.notificationsEnabled,
+                  onEnableNotificationsRequested:
+                      widget.onEnableNotificationsRequested,
+                ),
+              ),
+              if (_showDailyClosureCard) ...[
+                const SizedBox(height: 12),
+                DailyClosureCard(
+                  apiClient: widget.apiClient,
+                  userId: widget.user.id,
+                  planDate: _formatDateIso(_selectedPlanDate),
+                  onClose: () => setState(() => _showDailyClosureCard = false),
+                  onSaved: () {
+                    widget.onRemindersUpdated?.call();
+                    _loadDailyPlanOnly(_selectedPlanDate);
+                  },
+                  onAddTaskSuggested: () {
+                    setState(() => _showDailyClosureCard = false);
+                    _addBlankPlanRow();
+                  },
+                  onStartFocusSuggested: () {
+                    setState(() => _showDailyClosureCard = false);
+                    showHelpMeStartSheet(
                       context: context,
                       apiClient: widget.apiClient,
                       userId: widget.user.id,
@@ -2419,12 +2574,10 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                       notificationsEnabled: widget.notificationsEnabled,
                       onEnableNotificationsRequested:
                           widget.onEnableNotificationsRequested,
-                    ),
-                    icon: const Icon(Icons.bolt_rounded, size: 17),
-                    label: const Text('ساعدني أبدأ'),
-                  ),
-                ],
-              ),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 12),
               dailyPlanListWidget,
               const SizedBox(height: 10),

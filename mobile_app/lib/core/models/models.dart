@@ -345,6 +345,50 @@ class ChatMessageModel {
   }
 }
 
+class TaskStepModel {
+  final String id;
+  final String title;
+  final bool isDone;
+  final int position;
+
+  const TaskStepModel({
+    required this.id,
+    required this.title,
+    this.isDone = false,
+    this.position = 0,
+  });
+
+  factory TaskStepModel.fromJson(Map<String, dynamic> json) {
+    return TaskStepModel(
+      id: (json['id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      isDone: (json['is_done'] as bool?) ?? false,
+      position: (json['position'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (id.isNotEmpty) 'id': id,
+        'title': title,
+        'is_done': isDone,
+        'position': position,
+      };
+
+  TaskStepModel copyWith({
+    String? id,
+    String? title,
+    bool? isDone,
+    int? position,
+  }) {
+    return TaskStepModel(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      isDone: isDone ?? this.isDone,
+      position: position ?? this.position,
+    );
+  }
+}
+
 class ReminderModel {
   final String id;
   final String title;
@@ -358,6 +402,7 @@ class ReminderModel {
   final String? recurrenceDescription;
   final String? recurrenceSeriesId;
   final bool recurrencePaused;
+  final List<TaskStepModel> steps;
 
   const ReminderModel({
     required this.id,
@@ -372,7 +417,12 @@ class ReminderModel {
     this.recurrenceDescription,
     this.recurrenceSeriesId,
     this.recurrencePaused = false,
+    this.steps = const [],
   });
+
+  int get doneStepsCount => steps.where((s) => s.isDone).length;
+  String? get stepsProgressLabel =>
+      steps.isEmpty ? null : '$doneStepsCount من ${steps.length}';
 
   factory ReminderModel.fromJson(Map<String, dynamic> json) {
     return ReminderModel(
@@ -390,6 +440,9 @@ class ReminderModel {
       recurrenceDescription: json['recurrence_description'] as String?,
       recurrenceSeriesId: json['recurrence_series_id'] as String?,
       recurrencePaused: (json['recurrence_paused'] as bool?) ?? false,
+      steps: ((json['steps'] as List<dynamic>?) ?? const [])
+          .map((e) => TaskStepModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
     );
   }
 }
@@ -740,6 +793,7 @@ class DailyPlanItemModel {
   final String? reminderId;
   final bool isDone;
   final String itemStatus; // unscheduled | scheduled | done
+  final List<TaskStepModel> steps;
   final int position;
 
   const DailyPlanItemModel({
@@ -752,6 +806,7 @@ class DailyPlanItemModel {
     this.reminderId,
     this.isDone = false,
     String? itemStatus,
+    this.steps = const [],
     this.position = 0,
   }) : itemStatus = itemStatus ??
             (isDone
@@ -759,6 +814,10 @@ class DailyPlanItemModel {
                 : ((remindEnabled && remindAtTime != null)
                     ? 'scheduled'
                     : 'unscheduled'));
+
+  int get doneStepsCount => steps.where((s) => s.isDone).length;
+  String? get stepsProgressLabel =>
+      steps.isEmpty ? null : '$doneStepsCount من ${steps.length}';
 
   factory DailyPlanItemModel.fromJson(Map<String, dynamic> json) {
     final isDoneVal = (json['is_done'] as bool?) ?? false;
@@ -779,6 +838,9 @@ class DailyPlanItemModel {
               : ((remEnabled && remTime != null && remTime.isNotEmpty)
                   ? 'scheduled'
                   : 'unscheduled')),
+      steps: ((json['steps'] as List<dynamic>?) ?? const [])
+          .map((e) => TaskStepModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
       position: (json['position'] as int?) ?? 0,
     );
   }
@@ -791,6 +853,7 @@ class DailyPlanItemModel {
         'remind_enabled': remindEnabled,
         'item_status': itemStatus,
         'is_done': isDone,
+        if (steps.isNotEmpty) 'steps': steps.map((s) => s.toJson()).toList(),
       };
 }
 
@@ -1074,6 +1137,10 @@ class FocusSessionModel {
   final String targetEndsAt;
   final String? pausedAt;
   final int pausedTotalSeconds;
+  final String? whereLeftOff;
+  final bool resumeDismissed;
+  final bool linkedTaskDone;
+  final List<TaskStepModel> linkedSteps;
   final String? endedAt;
   final int remainingSeconds;
   final bool expiredWhileAway;
@@ -1092,10 +1159,16 @@ class FocusSessionModel {
     required this.targetEndsAt,
     this.pausedAt,
     this.pausedTotalSeconds = 0,
+    this.whereLeftOff,
+    this.resumeDismissed = false,
+    this.linkedTaskDone = false,
+    this.linkedSteps = const [],
     this.endedAt,
     required this.remainingSeconds,
     this.expiredWhileAway = false,
   });
+
+  int get selectedMinutes => durationMinutes;
 
   factory FocusSessionModel.fromJson(Map<String, dynamic> json) {
     return FocusSessionModel(
@@ -1112,6 +1185,12 @@ class FocusSessionModel {
       targetEndsAt: (json['target_ends_at'] as String?) ?? '',
       pausedAt: json['paused_at'] as String?,
       pausedTotalSeconds: (json['paused_total_seconds'] as int?) ?? 0,
+      whereLeftOff: json['where_left_off'] as String?,
+      resumeDismissed: (json['resume_dismissed'] as bool?) ?? false,
+      linkedTaskDone: (json['linked_task_done'] as bool?) ?? false,
+      linkedSteps: ((json['steps'] as List<dynamic>?) ?? const [])
+          .map((e) => TaskStepModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
       endedAt: json['ended_at'] as String?,
       remainingSeconds: (json['remaining_seconds'] as int?) ?? 0,
       expiredWhileAway: (json['expired_while_away'] as bool?) ?? false,
@@ -1132,6 +1211,10 @@ class FocusSessionModel {
         'target_ends_at': targetEndsAt,
         'paused_at': pausedAt,
         'paused_total_seconds': pausedTotalSeconds,
+        'where_left_off': whereLeftOff,
+        'resume_dismissed': resumeDismissed,
+        'linked_task_done': linkedTaskDone,
+        'steps': linkedSteps.map((s) => s.toJson()).toList(),
         'ended_at': endedAt,
         'remaining_seconds': remainingSeconds,
         'expired_while_away': expiredWhileAway,
@@ -1288,6 +1371,151 @@ class ChatThreadModel {
       lastMessagePreview: lastMessagePreview ?? this.lastMessagePreview,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
+class DailyClosureIncompleteItemModel {
+  final String id;
+  final String planDate;
+  final String category;
+  final String details;
+  final String? remindAtTime;
+  final bool remindEnabled;
+  final String? reminderId;
+  final bool hasLinkedReminder;
+  final String? reminderDueAt;
+  final String? reminderTitle;
+
+  const DailyClosureIncompleteItemModel({
+    required this.id,
+    required this.planDate,
+    required this.category,
+    required this.details,
+    this.remindAtTime,
+    this.remindEnabled = false,
+    this.reminderId,
+    this.hasLinkedReminder = false,
+    this.reminderDueAt,
+    this.reminderTitle,
+  });
+
+  factory DailyClosureIncompleteItemModel.fromJson(Map<String, dynamic> json) {
+    return DailyClosureIncompleteItemModel(
+      id: (json['id'] as String?) ?? '',
+      planDate: (json['plan_date'] as String?) ?? '',
+      category: (json['category'] as String?) ?? 'مهامي',
+      details: (json['details'] as String?) ?? '',
+      remindAtTime: json['remind_at_time'] as String?,
+      remindEnabled: (json['remind_enabled'] as bool?) ?? false,
+      reminderId: json['reminder_id'] as String?,
+      hasLinkedReminder: (json['has_linked_reminder'] as bool?) ?? false,
+      reminderDueAt: json['reminder_due_at'] as String?,
+      reminderTitle: json['reminder_title'] as String?,
+    );
+  }
+}
+
+class DailyClosureRecordModel {
+  final String id;
+  final String closureDate;
+  final int completedCount;
+  final int incompleteCount;
+  final int focusSessionsCount;
+  final int focusMinutesTotal;
+  final List<Map<String, dynamic>> decisions;
+  final List<Map<String, dynamic>> tomorrowPriorities;
+  final String? note;
+
+  const DailyClosureRecordModel({
+    required this.id,
+    required this.closureDate,
+    required this.completedCount,
+    required this.incompleteCount,
+    required this.focusSessionsCount,
+    required this.focusMinutesTotal,
+    this.decisions = const [],
+    this.tomorrowPriorities = const [],
+    this.note,
+  });
+
+  factory DailyClosureRecordModel.fromJson(Map<String, dynamic> json) {
+    return DailyClosureRecordModel(
+      id: (json['id'] as String?) ?? '',
+      closureDate: (json['closure_date'] as String?) ?? '',
+      completedCount: (json['completed_count'] as int?) ?? 0,
+      incompleteCount: (json['incomplete_count'] as int?) ?? 0,
+      focusSessionsCount: (json['focus_sessions_count'] as int?) ?? 0,
+      focusMinutesTotal: (json['focus_minutes_total'] as int?) ?? 0,
+      decisions: ((json['decisions'] as List<dynamic>?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList(),
+      tomorrowPriorities:
+          ((json['tomorrow_priorities'] as List<dynamic>?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList(),
+      note: json['note'] as String?,
+    );
+  }
+}
+
+class DailyClosureSummaryModel {
+  final String planDate;
+  final String tomorrowDate;
+  final int completedCount;
+  final int incompleteCount;
+  final int focusSessionsCount;
+  final int focusMinutesTotal;
+  final List<DailyPlanItemModel> completedItems;
+  final List<DailyClosureIncompleteItemModel> incompleteItems;
+  final List<DailyPlanItemModel> tomorrowItems;
+  final DailyClosureRecordModel? existingClosure;
+  final bool hasSufficientData;
+  final bool saved;
+
+  const DailyClosureSummaryModel({
+    required this.planDate,
+    required this.tomorrowDate,
+    required this.completedCount,
+    required this.incompleteCount,
+    required this.focusSessionsCount,
+    required this.focusMinutesTotal,
+    this.completedItems = const [],
+    this.incompleteItems = const [],
+    this.tomorrowItems = const [],
+    this.existingClosure,
+    required this.hasSufficientData,
+    this.saved = false,
+  });
+
+  factory DailyClosureSummaryModel.fromJson(Map<String, dynamic> json) {
+    return DailyClosureSummaryModel(
+      planDate: (json['plan_date'] as String?) ?? '',
+      tomorrowDate: (json['tomorrow_date'] as String?) ?? '',
+      completedCount: (json['completed_count'] as int?) ?? 0,
+      incompleteCount: (json['incomplete_count'] as int?) ?? 0,
+      focusSessionsCount: (json['focus_sessions_count'] as int?) ?? 0,
+      focusMinutesTotal: (json['focus_minutes_total'] as int?) ?? 0,
+      completedItems: ((json['completed_items'] as List<dynamic>?) ?? const [])
+          .map((e) =>
+              DailyPlanItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      incompleteItems:
+          ((json['incomplete_items'] as List<dynamic>?) ?? const [])
+              .map((e) => DailyClosureIncompleteItemModel.fromJson(
+                  Map<String, dynamic>.from(e as Map)))
+              .toList(),
+      tomorrowItems: ((json['tomorrow_items'] as List<dynamic>?) ?? const [])
+          .map((e) =>
+              DailyPlanItemModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      existingClosure: json['existing_closure'] != null
+          ? DailyClosureRecordModel.fromJson(
+              Map<String, dynamic>.from(json['existing_closure'] as Map),
+            )
+          : null,
+      hasSufficientData: (json['has_sufficient_data'] as bool?) ?? false,
+      saved: (json['saved'] as bool?) ?? false,
     );
   }
 }

@@ -2879,6 +2879,347 @@ def test_multi_chat_threads_isolate_messages_and_autotitle(tmp_path: Path) -> No
     assert len(client.get(f"/users/{uid}/chat-threads").json()["threads"]) == 1
 
 
+def test_resume_where_you_left_off_lifecycle(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "resume_focus.db"))
+    app = create_app(
+        db=db,
+        ai_client=None,
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "resume_focus.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "طارق", "age": 22, "user_gender": "male", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    # Create a daily task and link a focus session to it
+    today = db.user_local_date(uid)
+    saved_plan = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": today,
+            "items": [{"category": "فيزياء", "details": "مراجعة الفصل الثالث"}],
+        },
+    ).json()
+    task_id = saved_plan["items"][0]["id"]
+
+    s1 = client.post(
+        "/focus-sessions",
+        json={
+            "user_id": uid,
+            "task_title": "مراجعة الفصل الثالث",
+            "source_type": "daily_plan",
+            "source_id": task_id,
+            "step_text": "قراءة الملخص السريع",
+            "duration_minutes": 10,
+        },
+    ).json()["session"]
+    assert s1["where_left_off"] is None
+    assert s1["resume_dismissed"] is False
+    assert s1["linked_task_done"] is False
+    assert 580 <= s1["remaining_seconds"] <= 600
+
+    # Concurrent second session rejected (409)
+    conflict = client.post(
+        "/focus-sessions",
+        json={
+            "user_id": uid,
+            "task_title": "مهمة أخرى",
+            "duration_minutes": 5,
+        },
+    )
+    assert conflict.status_code == 409
+
+    # Explicit save_checkpoint stores note only after user saves it
+    chk = client.patch(
+        f"/focus-sessions/{s1['id']}",
+        json={"action": "save_checkpoint", "where_left_off": "وصلت عند المسألة رقم 4"},
+    ).json()["session"]
+    assert chk["where_left_off"] == "وصلت عند المسألة رقم 4"
+
+    # Pause -> dismiss_resume hides card while keeping daily task intact -> resume resets dismiss
+    paused = client.patch(f"/focus-sessions/{s1['id']}", json={"action": "pause"}).json()["session"]
+    assert paused["status"] == "paused"
+    dismissed = client.patch(
+        f"/focus-sessions/{s1['id']}", json={"action": "dismiss_resume"}
+    ).json()["session"]
+    assert dismissed["resume_dismissed"] is True
+    assert client.get(f"/users/{uid}/daily-plan?plan_date={today}").json()["items"][0]["id"] == task_id
+
+    resumed = client.patch(f"/focus-sessions/{s1['id']}", json={"action": "resume"}).json()["session"]
+    assert resumed["status"] == "active"
+    assert resumed["resume_dismissed"] is False
+
+    # Restart atomically closes old session and starts fresh one without duplicates
+    restarted = client.patch(
+        f"/focus-sessions/{s1['id']}",
+        json={"action": "restart", "duration_minutes": 5},
+    ).json()["session"]
+    assert restarted["id"] != s1["id"]
+    assert restarted["status"] == "active"
+    assert restarted["duration_minutes"] == 5
+    all_sessions = client.get(f"/users/{uid}/focus-sessions").json()["sessions"]
+    active_or_paused = [s for s in all_sessions if s["status"] in {"active", "paused"}]
+    assert len(active_or_paused) == 1
+
+    # Expired active session while away marks expired_while_away=True & remaining_seconds=0
+    from datetime import datetime, timedelta, timezone
+
+    past_start = datetime.now(timezone.utc) - timedelta(minutes=25)
+    past_end = datetime.now(timezone.utc) - timedelta(minutes=5)
+    with db._conn() as conn:
+        conn.execute(
+            "UPDATE focus_sessions SET started_at = ?, target_ends_at = ? WHERE id = ?",
+            (past_start.isoformat(), past_end.isoformat(), restarted["id"]),
+        )
+    exp = client.get(f"/users/{uid}/focus-sessions/active").json()["session"]
+    assert exp["expired_while_away"] is True
+    assert exp["remaining_seconds"] == 0
+    assert exp["status"] == "active"
+
+    # Completing linked task flags linked_task_done=True so UI hides incomplete resume card
+    client.patch(
+        f"/users/{uid}/daily-plan/items/{task_id}",
+        json={"is_done": True},
+    )
+    after_done = client.get(f"/users/{uid}/focus-sessions/active").json()["session"]
+    assert after_done["linked_task_done"] is True
+
+
+def test_task_breakdown_suggest_save_and_no_auto_complete(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "breakdown.db"))
+    app = create_app(
+        db=db,
+        ai_client=None,
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "breakdown.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "مريم", "age": 20, "user_gender": "female", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    today = db.user_local_date(uid)
+    saved_plan = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": today,
+            "items": [{"category": "فيزياء", "details": "مراجعة الفصل التاني"}],
+        },
+    ).json()
+    task_id = saved_plan["items"][0]["id"]
+
+    # 1. Suggest breakdown does NOT save before approval
+    sug = client.post(
+        f"/users/{uid}/tasks/breakdown",
+        json={
+            "task_title": "فيزياء: مراجعة الفصل التاني",
+            "source_type": "daily_plan",
+            "source_id": task_id,
+        },
+    ).json()
+    assert sug["auto_saved"] is False
+    assert 2 <= len(sug["steps"]) <= 3
+    before_item = client.get(f"/users/{uid}/daily-plan?plan_date={today}").json()["items"][0]
+    assert before_item["steps"] == []
+
+    # 2. Approve edited & reordered steps -> persists without extra reminders
+    reordered = [
+        {"title": "الخطوة المختارة أولًا: حل 3 مسائل", "is_done": False, "position": 0},
+        {"title": "الخطوة التانية: تلخيص القوانين", "is_done": False, "position": 1},
+    ]
+    approved = client.patch(
+        f"/users/{uid}/daily-plan/items/{task_id}/steps",
+        json={"steps": reordered},
+    ).json()
+    assert len(approved["item"]["steps"]) == 2
+    assert approved["item"]["steps"][0]["title"].startswith("الخطوة المختارة")
+    assert approved["item"]["is_done"] is False
+    assert client.get(f"/users/{uid}/reminders").json()["reminders"] == []
+
+    # 3. Marking ALL steps complete does NOT auto-complete parent task
+    all_done_payload = [
+        {**s, "is_done": True} for s in approved["item"]["steps"]
+    ]
+    toggled = client.patch(
+        f"/users/{uid}/daily-plan/items/{task_id}/steps",
+        json={"steps": all_done_payload},
+    ).json()
+    assert toggled["all_steps_done"] is True
+    assert toggled["item"]["is_done"] is False
+
+    # 4. Starting focus session linked to this daily_plan item exposes its approved steps
+    foc = client.post(
+        "/focus-sessions",
+        json={
+            "user_id": uid,
+            "task_title": "مراجعة الفصل التاني",
+            "source_type": "daily_plan",
+            "source_id": task_id,
+            "step_text": reordered[1]["title"],
+            "duration_minutes": 10,
+        },
+    ).json()["session"]
+    assert foc["step_text"] == reordered[1]["title"]
+    assert len(foc["steps"]) == 2
+
+
+def test_daily_closure_idempotent_and_reminder_choice(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "closure.db"))
+    app = create_app(
+        db=db,
+        ai_client=None,
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "closure.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "ياسمين", "age": 24, "user_gender": "female", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    today = db.user_local_date(uid)
+    # 1. Empty state returns has_sufficient_data = False
+    empty_sum = client.get(f"/users/{uid}/daily-closure?plan_date={today}").json()
+    assert empty_sum["has_sufficient_data"] is False
+
+    # 2. Populate today with 1 completed task + 2 incomplete tasks (one with linked reminder!) + 1 focus session
+    saved = client.put(
+        f"/users/{uid}/daily-plan",
+        json={
+            "plan_date": today,
+            "items": [
+                {"category": "مذاكرة", "details": "تلخيص الدرس الأول", "is_done": True},
+                {
+                    "category": "رياضة",
+                    "details": "مشي 20 دقيقة",
+                    "remind_at_time": "18:00",
+                    "remind_enabled": True,
+                },
+                {
+                    "category": "كيمياء",
+                    "details": "حل 5 مسائل عضوية",
+                    "remind_at_time": "20:00",
+                    "remind_enabled": True,
+                },
+            ],
+        },
+    ).json()
+    task_walk = saved["items"][1]
+    task_chem = saved["items"][2]
+    rem_walk_before = client.get(f"/reminders/{task_walk['reminder_id']}")
+    rem_walk_orig_due = next(
+        r["due_at"]
+        for r in client.get(f"/users/{uid}/reminders").json()["reminders"]
+        if r["id"] == task_walk["reminder_id"]
+    )
+    rem_chem_orig_due = next(
+        r["due_at"]
+        for r in client.get(f"/users/{uid}/reminders").json()["reminders"]
+        if r["id"] == task_chem["reminder_id"]
+    )
+
+    # Start and finish a 5m focus session today
+    foc = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "تلخيص الدرس الأول", "duration_minutes": 5},
+    ).json()["session"]
+    client.patch(f"/focus-sessions/{foc['id']}", json={"action": "finish", "outcome": "done"})
+
+    # Check factual GET summary
+    summary = client.get(f"/users/{uid}/daily-closure?plan_date={today}").json()
+    assert summary["has_sufficient_data"] is True
+    assert summary["completed_count"] == 1
+    assert summary["incomplete_count"] == 2
+    assert summary["focus_sessions_count"] == 1
+    tomorrow = summary["tomorrow_date"]
+
+    # Reject >3 tomorrow priorities cleanly (Pydantic 422)
+    too_many = client.post(
+        f"/users/{uid}/daily-closure",
+        json={
+            "plan_date": today,
+            "decisions": [],
+            "tomorrow_priorities": [
+                {"details": "1"},
+                {"details": "2"},
+                {"details": "3"},
+                {"details": "4"},
+            ],
+        },
+    )
+    assert too_many.status_code == 422
+
+    # Save closure:
+    # - walk: move to tomorrow WITH move_reminder=False -> reminder due_at MUST stay on today!
+    # - chem: move to tomorrow WITH move_reminder=True  -> reminder due_at moves to tomorrow!
+    res = client.post(
+        f"/users/{uid}/daily-closure",
+        json={
+            "plan_date": today,
+            "decisions": [
+                {"item_id": task_walk["id"], "action": "tomorrow", "move_reminder": False},
+                {"item_id": task_chem["id"], "action": "tomorrow", "move_reminder": True},
+            ],
+            "tomorrow_priorities": [
+                {"id": task_chem["id"], "category": "كيمياء", "details": "حل 5 مسائل عضوية (أولوية)"},
+                {"id": task_walk["id"], "category": "رياضة", "details": "مشي 20 دقيقة"},
+            ],
+            "note": "نبدأ بالمسائل الصبح",
+        },
+    )
+    assert res.status_code == 200
+    closed = res.json()
+    assert closed["saved"] is True
+    assert closed["existing_closure"]["note"] == "نبدأ بالمسائل الصبح"
+    assert len(closed["tomorrow_items"]) == 2
+    assert closed["tomorrow_items"][0]["details"] == "حل 5 مسائل عضوية (أولوية)"
+
+    all_rems = {r["id"]: r for r in client.get(f"/users/{uid}/reminders").json()["reminders"]}
+    assert all_rems[task_walk["reminder_id"]]["due_at"] == rem_walk_orig_due  # Untouched!
+    assert all_rems[task_chem["reminder_id"]]["due_at"] != rem_chem_orig_due
+    assert all_rems[task_chem["reminder_id"]]["due_at"].startswith(tomorrow)
+
+    # Re-opening & re-saving closure MUST NOT duplicate tomorrow items, reminders, or closure records
+    re_saved = client.post(
+        f"/users/{uid}/daily-closure",
+        json={
+            "plan_date": today,
+            "decisions": [
+                {"item_id": task_walk["id"], "action": "tomorrow", "move_reminder": False},
+                {"item_id": task_chem["id"], "action": "tomorrow", "move_reminder": True},
+            ],
+            "tomorrow_priorities": [
+                {"id": task_chem["id"], "category": "كيمياء", "details": "حل 5 مسائل عضوية (أولوية)"},
+                {"id": task_walk["id"], "category": "رياضة", "details": "مشي 20 دقيقة"},
+            ],
+        },
+    ).json()
+    assert len(re_saved["tomorrow_items"]) == 2
+    assert len(db.list_daily_closures(uid)) == 1
+    assert len(client.get(f"/users/{uid}/reminders").json()["reminders"]) == 2
+
+
+
+
+
 
 
 

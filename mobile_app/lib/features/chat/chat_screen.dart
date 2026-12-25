@@ -16,6 +16,7 @@ import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 import '../../core/widgets/focus_start_sheet.dart';
 import '../../core/widgets/preferences_sheet.dart';
+import '../../core/widgets/task_breakdown_sheet.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
   '🔍 بنراجع سياق المحادثة والمعلومات المرتبطة بطلبك...',
@@ -102,6 +103,7 @@ class _ChatScreenState extends State<ChatScreen> {
   late String _voiceGender;
   final Map<String, Map<String, String>> _ttsAudioCache = {};
   final Set<String> _expandedMsgIds = {};
+  final Map<String, DailyPlanItemModel> _approvedBreakdownByMsgId = {};
   final Map<String, ReminderModel> _editedRemindersById = {};
   final Set<String> _cancelledReminderIds = {};
   final Map<String, List<DailyPlanItemModel>> _editablePlanDrafts = {};
@@ -1545,11 +1547,162 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _openChatBreakdownEditor({
+    required String msgId,
+    required String taskTitle,
+    String sourceType = 'chat',
+    String? sourceId,
+    List<TaskStepModel> initialSteps = const [],
+  }) async {
+    await showTaskBreakdownEditor(
+      context: context,
+      apiClient: widget.apiClient,
+      userId: widget.user.id,
+      taskTitle: taskTitle,
+      sourceType: sourceType,
+      sourceId: sourceId,
+      initialSteps: initialSteps,
+      onApprove: (approved) async {
+        if (sourceType == 'daily_plan' && sourceId != null) {
+          final updated = await widget.apiClient.saveDailyPlanItemSteps(
+            userId: widget.user.id,
+            itemId: sourceId,
+            steps: approved,
+          );
+          if (mounted) {
+            setState(() => _approvedBreakdownByMsgId[msgId] = updated);
+          }
+        } else if (sourceType == 'reminder' && sourceId != null) {
+          final updatedRem = await widget.apiClient.saveReminderSteps(
+            reminderId: sourceId,
+            steps: approved,
+          );
+          if (mounted) {
+            setState(() => _editedRemindersById[sourceId] = updatedRem);
+          }
+        } else {
+          // Persist into existing daily_plan storage ONLY after explicit «اعتماد الخطوات».
+          final curPlan = await widget.apiClient.getDailyPlan(widget.user.id);
+          final nextItems = [
+            ...curPlan.items,
+            DailyPlanItemModel(
+              planDate: curPlan.planDate,
+              category: 'مهامي',
+              details: taskTitle,
+              steps: approved,
+              position: curPlan.items.length,
+            ),
+          ];
+          final savedDay = await widget.apiClient.saveDailyPlan(
+            userId: widget.user.id,
+            planDate: curPlan.planDate,
+            items: nextItems,
+            timezoneOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+          );
+          final match = savedDay.items.lastWhere(
+            (e) => e.details == taskTitle,
+            orElse: () => savedDay.items.last,
+          );
+          if (mounted) {
+            setState(() => _approvedBreakdownByMsgId[msgId] = match);
+          }
+        }
+        widget.onRemindersOrMemoriesUpdated();
+      },
+    );
+  }
+
+  Future<void> _toggleChatBreakdownStep(
+    String msgId,
+    int stepIdx,
+    bool nextDone,
+  ) async {
+    final item = _approvedBreakdownByMsgId[msgId];
+    if (item == null || item.id == null) return;
+    if (stepIdx < 0 || stepIdx >= item.steps.length) return;
+    final nextSteps = [
+      for (int i = 0; i < item.steps.length; i++)
+        i == stepIdx ? item.steps[i].copyWith(isDone: nextDone) : item.steps[i],
+    ];
+    final updated = await widget.apiClient.saveDailyPlanItemSteps(
+      userId: widget.user.id,
+      itemId: item.id!,
+      steps: nextSteps,
+    );
+    if (!mounted) return;
+    setState(() => _approvedBreakdownByMsgId[msgId] = updated);
+    widget.onRemindersOrMemoriesUpdated();
+    final allDone = nextSteps.isNotEmpty && nextSteps.every((s) => s.isDone);
+    if (allDone && !updated.isDone && mounted) {
+      final confirmParent = await askCompleteParentTaskAfterAllSteps(
+        context,
+        updated.details,
+      );
+      if (confirmParent && mounted) {
+        final toggled = await widget.apiClient.toggleDailyPlanItemDone(
+          userId: widget.user.id,
+          itemId: item.id!,
+          isDone: true,
+        );
+        if (mounted) {
+          setState(() => _approvedBreakdownByMsgId[msgId] = toggled);
+          widget.onRemindersOrMemoriesUpdated();
+        }
+      }
+    }
+  }
+
+  Future<void> _toggleInlineReminderStep(
+    ReminderModel rem,
+    int stepIdx,
+    bool nextDone,
+  ) async {
+    if (stepIdx < 0 || stepIdx >= rem.steps.length) return;
+    final nextSteps = [
+      for (int i = 0; i < rem.steps.length; i++)
+        i == stepIdx ? rem.steps[i].copyWith(isDone: nextDone) : rem.steps[i],
+    ];
+    final updated = await widget.apiClient.saveReminderSteps(
+      reminderId: rem.id,
+      steps: nextSteps,
+    );
+    if (!mounted) return;
+    setState(() => _editedRemindersById[rem.id] = updated);
+    widget.onRemindersOrMemoriesUpdated();
+    final allDone = nextSteps.isNotEmpty && nextSteps.every((s) => s.isDone);
+    if (allDone && rem.status != 'done' && mounted) {
+      final confirmDone = await askCompleteParentTaskAfterAllSteps(
+        context,
+        rem.title,
+      );
+      if (confirmDone && mounted) {
+        await _handleInlineReminderAction(rem, 'done');
+      }
+    }
+  }
+
   Future<void> _startFocusFromSuggestionCard(
     ChatMessageModel msg,
     StartSuggestionModel suggestion,
     int chosenMins,
   ) async {
+    final breakdownItem = _approvedBreakdownByMsgId[msg.id];
+    if (breakdownItem != null && breakdownItem.steps.isNotEmpty) {
+      await showFocusSessionSheet(
+        context: context,
+        focusController: _effectiveFocusController,
+        apiClient: widget.apiClient,
+        userId: widget.user.id,
+        initialTaskTitle: suggestion.taskTitle,
+        sourceType: 'daily_plan',
+        sourceId: breakdownItem.id,
+        taskSteps: breakdownItem.steps,
+        initialMinutes: chosenMins,
+        notificationsEnabled: _hasNotificationChannel,
+        onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
+      );
+      return;
+    }
     if (_startingFocusMsgIds.contains(msg.id)) return;
     if (_effectiveFocusController.hasActiveOrPaused) {
       await showFocusSessionSheet(
@@ -2171,6 +2324,28 @@ class _ChatScreenState extends State<ChatScreen> {
                 icon: const Icon(Icons.bolt_rounded, size: 15),
                 label: const Text('ساعدني أبدأ', style: TextStyle(fontSize: 12)),
               ),
+              OutlinedButton.icon(
+                onPressed: () => _openChatBreakdownEditor(
+                  msgId: 'rem-${rem.id}',
+                  taskTitle: rem.title,
+                  sourceType: 'reminder',
+                  sourceId: rem.id,
+                  initialSteps: rem.steps,
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: p.textPrimary,
+                  side: BorderSide(color: p.borderStrong),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.splitscreen_rounded, size: 15),
+                label: Text(
+                  rem.steps.isNotEmpty
+                      ? 'الخطوات (${rem.doneStepsCount}/${rem.steps.length})'
+                      : 'قسّم المهمة',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
               TextButton.icon(
                 onPressed: () => _cancelChatReminder(rem),
                 style: TextButton.styleFrom(
@@ -2183,6 +2358,23 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ],
           ),
+          if (rem.steps.isNotEmpty)
+            TaskStepsChecklistWidget(
+              steps: rem.steps,
+              onToggleStep: isDone
+                  ? null
+                  : (sIdx, nextDone) =>
+                      _toggleInlineReminderStep(rem, sIdx, nextDone),
+              onEditSteps: isDone
+                  ? null
+                  : () => _openChatBreakdownEditor(
+                        msgId: 'rem-${rem.id}',
+                        taskTitle: rem.title,
+                        sourceType: 'reminder',
+                        sourceId: rem.id,
+                        initialSteps: rem.steps,
+                      ),
+            ),
         ],
       ),
     );
@@ -2532,6 +2724,18 @@ class _ChatScreenState extends State<ChatScreen> {
                   ],
                 ),
               ),
+        ResumeFocusCard(
+          controller: _effectiveFocusController,
+          onOpenSheet: () => showFocusSessionSheet(
+            context: context,
+            focusController: _effectiveFocusController,
+            apiClient: widget.apiClient,
+            userId: widget.user.id,
+            notificationsEnabled: _hasNotificationChannel,
+            onEnableNotificationsRequested:
+                widget.onEnableNotificationsRequested,
+          ),
+        ),
         if (_activeCrisisCard != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -3093,6 +3297,44 @@ class _ChatScreenState extends State<ChatScreen> {
                                                       child: const Text(
                                                           'صغّر الخطوة'),
                                                     ),
+                                                    OutlinedButton.icon(
+                                                      style: OutlinedButton
+                                                          .styleFrom(
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                      ),
+                                                      onPressed: () {
+                                                        final existing =
+                                                            _approvedBreakdownByMsgId[
+                                                                msg.id];
+                                                        _openChatBreakdownEditor(
+                                                          msgId: msg.id,
+                                                          taskTitle: suggestion
+                                                              .taskTitle,
+                                                          sourceType: existing !=
+                                                                  null
+                                                              ? 'daily_plan'
+                                                              : suggestion
+                                                                  .sourceType,
+                                                          sourceId:
+                                                              existing?.id ??
+                                                                  suggestion
+                                                                      .sourceId,
+                                                          initialSteps:
+                                                              existing?.steps ??
+                                                                  const [],
+                                                        );
+                                                      },
+                                                      icon: const Icon(
+                                                        Icons
+                                                            .splitscreen_rounded,
+                                                        size: 15,
+                                                      ),
+                                                      label: const Text(
+                                                        'قسّم المهمة',
+                                                      ),
+                                                    ),
                                                     TextButton(
                                                       style:
                                                           TextButton.styleFrom(
@@ -3119,6 +3361,36 @@ class _ChatScreenState extends State<ChatScreen> {
                                                     ),
                                                   ],
                                                 ),
+                                                if (_approvedBreakdownByMsgId[
+                                                        msg.id] !=
+                                                    null)
+                                                  TaskStepsChecklistWidget(
+                                                    steps:
+                                                        _approvedBreakdownByMsgId[
+                                                                msg.id]!
+                                                            .steps,
+                                                    onToggleStep: (i, v) =>
+                                                        _toggleChatBreakdownStep(
+                                                      msg.id,
+                                                      i,
+                                                      v,
+                                                    ),
+                                                    onEditSteps: () {
+                                                      final existing =
+                                                          _approvedBreakdownByMsgId[
+                                                              msg.id]!;
+                                                      _openChatBreakdownEditor(
+                                                        msgId: msg.id,
+                                                        taskTitle: suggestion
+                                                            .taskTitle,
+                                                        sourceType:
+                                                            'daily_plan',
+                                                        sourceId: existing.id,
+                                                        initialSteps:
+                                                            existing.steps,
+                                                      );
+                                                    },
+                                                  ),
                                               ],
                                             ),
                                           ),

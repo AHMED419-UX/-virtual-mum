@@ -3077,4 +3077,805 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Feature 1 Acceptance: Resume Where You Left Off restores timestamp time, saves checkpoint only on consent, restarts without duplicate, dismisses without deleting task, and marks expired away session cleanly',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final nowUtc = DateTime.now().toUtc();
+      Map<String, dynamic>? activeSession = {
+        'id': 'foc-res-1',
+        'user_id': 'u-res',
+        'task_title': 'مراجعة الفصل الرابع كيمياء',
+        'source_type': 'daily_plan',
+        'source_id': 'dp-task-1',
+        'step_text': 'حل أول 3 مسائل',
+        'duration_minutes': 10,
+        'status': 'paused',
+        'started_at': nowUtc.subtract(const Duration(minutes: 6)).toIso8601String(),
+        'target_ends_at': nowUtc.add(const Duration(minutes: 4)).toIso8601String(),
+        'paused_at': nowUtc.toIso8601String(),
+        'paused_total_seconds': 0,
+        'where_left_off': null,
+        'resume_dismissed': false,
+        'linked_task_done': false,
+        'remaining_seconds': 240,
+        'expired_while_away': false,
+        'updated_at': nowUtc.toIso8601String(),
+      };
+      final patchedActions = <Map<String, dynamic>>[];
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'session': activeSession})),
+              200,
+            );
+          }
+          if (path.contains('/focus-sessions/') && req.method == 'PATCH') {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            patchedActions.add(body);
+            final action = body['action'];
+            if (action == 'save_checkpoint') {
+              activeSession = {
+                ...activeSession!,
+                'where_left_off': body['where_left_off'],
+              };
+            } else if (action == 'dismiss_resume') {
+              activeSession = {
+                ...activeSession!,
+                'resume_dismissed': true,
+              };
+            } else if (action == 'restart') {
+              activeSession = {
+                ...activeSession!,
+                'id': 'foc-res-2',
+                'status': 'active',
+                'paused_at': null,
+                'resume_dismissed': false,
+                'duration_minutes': body['duration_minutes'] ?? 10,
+                'target_ends_at': DateTime.now()
+                    .toUtc()
+                    .add(const Duration(minutes: 10))
+                    .toIso8601String(),
+                'remaining_seconds': 600,
+              };
+            } else if (action == 'resume') {
+              activeSession = {
+                ...activeSession!,
+                'status': 'active',
+                'paused_at': null,
+                'resume_dismissed': false,
+              };
+            } else if (action == 'finish') {
+              activeSession = null;
+            }
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'session': activeSession})),
+              200,
+            );
+          }
+          if (path.endsWith('/messages')) {
+            return http.Response('{"messages": []}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-res',
+        'display_name': 'ندى',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'female',
+      });
+
+      final focusCtrl = FocusSessionController(apiClient: api, userId: 'u-res');
+      await focusCtrl.restore();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusCtrl,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Shows «كمّل من مكانك» card with task title, next step, exact paused time 04:00 (NOT auto-running)
+      expect(find.text('كمّل من مكانك'), findsOneWidget);
+      expect(find.text('مراجعة الفصل الرابع كيمياء'), findsOneWidget);
+      expect(find.text('الخطوة التالية: حل أول 3 مسائل'), findsOneWidget);
+      expect(find.text('04:00'), findsOneWidget);
+      expect(find.text('متوقفة مؤقتًا'), findsOneWidget);
+      expect(patchedActions, isEmpty); // Did NOT auto-resume!
+
+      // 2. Typing without saving does not call backend; explicit "حفظ النقطة" stores note
+      await tester.enterText(
+        find.widgetWithText(TextField, 'اكتب آخر نقطة وصلت لها لو حابب...'),
+        'وصلت عند سؤال الاتزان',
+      );
+      expect(patchedActions, isEmpty);
+      await tester.tap(find.text('حفظ النقطة'));
+      await tester.pumpAndSettle();
+      expect(
+        patchedActions.where((a) => a['action'] == 'save_checkpoint').length,
+        1,
+      );
+      expect(find.text('فين وقفت: وصلت عند سؤال الاتزان'), findsOneWidget);
+
+      // 3. "إغلاق" dismisses card cleanly without deleting task
+      await tester.tap(find.text('إغلاق'));
+      await tester.pumpAndSettle();
+      expect(patchedActions.last['action'], 'dismiss_resume');
+      expect(find.text('كمّل من مكانك'), findsNothing);
+
+      // 4. Reload with active-but-not-dismissed session -> shows card & "ابدأ من جديد" calls restart
+      activeSession = {
+        ...activeSession!,
+        'resume_dismissed': false,
+      };
+      final focusCtrl2 = FocusSessionController(apiClient: api, userId: 'u-res');
+      await focusCtrl2.restore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusCtrl2,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ابدأ من جديد'));
+      await tester.pumpAndSettle();
+      expect(patchedActions.last['action'], 'restart');
+      expect(find.text('إيقاف مؤقت'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
+
+      // 5. Expired session while away shows finished state & asks "هل خلصت المهمة؟"
+      activeSession = {
+        ...activeSession!,
+        'status': 'active',
+        'target_ends_at': DateTime.now()
+            .toUtc()
+            .subtract(const Duration(minutes: 2))
+            .toIso8601String(),
+        'remaining_seconds': 0,
+        'expired_while_away': true,
+      };
+      final focusCtrl3 = FocusSessionController(apiClient: api, userId: 'u-res');
+      await focusCtrl3.restore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: ChatScreen(
+                apiClient: api,
+                user: user,
+                focusController: focusCtrl3,
+                onRemindersOrMemoriesUpdated: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('منتهية — مش شغالة'), findsOneWidget);
+      expect(
+        find.text('انتهى وقت الجلسة أثناء غيابك — هل خلصت المهمة؟'),
+        findsOneWidget,
+      );
+      expect(find.text('أيوه، خلصت ✅'), findsOneWidget);
+
+      // 6. Responsive 390x844 fits with zero overflow
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      focusCtrl.dispose();
+      focusCtrl2.dispose();
+      focusCtrl3.dispose();
+    },
+  );
+
+  testWidgets(
+    'Feature 2 Acceptance: Break Down Task never saves before approval, edits/reorders/persists across reload, lets user pick non-first step in Focus, and never auto-completes parent task',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final today = DateTime.now();
+      final todayStr =
+          '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+
+      List<Map<String, dynamic>> storedSteps = [];
+      var parentIsDone = false;
+      var stepPatchCalls = 0;
+      var toggleParentCalls = 0;
+      Map<String, dynamic>? capturedFocusStart;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/daily-brief')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'period': 'morning',
+                  'headline': 'جاهز ليوم هادي',
+                  'message': 'يوم منظم',
+                  'checkin_question': 'إيه أول خطوة؟',
+                  'pending_reminders_count': 0,
+                  'habits_count': 0,
+                  'top_streak': 0,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/insights/weekly')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'insights': {
+                    'weekly_review_enabled': true,
+                    'completed_reminders_7d': 0,
+                    'completed_plan_items_7d': 0,
+                    'snoozed_reminders_7d': 0,
+                    'total_snoozes_7d': 0,
+                    'focus_sessions_7d': 0,
+                    'focus_minutes_7d': 0,
+                    'pending_reminders_total': 0,
+                    'mood_checkins_7d': 0,
+                    'mood_breakdown': {},
+                    'best_habit_streak': 0,
+                    'active_habits_count': 0,
+                    'insufficient_data': true,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/habits')) {
+            return http.Response('{"habits": []}', 200);
+          }
+          if (path.endsWith('/moods')) {
+            return http.Response('{"moods": []}', 200);
+          }
+          if (path.endsWith('/prayer-times')) {
+            return http.Response('{"detail": "skip"}', 404);
+          }
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          if (path.endsWith('/daily-plan')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'items': [
+                    {
+                      'id': 'dp-bk-1',
+                      'plan_date': todayStr,
+                      'category': 'فيزياء',
+                      'details': 'مراجعة الفصل الخامس',
+                      'remind_at_time': null,
+                      'remind_enabled': false,
+                      'reminder_id': null,
+                      'is_done': parentIsDone,
+                      'steps': storedSteps,
+                      'position': 0,
+                    },
+                  ],
+                  'azkar': [],
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/tasks/breakdown')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'task_title': 'فيزياء: مراجعة الفصل الخامس',
+                  'steps': [
+                    {
+                      'id': 'draft-1',
+                      'title': 'اقرأ العناوين في 5 دقايق',
+                      'is_done': false,
+                      'position': 0,
+                    },
+                    {
+                      'id': 'draft-2',
+                      'title': 'لخّص أهم القوانين',
+                      'is_done': false,
+                      'position': 1,
+                    },
+                    {
+                      'id': 'draft-3',
+                      'title': 'حل 3 مسائل تثبيت',
+                      'is_done': false,
+                      'position': 2,
+                    },
+                  ],
+                  'auto_saved': false,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-plan/items/dp-bk-1/steps') &&
+              req.method == 'PATCH') {
+            stepPatchCalls++;
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            storedSteps = ((body['steps'] as List<dynamic>))
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'item': {
+                    'id': 'dp-bk-1',
+                    'plan_date': todayStr,
+                    'category': 'فيزياء',
+                    'details': 'مراجعة الفصل الخامس',
+                    'remind_enabled': false,
+                    'is_done': parentIsDone,
+                    'steps': storedSteps,
+                    'position': 0,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-plan/items/dp-bk-1') &&
+              req.method == 'PATCH') {
+            toggleParentCalls++;
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            parentIsDone = body['is_done'] == true;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'item': {
+                    'id': 'dp-bk-1',
+                    'plan_date': todayStr,
+                    'category': 'فيزياء',
+                    'details': 'مراجعة الفصل الخامس',
+                    'remind_enabled': false,
+                    'is_done': parentIsDone,
+                    'steps': storedSteps,
+                    'position': 0,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/focus-sessions') && req.method == 'POST') {
+            capturedFocusStart = jsonDecode(req.body) as Map<String, dynamic>;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'session': {
+                    'id': 'foc-bk-1',
+                    'user_id': 'u-bk',
+                    'task_title': capturedFocusStart!['task_title'],
+                    'source_type': 'daily_plan',
+                    'source_id': 'dp-bk-1',
+                    'step_text': capturedFocusStart!['step_text'],
+                    'duration_minutes': 10,
+                    'status': 'active',
+                    'started_at': DateTime.now().toUtc().toIso8601String(),
+                    'target_ends_at': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(minutes: 10))
+                        .toIso8601String(),
+                    'remaining_seconds': 600,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-bk',
+        'display_name': 'آية',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'female',
+      });
+      final focusCtrl = FocusSessionController(apiClient: api, userId: 'u-bk');
+
+      Future<void> pumpDaily() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: DailyHubScreen(
+                  apiClient: api,
+                  user: user,
+                  focusController: focusCtrl,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpDaily();
+
+      // 1. Open «قسّم المهمة» and cancel -> ZERO steps saved!
+      await tester.ensureVisible(find.text('قسّم المهمة'));
+      await tester.tap(find.text('قسّم المهمة'));
+      await tester.pumpAndSettle();
+      expect(find.text('اقرأ العناوين في 5 دقايق'), findsOneWidget);
+      await tester.tap(find.text('إلغاء').last);
+      await tester.pumpAndSettle();
+      expect(stepPatchCalls, 0);
+      expect(storedSteps, isEmpty);
+
+      // 2. Reopen «قسّم المهمة», move step 2 up, delete step 3, approve -> persists
+      await tester.tap(find.text('قسّم المهمة'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('تحريك للأعلى').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('حذف الخطوة').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('اعتماد الخطوات'));
+      await tester.pumpAndSettle();
+      expect(stepPatchCalls, 1);
+      expect(storedSteps.length, 2);
+      expect(storedSteps.first['title'], 'لخّص أهم القوانين');
+      expect(find.text('0 من 2'), findsOneWidget);
+
+      // 3. Reload DailyHubScreen -> steps persist across reload!
+      await pumpDaily();
+      expect(find.text('0 من 2'), findsOneWidget);
+      expect(find.text('لخّص أهم القوانين'), findsOneWidget);
+
+      // 4. Open Focus Session -> lets user explicitly pick Step 2 (NOT forced Step 1!)
+      await tester.ensureVisible(find.text('تركيز'));
+      await tester.tap(find.text('تركيز'));
+      await tester.pumpAndSettle();
+      expect(find.text('اختر الخطوة النشطة لهذه الجلسة:'), findsOneWidget);
+      await tester.tap(find.text('2. اقرأ العناوين في 5 دقايق'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ابدأ الجلسة الآن (10 د)'));
+      await tester.pumpAndSettle();
+      expect(capturedFocusStart?['step_text'], 'اقرأ العناوين في 5 دقايق');
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
+
+      // 5. Check off ALL steps -> never auto-completes parent when user declines
+      await tester.ensureVisible(find.text('لخّص أهم القوانين'));
+      await tester.tap(find.text('لخّص أهم القوانين'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 من 2'), findsOneWidget);
+      await tester.tap(find.text('اقرأ العناوين في 5 دقايق'));
+      await tester.pumpAndSettle();
+      expect(find.text('لا، خليها مفتوحة'), findsOneWidget);
+      await tester.tap(find.text('لا، خليها مفتوحة'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 من 2'), findsOneWidget);
+      expect(parentIsDone, isFalse);
+      expect(toggleParentCalls, 0);
+
+      // 6. Responsive 390x844 mobile layout has zero overflow
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      focusCtrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'Feature 3 Acceptance: Close the Day shows empty state, moves zero items before save, surfaces explicit reminder impact toggle, caps tomorrow priorities at 3, reopens idempotently, and fits 390x844 mobile',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final today = DateTime.now();
+      final todayStr =
+          '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+      final tomorrow = today.add(const Duration(days: 1));
+      final tomorrowStr =
+          '${tomorrow.year}-${tomorrow.month.toString().padLeft(2, '0')}-${tomorrow.day.toString().padLeft(2, '0')}';
+
+      var sufficientData = false;
+      var closureSaveCalls = 0;
+      Map<String, dynamic>? lastSavedClosurePayload;
+      Map<String, dynamic>? existingClosureRecord;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/daily-brief')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'period': 'evening',
+                  'headline': 'مساء الخير',
+                  'message': 'يوم منظم',
+                  'checkin_question': 'تحب ترتب لبكرة؟',
+                  'pending_reminders_count': 1,
+                  'habits_count': 0,
+                  'top_streak': 0,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/insights/weekly')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'insights': {
+                    'weekly_review_enabled': true,
+                    'completed_reminders_7d': 1,
+                    'completed_plan_items_7d': 1,
+                    'snoozed_reminders_7d': 0,
+                    'total_snoozes_7d': 0,
+                    'focus_sessions_7d': 1,
+                    'focus_minutes_7d': 10,
+                    'pending_reminders_total': 1,
+                    'mood_checkins_7d': 0,
+                    'mood_breakdown': {},
+                    'best_habit_streak': 0,
+                    'active_habits_count': 0,
+                    'insufficient_data': false,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/habits')) return http.Response('{"habits": []}', 200);
+          if (path.endsWith('/moods')) return http.Response('{"moods": []}', 200);
+          if (path.endsWith('/prayer-times')) return http.Response('{"detail": "skip"}', 404);
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response('{"session": null}', 200);
+          }
+          if (path.endsWith('/daily-plan')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'items': const [],
+                  'azkar': const [],
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-closure') && req.method == 'GET') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'tomorrow_date': tomorrowStr,
+                  'completed_count': sufficientData ? 1 : 0,
+                  'incomplete_count': sufficientData ? 2 : 0,
+                  'focus_sessions_count': sufficientData ? 1 : 0,
+                  'focus_minutes_total': sufficientData ? 10 : 0,
+                  'completed_items': const [],
+                  'incomplete_items': sufficientData
+                      ? [
+                          {
+                            'id': 'cl-1',
+                            'plan_date': todayStr,
+                            'category': 'كيمياء',
+                            'details': 'مراجعة المعادلات',
+                            'remind_at_time': '20:00',
+                            'remind_enabled': true,
+                            'reminder_id': 'rem-cl-1',
+                            'has_linked_reminder': true,
+                            'reminder_title': 'كيمياء: مراجعة المعادلات',
+                          },
+                          {
+                            'id': 'cl-2',
+                            'plan_date': todayStr,
+                            'category': 'رياضة',
+                            'details': 'تمارين خفيفة',
+                            'remind_enabled': false,
+                            'has_linked_reminder': false,
+                          },
+                        ]
+                      : const [],
+                  'tomorrow_items': const [],
+                  'existing_closure': existingClosureRecord,
+                  'has_sufficient_data': sufficientData,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-closure') && req.method == 'POST') {
+            closureSaveCalls++;
+            lastSavedClosurePayload = jsonDecode(req.body) as Map<String, dynamic>;
+            existingClosureRecord = {
+              'id': 'closure-1',
+              'closure_date': todayStr,
+              'completed_count': 1,
+              'incomplete_count': 2,
+              'focus_sessions_count': 1,
+              'focus_minutes_total': 10,
+              'decisions': lastSavedClosurePayload!['decisions'],
+              'tomorrow_priorities': lastSavedClosurePayload!['tomorrow_priorities'],
+              'note': lastSavedClosurePayload!['note'],
+            };
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'tomorrow_date': tomorrowStr,
+                  'completed_count': 1,
+                  'incomplete_count': 2,
+                  'focus_sessions_count': 1,
+                  'focus_minutes_total': 10,
+                  'completed_items': const [],
+                  'incomplete_items': const [],
+                  'tomorrow_items': const [],
+                  'existing_closure': existingClosureRecord,
+                  'has_sufficient_data': true,
+                  'saved': true,
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final user = UserProfile.fromJson({
+        'id': 'u-closure',
+        'display_name': 'ليلى',
+        'locale': 'ar_eg',
+        'baseline_role': 'warm_companion',
+        'user_gender': 'female',
+      });
+
+      Future<void> pumpDaily() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: DailyHubScreen(apiClient: api, user: user),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Empty state when insufficient data
+      await pumpDaily();
+      await tester.tap(find.text('اقفل اليوم'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('مفيش مهام أو جلسات تركيز مسجلة لليوم ده لسه'),
+        findsOneWidget,
+      );
+      expect(find.text('إضافة مهمة لليوم'), findsOneWidget);
+      await tester.tap(find.byTooltip('إغلاق اقفل اليوم'));
+      await tester.pumpAndSettle();
+
+      // 2. With factual data: pick «نقل للغد» on reminder-linked item -> explicit choice shown, ZERO saves before tapping save
+      sufficientData = true;
+      await pumpDaily();
+      await tester.tap(find.text('اقفل اليوم'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('المهام المكتملة: 1'), findsOneWidget);
+      expect(find.text('غير المكتملة: 2'), findsOneWidget);
+      expect(find.text('جلسات التركيز: 1 (10 د)'), findsOneWidget);
+
+      await tester.tap(find.text('نقل للغد').first);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('هذه المهمة مربوطة بتذكير'),
+        findsOneWidget,
+      );
+      expect(find.text('لا، اترك التذكير في موعده'), findsOneWidget);
+      expect(find.text('نعم، انقل موعد التذكير مع المهمة'), findsOneWidget);
+      expect(closureSaveCalls, 0);
+
+      // Cancel / close without saving -> ZERO POST /daily-closure!
+      await tester.tap(find.text('إغلاق'));
+      await tester.pumpAndSettle();
+      expect(closureSaveCalls, 0);
+
+      // 3. Reopen, pick both tasks for tomorrow + add 3rd priority -> caps at 3, keep move_reminder=false, save
+      await tester.tap(find.text('اقفل اليوم'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('نقل للغد').at(0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('نقل للغد').at(1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('أولوية للغد'));
+      await tester.pumpAndSettle();
+      expect(find.text('أولويات الغد (3 من 3 كحد أقصى):'), findsOneWidget);
+      // Button disabled at 3/3
+      final addBtn = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('أولوية للغد'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(addBtn.enabled, isFalse);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'أولوية 3'),
+        'مراجعة الأدب',
+      );
+      await tester.ensureVisible(find.text('حفظ خطة الغد'));
+      await tester.tap(find.text('حفظ خطة الغد'));
+      await tester.pumpAndSettle();
+
+      expect(closureSaveCalls, 1);
+      final decs = (lastSavedClosurePayload!['decisions'] as List<dynamic>);
+      expect(decs.first['action'], 'tomorrow');
+      expect(decs.first['move_reminder'], isFalse);
+      final prios =
+          (lastSavedClosurePayload!['tomorrow_priorities'] as List<dynamic>);
+      expect(prios.length, 3);
+
+      // 4. Reopen saved closure -> renders existing closure notice without duplicate creation
+      await tester.tap(find.text('إغلاق'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('اقفل اليوم'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('تم حفظ إقفال سابق لهذا اليوم'),
+        findsOneWidget,
+      );
+
+      // 5. Mobile 390x844 has zero overflow
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

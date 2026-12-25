@@ -1772,6 +1772,94 @@ class ChatService:
             "auto_saved": False,
         }
 
+    def suggest_task_breakdown(
+        self,
+        *,
+        user_id: str,
+        task_title: str,
+        source_type: str = "chat",
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Suggest 2–3 short actionable steps without saving anything to storage."""
+        user = self.db.get_user(user_id)
+        if not user:
+            raise KeyError("User not found.")
+        gender = str(user.get("user_gender") or "unspecified")
+        clean_title = _sanitize_task_title(task_title) or task_title.strip()
+        titles = _craft_breakdown_steps(task_title=clean_title, user_gender=gender)
+
+        # Optionally ask Gemini for sharper domain steps when configured, keeping 2-3 short items.
+        if self.ai_client is not None and hasattr(self.ai_client, "generate_short_json"):
+            try:
+                raw_ai = self.ai_client.generate_short_json(
+                    prompt=(
+                        f"المهمة: {clean_title}\n"
+                        f"طريقة المخاطبة: {gender}\n"
+                        "قسّم المهمة إلى 3 خطوات قصيرة وعملية جداً بالعامية المصرية بدون مقدمات. "
+                        'أرجع JSON فقط: {"steps": ["...", "...", "..."]}'
+                    )
+                )
+                if isinstance(raw_ai, dict) and isinstance(raw_ai.get("steps"), list):
+                    ai_steps = [
+                        str(s).strip()[:200]
+                        for s in raw_ai["steps"]
+                        if str(s).strip()
+                    ][:3]
+                    if len(ai_steps) >= 2:
+                        titles = ai_steps
+            except Exception:
+                pass
+
+        steps = [
+            {
+                "id": f"draft-{i + 1}",
+                "title": step,
+                "is_done": False,
+                "position": i,
+            }
+            for i, step in enumerate(titles[:3])
+        ]
+        return {
+            "task_title": clean_title,
+            "source_type": source_type,
+            "source_id": source_id,
+            "steps": steps,
+            "auto_saved": False,
+        }
+
+
+def _craft_breakdown_steps(*, task_title: str, user_gender: str) -> list[str]:
+    lower = task_title.lower()
+    is_fem = user_gender == "female"
+    is_male = user_gender == "male"
+
+    def addr(m: str, f: str, n: str) -> str:
+        return f if is_fem else (m if is_male else n)
+
+    if any(k in lower for k in ("مذاكر", "درس", "كتاب", "unit", "فصل", "محاضر", "فيزياء", "كيمياء", "تاريخ", "إنجليز", "رياض", "قرآن", "امتحان")):
+        return [
+            f"{addr('افتح', 'افتحي', 'افتح')} المادة {addr('وراجع', 'وراجعي', 'ونراجع')} العناوين والنقاط الرئيسية بس في 5 دقايق",
+            f"{addr('لخّص', 'لخّصي', 'نلخّص')} أهم فكرة أو قانون في ورقة قدامك",
+            f"{addr('حل', 'حلّي', 'نحل')} 3 أسئلة أو أمثلة بسيطة للتثبيت",
+        ]
+    if any(k in lower for k in ("كود", "برمج", "تقرير", "مشروع", "شغل", "بحث", "مقال", "إيميل", "عرض", "ملف")):
+        return [
+            f"{addr('اكتب', 'اكتبي', 'نكتب')} هيكل أو قائمة بالـ 3 نقاط الأساسية بس",
+            f"{addr('خلّص', 'خلّصي', 'نخلّص')} الجزء الأول العملي بدون تدقيق في التفاصيل",
+            f"{addr('راجع', 'راجعي', 'نراجع')} النتيجة سريعًا {addr('وجهّزها', 'وجهّزيها', 'ونجهّزها')} للخطوة الجاية",
+        ]
+    if any(k in lower for k in ("ترتيب", "تنظيف", "أوض", "بيت", "تمرين", "جيم", "مشي")):
+        return [
+            f"{addr('ابدأ', 'ابدأي', 'نبدأ')} بتجهيز الحاجة أو المكان في دقيقتين بس",
+            f"{addr('نفّذ', 'نفّذي', 'ننفّذ')} جزء واحد محدد لمدة 10 دقايق",
+            f"{addr('قفّل', 'قفّلي', 'نقفّل')} الجزء اللي خلص {addr('وخد', 'وخدي', 'وناخد')} نفس",
+        ]
+    return [
+        f"{addr('حدّد', 'حدّدي', 'نحدّد')} النقطة الأولى اللي هتبدأ بها بالضبط",
+        f"{addr('نفّذ', 'نفّذي', 'ننفّذ')} الخطوة الأساسية لمدة 5–10 دقايق بدون تشتيت",
+        f"{addr('راجع', 'راجعي', 'نراجع')} اللي خلصت {addr('وقرّر', 'وقرّري', 'ونقرّر')} الخطوة اللي بعدها",
+    ]
+
 
 def _craft_micro_start_step(
     *,
