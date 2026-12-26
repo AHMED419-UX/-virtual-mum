@@ -3662,31 +3662,47 @@ class Database:
                 }
             )
 
-        all_sessions = self.list_focus_sessions(user_id, limit=80)
-        focus_today_count = 0
+        all_sessions = self.list_focus_sessions(user_id, limit=120)
+        seen_session_ids: set[str] = set()
+        focus_completed_count = 0
         focus_seconds_total = 0
         for s in all_sessions:
+            sid = str(s.get("id") or "")
+            if not sid or sid in seen_session_ids:
+                continue
+            seen_session_ids.add(sid)
+            # Strict status/outcome filter: exclude active/running, paused, expired awaiting confirmation, cancelled, abandoned, could_not_start
+            if str(s.get("status")) != "completed":
+                continue
+            if s.get("outcome") not in {"done", "need_more_time"}:
+                continue
+            ended_iso = s.get("ended_at")
+            if not ended_iso:
+                continue
             try:
+                en_dt = datetime.fromisoformat(str(ended_iso).replace("Z", "+00:00"))
+                if en_dt.tzinfo is None:
+                    en_dt = en_dt.replace(tzinfo=timezone.utc)
+                ended_local_d = (
+                    en_dt.astimezone(timezone.utc) + timedelta(minutes=offset)
+                ).date().isoformat()
+                if ended_local_d != plan_date:
+                    continue
                 st_dt = datetime.fromisoformat(str(s["started_at"]).replace("Z", "+00:00"))
                 if st_dt.tzinfo is None:
                     st_dt = st_dt.replace(tzinfo=timezone.utc)
-                s_local_d = (st_dt.astimezone(timezone.utc) + timedelta(minutes=offset)).date().isoformat()
-                if s_local_d != plan_date:
-                    continue
-                focus_today_count += 1
                 total_sec = int(s["duration_minutes"]) * 60
-                if s["status"] in {"active", "paused"}:
-                    elapsed = max(0, total_sec - int(s.get("remaining_seconds") or 0))
-                    focus_seconds_total += elapsed
-                elif s.get("ended_at"):
-                    en_dt = datetime.fromisoformat(str(s["ended_at"]).replace("Z", "+00:00"))
-                    if en_dt.tzinfo is None:
-                        en_dt = en_dt.replace(tzinfo=timezone.utc)
-                    raw_elapsed = max(0, int((en_dt - st_dt).total_seconds()) - int(s.get("paused_total_seconds") or 0))
-                    focus_seconds_total += min(total_sec, raw_elapsed)
+                raw_elapsed = max(
+                    0,
+                    int((en_dt - st_dt).total_seconds()) - int(s.get("paused_total_seconds") or 0),
+                )
+                capped_elapsed = min(total_sec, raw_elapsed)
+                focus_completed_count += 1
+                focus_seconds_total += capped_elapsed
             except Exception:
                 continue
 
+        active_focus = self.get_active_focus_session(user_id)
         base_d = datetime.strptime(plan_date, "%Y-%m-%d").date()
         tomorrow_date = (base_d + timedelta(days=1)).isoformat()
         tomorrow_items = self.list_daily_plan_items(user_id, tomorrow_date)
@@ -3696,15 +3712,22 @@ class Database:
 
         completed_total = len(completed_items) + len(done_reminders_today)
         incomplete_total = len(incomplete_enriched)
-        has_sufficient_data = (completed_total + incomplete_total + focus_today_count) > 0
+        has_sufficient_data = (
+            completed_total
+            + incomplete_total
+            + focus_completed_count
+            + (1 if active_focus is not None else 0)
+        ) > 0
 
         return {
             "plan_date": plan_date,
             "tomorrow_date": tomorrow_date,
             "completed_count": completed_total,
             "incomplete_count": incomplete_total,
-            "focus_sessions_count": focus_today_count,
+            "focus_sessions_count": focus_completed_count,
             "focus_minutes_total": round(focus_seconds_total / 60),
+            "focus_seconds_total": focus_seconds_total,
+            "active_focus_session": active_focus,
             "completed_items": completed_items,
             "incomplete_items": incomplete_enriched,
             "tomorrow_items": tomorrow_items,

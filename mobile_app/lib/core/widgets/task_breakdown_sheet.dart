@@ -4,7 +4,8 @@ import '../api/api_client.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 
-/// Opens an editable 2-3 step breakdown sheet. Nothing is saved until user taps «اعتماد الخطوات».
+/// Opens a tight content-sized editable 2-3 step breakdown modal (Dialog on desktop, tight BottomSheet on mobile).
+/// Nothing is saved until the user taps «اعتماد الخطوات».
 Future<void> showTaskBreakdownEditor({
   required BuildContext context,
   required VirtualMumApiClient apiClient,
@@ -15,26 +16,50 @@ Future<void> showTaskBreakdownEditor({
   List<TaskStepModel> initialSteps = const [],
   required Future<void> Function(List<TaskStepModel> approvedSteps) onApprove,
 }) async {
+  final mq = MediaQuery.of(context);
+  final isWide = mq.size.width >= 700;
+  final maxH = (mq.size.height * 0.80).clamp(280.0, 620.0);
+  final pal = AppTheme.of(context);
+
+  final body = _TaskBreakdownSheetBody(
+    apiClient: apiClient,
+    userId: userId,
+    taskTitle: taskTitle,
+    sourceType: sourceType,
+    sourceId: sourceId,
+    initialSteps: initialSteps,
+    onApprove: onApprove,
+  );
+
+  if (isWide) {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => Dialog(
+        backgroundColor: pal.surfaceElevated,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 560, maxHeight: maxH),
+          child: body,
+        ),
+      ),
+    );
+    return;
+  }
+
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: AppTheme.of(context).surfaceElevated,
+    useSafeArea: true,
+    backgroundColor: pal.surfaceElevated,
+    constraints: BoxConstraints(maxWidth: 600, maxHeight: maxH),
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
-    builder: (ctx) => Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
-        child: _TaskBreakdownSheetBody(
-          apiClient: apiClient,
-          userId: userId,
-          taskTitle: taskTitle,
-          sourceType: sourceType,
-          sourceId: sourceId,
-          initialSteps: initialSteps,
-          onApprove: onApprove,
-        ),
-      ),
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+      child: body,
     ),
   );
 }
@@ -193,7 +218,8 @@ class _TaskBreakdownSheetBodyState extends State<_TaskBreakdownSheetBody> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = friendlyUiError(e, fallback: 'تعذر حفظ الخطوات، حاول مرة أخرى.');
+          _error =
+              friendlyUiError(e, fallback: 'تعذر حفظ الخطوات، حاول مرة أخرى.');
         });
       }
     }
@@ -202,28 +228,26 @@ class _TaskBreakdownSheetBodyState extends State<_TaskBreakdownSheetBody> {
   @override
   Widget build(BuildContext context) {
     final pal = AppTheme.of(context);
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          18,
-          16,
-          18,
-          18 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SingleChildScrollView(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Fixed compact top header — consistent top spacing, never oversized white void
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  Icon(Icons.splitscreen_rounded, color: pal.primary),
+                  Icon(Icons.splitscreen_rounded, color: pal.primary, size: 19),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'قسّم المهمة لخطوات',
                       style: TextStyle(
-                        fontSize: 16.5,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                         color: pal.textPrimary,
                       ),
@@ -231,154 +255,184 @@ class _TaskBreakdownSheetBodyState extends State<_TaskBreakdownSheetBody> {
                   ),
                   IconButton(
                     tooltip: 'إغلاق',
-                    icon: const Icon(Icons.close_rounded),
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close_rounded, size: 19),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
               ),
               Text(
                 widget.taskTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: pal.primary,
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 2),
               Text(
-                'عدّل أو رتّب الخطوات براحتك — لن يتم الحفظ قبل ضغط «اعتماد الخطوات»، ولن تُرسل تنبيهات إضافية لكل خطوة.',
-                style: TextStyle(fontSize: 12, color: pal.textMuted, height: 1.4),
-              ),
-              const SizedBox(height: 12),
-              if (_loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_error != null && _rows.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: pal.cardElevated,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(_error!, style: const TextStyle(color: AppTheme.danger)),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: _loadSuggestion,
-                        icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: const Text('إعادة المحاولة'),
-                      ),
-                    ],
-                  ),
-                )
-              else ...[
-                for (int i = 0; i < _rows.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-                      decoration: BoxDecoration(
-                        color: pal.cardElevated,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: pal.borderSubtle),
-                      ),
-                      child: Row(
-                        children: [
-                          Text(
-                            '${i + 1}.',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: pal.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _rows[i].ctrl,
-                              minLines: 1,
-                              maxLines: 2,
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                hintText: 'اكتب خطوة قصيرة ومحددة...',
-                                border: InputBorder.none,
-                              ),
-                            ),
-                          ),
-                          if (i > 0)
-                            IconButton(
-                              tooltip: 'تحريك للأعلى',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.arrow_upward_rounded, size: 17),
-                              onPressed: () => _moveStep(i, -1),
-                            ),
-                          if (i < _rows.length - 1)
-                            IconButton(
-                              tooltip: 'تحريك للأسفل',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.arrow_downward_rounded, size: 17),
-                              onPressed: () => _moveStep(i, 1),
-                            ),
-                          if (_rows.length > 1)
-                            IconButton(
-                              tooltip: 'حذف الخطوة',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                size: 18,
-                                color: AppTheme.danger,
-                              ),
-                              onPressed: () => _removeStep(i),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    onPressed: _rows.length >= 6 ? null : _addStep,
-                    icon: const Icon(Icons.add_rounded, size: 17),
-                    label: const Text('إضافة خطوة'),
-                  ),
-                ),
-              ],
-              if (_error != null && _rows.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  _error!,
-                  style: const TextStyle(color: AppTheme.danger, fontSize: 12),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed:
-                          _saving ? null : () => Navigator.of(context).pop(),
-                      child: const Text('إلغاء'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: FilledButton.icon(
-                      onPressed: (_loading || _saving) ? null : _approve,
-                      icon: const Icon(Icons.check_rounded, size: 18),
-                      label: Text(
-                        _saving ? 'جاري الاعتماد...' : 'اعتماد الخطوات',
-                      ),
-                    ),
-                  ),
-                ],
+                'عدّل أو رتّب الخطوات براحتك — لن يتم الحفظ قبل «اعتماد الخطوات».',
+                style: TextStyle(fontSize: 11.5, color: pal.textMuted),
               ),
             ],
           ),
         ),
-      ),
+        Divider(height: 1, color: pal.borderSubtle),
+        // Content-hugging scrollable middle bounded by parent maxHeight
+        Flexible(
+          fit: FlexFit.loose,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_error != null && _rows.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: pal.cardElevated,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_error!,
+                            style: const TextStyle(color: AppTheme.danger)),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _loadSuggestion,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('إعادة المحاولة'),
+                        ),
+                      ],
+                    ),
+                  )
+                else ...[
+                  for (int i = 0; i < _rows.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                        decoration: BoxDecoration(
+                          color: pal.cardElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: pal.borderSubtle),
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              '${i + 1}.',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                                color: pal.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: _rows[i].ctrl,
+                                minLines: 1,
+                                maxLines: 2,
+                                style: const TextStyle(fontSize: 13),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  contentPadding:
+                                      EdgeInsets.symmetric(vertical: 4),
+                                  hintText: 'اكتب خطوة قصيرة ومحددة...',
+                                  border: InputBorder.none,
+                                ),
+                              ),
+                            ),
+                            if (i > 0)
+                              IconButton(
+                                tooltip: 'تحريك للأعلى',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.arrow_upward_rounded,
+                                    size: 16),
+                                onPressed: () => _moveStep(i, -1),
+                              ),
+                            if (i < _rows.length - 1)
+                              IconButton(
+                                tooltip: 'تحريك للأسفل',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.arrow_downward_rounded,
+                                    size: 16),
+                                onPressed: () => _moveStep(i, 1),
+                              ),
+                            if (_rows.length > 1)
+                              IconButton(
+                                tooltip: 'حذف الخطوة',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 17,
+                                  color: AppTheme.danger,
+                                ),
+                                onPressed: () => _removeStep(i),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _rows.length >= 6 ? null : _addStep,
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text('إضافة خطوة',
+                          style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ),
+                ],
+                if (_error != null && _rows.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    _error!,
+                    style:
+                        const TextStyle(color: AppTheme.danger, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        // Pinned sticky footer — always visible regardless of step count
+        Divider(height: 1, color: pal.borderSubtle),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                  child: const Text('إلغاء'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  onPressed: (_loading || _saving) ? null : _approve,
+                  icon: const Icon(Icons.check_rounded, size: 18),
+                  label: Text(_saving ? 'جاري الاعتماد...' : 'اعتماد الخطوات'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -436,7 +490,8 @@ class TaskStepsChecklistWidget extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: doneCount == steps.length ? pal.teal : pal.primary,
+                      color:
+                          doneCount == steps.length ? pal.teal : pal.primary,
                     ),
                   ),
                 ),
@@ -459,7 +514,8 @@ class TaskStepsChecklistWidget extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                   ),
                   onPressed: busy ? null : onEditSteps,
-                  child: const Text('تعديل', style: TextStyle(fontSize: 11.5)),
+                  child:
+                      const Text('تعديل', style: TextStyle(fontSize: 11.5)),
                 ),
             ],
           ),
@@ -487,7 +543,9 @@ class TaskStepsChecklistWidget extends StatelessWidget {
                         steps[i].title,
                         style: TextStyle(
                           fontSize: 12.5,
-                          color: steps[i].isDone ? pal.textMuted : pal.textPrimary,
+                          color: steps[i].isDone
+                              ? pal.textMuted
+                              : pal.textPrimary,
                           decoration: steps[i].isDone
                               ? TextDecoration.lineThrough
                               : null,

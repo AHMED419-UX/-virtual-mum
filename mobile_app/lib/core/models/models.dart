@@ -1466,6 +1466,8 @@ class DailyClosureSummaryModel {
   final int incompleteCount;
   final int focusSessionsCount;
   final int focusMinutesTotal;
+  final int focusSecondsTotal;
+  final FocusSessionModel? activeFocusSession;
   final List<DailyPlanItemModel> completedItems;
   final List<DailyClosureIncompleteItemModel> incompleteItems;
   final List<DailyPlanItemModel> tomorrowItems;
@@ -1480,6 +1482,8 @@ class DailyClosureSummaryModel {
     required this.incompleteCount,
     required this.focusSessionsCount,
     required this.focusMinutesTotal,
+    this.focusSecondsTotal = 0,
+    this.activeFocusSession,
     this.completedItems = const [],
     this.incompleteItems = const [],
     this.tomorrowItems = const [],
@@ -1496,6 +1500,12 @@ class DailyClosureSummaryModel {
       incompleteCount: (json['incomplete_count'] as int?) ?? 0,
       focusSessionsCount: (json['focus_sessions_count'] as int?) ?? 0,
       focusMinutesTotal: (json['focus_minutes_total'] as int?) ?? 0,
+      focusSecondsTotal: (json['focus_seconds_total'] as int?) ?? 0,
+      activeFocusSession: json['active_focus_session'] != null
+          ? FocusSessionModel.fromJson(
+              Map<String, dynamic>.from(json['active_focus_session'] as Map),
+            )
+          : null,
       completedItems: ((json['completed_items'] as List<dynamic>?) ?? const [])
           .map((e) =>
               DailyPlanItemModel.fromJson(Map<String, dynamic>.from(e as Map)))

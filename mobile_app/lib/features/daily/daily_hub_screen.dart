@@ -2554,6 +2554,16 @@ class _DailyHubScreenState extends State<DailyHubScreen> {
                   apiClient: widget.apiClient,
                   userId: widget.user.id,
                   planDate: _formatDateIso(_selectedPlanDate),
+                  focusController: _effectiveFocus,
+                  onOpenFocusSession: () => showFocusSessionSheet(
+                    context: context,
+                    focusController: _effectiveFocus,
+                    apiClient: widget.apiClient,
+                    userId: widget.user.id,
+                    notificationsEnabled: widget.notificationsEnabled,
+                    onEnableNotificationsRequested:
+                        widget.onEnableNotificationsRequested,
+                  ),
                   onClose: () => setState(() => _showDailyClosureCard = false),
                   onSaved: () {
                     widget.onRemindersUpdated?.call();

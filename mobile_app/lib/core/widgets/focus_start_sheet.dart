@@ -513,6 +513,7 @@ class ResumeFocusCard extends StatefulWidget {
 class _ResumeFocusCardState extends State<ResumeFocusCard> {
   final TextEditingController _checkpointCtrl = TextEditingController();
   bool _savingNote = false;
+  bool _checkpointExpanded = false;
   String? _errorText;
 
   @override
@@ -531,6 +532,9 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
     try {
       await widget.controller.saveCheckpoint(text);
       _checkpointCtrl.clear();
+      if (mounted) {
+        setState(() => _checkpointExpanded = false);
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorText = friendlyUiError(e, fallback: 'تعذر حفظ النقطة.'));
@@ -628,17 +632,23 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                 ? pal.amberGlow
                 : (isPaused ? pal.coral : pal.teal);
             final statusBadgeText = isExpired
-                ? 'منتهية — مش شغالة'
-                : (isPaused ? 'متوقفة مؤقتًا' : 'محفوظة بالوقت الفعلي');
-            final showQuestion = (sess.whereLeftOff ?? '').trim().isEmpty &&
+                ? 'منتهية'
+                : (isPaused ? 'متوقفة' : 'جارية');
+            final canAddCheckpoint = !isExpired &&
+                (sess.whereLeftOff ?? '').trim().isEmpty &&
                 !widget.controller.checkpointQuestionSkipped;
+            final showQuestion = canAddCheckpoint && _checkpointExpanded;
+            final compactedMargin = widget.margin ==
+                    const EdgeInsets.fromLTRB(16, 8, 16, 4)
+                ? const EdgeInsets.fromLTRB(14, 6, 14, 2)
+                : widget.margin;
 
             final card = Container(
-              margin: widget.margin,
-              padding: const EdgeInsets.all(14),
+              margin: compactedMargin,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: pal.cardElevated,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: accent.withValues(alpha: 0.45)),
               ),
               child: Column(
@@ -651,15 +661,17 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                         isExpired
                             ? Icons.flag_circle_rounded
                             : Icons.play_circle_outline_rounded,
-                        size: 18,
+                        size: 16,
                         color: accent,
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           'كمّل من مكانك',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                             color: pal.textPrimary,
                           ),
@@ -671,8 +683,8 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                         label: 'حالة الاستعادة: $statusBadgeText',
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                            horizontal: 7,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: accent.withValues(alpha: 0.14),
@@ -681,60 +693,28 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                           child: Text(
                             statusBadgeText,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w700,
                               color: accent,
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              sess.taskTitle,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: pal.textPrimary,
-                              ),
-                            ),
-                            if (sess.stepText != null &&
-                                sess.stepText!.trim().isNotEmpty) ...[
-                              const SizedBox(height: 3),
-                              Text(
-                                'الخطوة التالية: ${sess.stepText}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: pal.textMuted,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
+                          horizontal: 8,
+                          vertical: 2,
                         ),
                         decoration: BoxDecoration(
                           color: pal.surfaceElevated,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: pal.borderSubtle),
                         ),
                         child: Text(
                           isExpired ? '00:00' : '$mm:$ss',
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 13,
                             fontWeight: FontWeight.w900,
                             color: accent,
                           ),
@@ -742,30 +722,57 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    sess.taskTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: pal.textPrimary,
+                    ),
+                  ),
+                  if (isExpired) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'انتهى وقت الجلسة أثناء غيابك — هل خلصت المهمة؟',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: pal.amberGlow,
+                      ),
+                    ),
+                  ] else if (sess.stepText != null &&
+                      sess.stepText!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'الخطوة التالية: ${sess.stepText!.trim()}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: pal.textMuted,
+                      ),
+                    ),
+                  ],
                   if ((sess.whereLeftOff ?? '').trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 2),
                     Text(
                       'فين وقفت: ${sess.whereLeftOff}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: pal.teal,
                       ),
                     ),
                   ],
-                  if (isExpired) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'انتهى وقت الجلسة أثناء غيابك — هل خلصت المهمة؟',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: pal.amberGlow,
-                      ),
-                    ),
-                  ],
-                  if (showQuestion && !isExpired) ...[
-                    const SizedBox(height: 10),
+                  if (showQuestion) ...[
+                    const SizedBox(height: 6),
                     TextField(
                       controller: _checkpointCtrl,
                       maxLength: 200,
@@ -776,7 +783,7 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                         hintText: 'اكتب آخر نقطة وصلت لها لو حابب...',
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
                       children: [
@@ -784,33 +791,41 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                           onPressed: _savingNote ? null : _saveNote,
                           style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                           child: Text(
                             _savingNote ? 'جاري الحفظ...' : 'حفظ النقطة',
-                            style: const TextStyle(fontSize: 12),
+                            style: const TextStyle(fontSize: 11.5),
                           ),
                         ),
                         TextButton(
-                          onPressed: widget.controller.skipCheckpointPrompt,
+                          onPressed: () {
+                            widget.controller.skipCheckpointPrompt();
+                            setState(() => _checkpointExpanded = false);
+                          },
                           style: TextButton.styleFrom(
                             visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          child: const Text('تخطي', style: TextStyle(fontSize: 12)),
+                          child: const Text('تخطي', style: TextStyle(fontSize: 11.5)),
                         ),
                       ],
                     ),
                   ],
                   if (_errorText != null) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
                       _errorText!,
-                      style: const TextStyle(color: AppTheme.danger, fontSize: 12),
+                      style: const TextStyle(color: AppTheme.danger, fontSize: 11.5),
                     ),
                   ],
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 6),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (isExpired)
                         FilledButton.icon(
@@ -821,9 +836,16 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                             backgroundColor: pal.teal,
                             foregroundColor: Colors.white,
                             visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          icon: const Icon(Icons.check_rounded, size: 16),
-                          label: const Text('أيوه، خلصت ✅'),
+                          icon: const Icon(Icons.check_rounded, size: 15),
+                          label: const Text('أيوه، خلصت ✅',
+                              style: TextStyle(fontSize: 12)),
                         )
                       else
                         FilledButton.icon(
@@ -834,27 +856,104 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                             backgroundColor: pal.primary,
                             foregroundColor: Colors.white,
                             visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                          label: const Text('كمّل الجلسة'),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                          label: const Text('كمّل الجلسة',
+                              style: TextStyle(fontSize: 12)),
                         ),
-                      OutlinedButton.icon(
-                        onPressed:
-                            widget.controller.busy ? null : _handleRestart,
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
+                      if (canAddCheckpoint)
+                        TextButton.icon(
+                          onPressed: widget.controller.busy
+                              ? null
+                              : () => setState(
+                                    () => _checkpointExpanded =
+                                        !_checkpointExpanded,
+                                  ),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: Icon(
+                            _checkpointExpanded
+                                ? Icons.expand_less_rounded
+                                : Icons.edit_note_rounded,
+                            size: 15,
+                          ),
+                          label: const Text(
+                            'فين وقفت؟',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
                         ),
-                        icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: const Text('ابدأ من جديد'),
-                      ),
-                      TextButton(
-                        onPressed:
-                            widget.controller.busy ? null : _handleDismiss,
-                        style: TextButton.styleFrom(
-                          foregroundColor: pal.textMuted,
-                          visualDensity: VisualDensity.compact,
+                      PopupMenuButton<String>(
+                        tooltip: '',
+                        enabled: !widget.controller.busy,
+                        onSelected: (value) {
+                          if (value == 'restart') {
+                            _handleRestart();
+                          } else if (value == 'dismiss') {
+                            _handleDismiss();
+                          }
+                        },
+                        itemBuilder: (ctx) => const [
+                          PopupMenuItem<String>(
+                            value: 'restart',
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.refresh_rounded, size: 16),
+                                SizedBox(width: 8),
+                                Text('ابدأ من جديد'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'dismiss',
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.close_rounded, size: 16),
+                                SizedBox(width: 8),
+                                Text('إغلاق'),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: pal.borderSubtle),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.more_horiz_rounded,
+                                  size: 15, color: pal.textMuted),
+                              const SizedBox(width: 4),
+                              Text(
+                                'المزيد',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: pal.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        child: const Text('إغلاق'),
                       ),
                     ],
                   ),

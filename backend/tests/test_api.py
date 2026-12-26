@@ -1,5 +1,6 @@
 """Comprehensive integration tests for Virtual Mum backend API."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -3215,6 +3216,158 @@ def test_daily_closure_idempotent_and_reminder_choice(tmp_path: Path) -> None:
     assert len(re_saved["tomorrow_items"]) == 2
     assert len(db.list_daily_closures(uid)) == 1
     assert len(client.get(f"/users/{uid}/reminders").json()["reminders"]) == 2
+
+
+def test_daily_closure_focus_session_accounting_edge_cases(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "closure_focus.db"))
+    app = create_app(
+        db=db,
+        ai_client=None,
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "closure_focus.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={"display_name": "سارة", "age": 22, "user_gender": "female", "terms_accepted": True},
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    tz_offset = 120
+    today = (datetime.now(timezone.utc) + timedelta(minutes=tz_offset)).strftime("%Y-%m-%d")
+
+    # 1. Start a 5m session immediately and open closure -> 0 completed, active_focus_session present
+    foc = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "قراءة فصل الفيزياء", "duration_minutes": 5},
+    ).json()["session"]
+    s1 = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s1["has_sufficient_data"] is True
+    assert s1["focus_sessions_count"] == 0
+    assert s1["focus_minutes_total"] == 0
+    assert s1["active_focus_session"]["id"] == foc["id"]
+    assert s1["active_focus_session"]["status"] == "active"
+    assert s1["active_focus_session"]["remaining_seconds"] > 280
+
+    # Opening/saving closure must NOT stop or complete active focus session
+    client.post(
+        f"/users/{uid}/daily-closure",
+        json={"plan_date": today, "decisions": [], "tomorrow_priorities": [], "note": "هادئ"},
+    )
+    still_active = client.get(f"/users/{uid}/focus-sessions/active").json()["session"]
+    assert still_active["id"] == foc["id"]
+    assert still_active["status"] == "active"
+
+    # 2. Paused session stays out of completed count
+    client.patch(f"/focus-sessions/{foc['id']}", json={"action": "pause"})
+    s2 = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s2["focus_sessions_count"] == 0
+    assert s2["active_focus_session"]["status"] == "paused"
+
+    # 3. Abandoned (ended_early) & could_not_start must NOT count as completed
+    client.patch(
+        f"/focus-sessions/{foc['id']}",
+        json={"action": "finish", "outcome": "could_not_start"},
+    )
+    s3 = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s3["focus_sessions_count"] == 0
+    assert s3["active_focus_session"] is None
+
+    foc_early = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "ملخص قديم", "duration_minutes": 10},
+    ).json()["session"]
+    client.patch(
+        f"/focus-sessions/{foc_early['id']}",
+        json={"action": "finish", "outcome": "ended_early"},
+    )
+    s4 = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s4["focus_sessions_count"] == 0
+
+    # 4. Expired session without user confirmation must NOT count as completed
+    foc_exp = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "جلسة منتهية بدون تأكيد", "duration_minutes": 5},
+    ).json()["session"]
+    past_start = (datetime.now(timezone.utc) - timedelta(minutes=8)).isoformat()
+    past_end = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+    with db._conn() as conn:
+        conn.execute(
+            "UPDATE focus_sessions SET started_at = ?, target_ends_at = ? WHERE id = ?",
+            (past_start, past_end, foc_exp["id"]),
+        )
+    s5 = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s5["focus_sessions_count"] == 0
+    assert s5["active_focus_session"]["expired_while_away"] is True
+
+    # 5. Confirmed 'done' with real 5m elapsed counts ONCE with 5m; reloading does not double count
+    client.patch(
+        f"/focus-sessions/{foc_exp['id']}",
+        json={"action": "finish", "outcome": "done"},
+    )
+    now_utc = datetime.now(timezone.utc)
+    five_min_ago = (now_utc - timedelta(minutes=5)).isoformat()
+    with db._conn() as conn:
+        conn.execute(
+            "UPDATE focus_sessions SET started_at = ?, ended_at = ? WHERE id = ?",
+            (five_min_ago, now_utc.isoformat(), foc_exp["id"]),
+        )
+    s6a = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    s6b = client.get(
+        f"/users/{uid}/daily-closure?plan_date={today}&timezone_offset_minutes={tz_offset}"
+    ).json()
+    assert s6a["focus_sessions_count"] == 1
+    assert s6a["focus_minutes_total"] == 5
+    assert s6a["active_focus_session"] is None
+    assert s6b["focus_sessions_count"] == 1
+    assert s6b["focus_minutes_total"] == 5
+
+    # 6. Midnight boundary: session started 23:55 local Dec 20 and ended 00:05 local Dec 21
+    #    must be attributed strictly to Dec 21 (ended_at local day), NOT Dec 20!
+    foc_mid = client.post(
+        "/focus-sessions",
+        json={"user_id": uid, "task_title": "مراجعة منتصف الليل", "duration_minutes": 10},
+    ).json()["session"]
+    client.patch(
+        f"/focus-sessions/{foc_mid['id']}",
+        json={"action": "finish", "outcome": "done"},
+    )
+    with db._conn() as conn:
+        conn.execute(
+            "UPDATE focus_sessions SET started_at = ?, target_ends_at = ?, ended_at = ? WHERE id = ?",
+            (
+                "2026-12-20T21:55:00+00:00",  # 23:55 local (UTC+2) on Dec 20
+                "2026-12-20T22:05:00+00:00",
+                "2026-12-20T22:05:00+00:00",  # 00:05 local (UTC+2) on Dec 21
+                foc_mid["id"],
+            ),
+        )
+    dec20 = client.get(
+        f"/users/{uid}/daily-closure?plan_date=2026-12-20&timezone_offset_minutes=120"
+    ).json()
+    dec21 = client.get(
+        f"/users/{uid}/daily-closure?plan_date=2026-12-21&timezone_offset_minutes=120"
+    ).json()
+    assert dec20["focus_sessions_count"] == 0
+    assert dec21["focus_sessions_count"] == 1
+    assert dec21["focus_minutes_total"] == 10
+
 
 
 

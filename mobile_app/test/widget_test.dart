@@ -13,7 +13,9 @@ import 'package:virtual_mum_app/core/theme/app_theme.dart';
 import 'package:virtual_mum_app/core/utils/arabic_date.dart';
 import 'package:virtual_mum_app/core/utils/push_helper.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
+import 'package:virtual_mum_app/core/widgets/daily_closure_card.dart';
 import 'package:virtual_mum_app/core/widgets/focus_start_sheet.dart';
+import 'package:virtual_mum_app/core/widgets/task_breakdown_sheet.dart';
 import 'package:virtual_mum_app/features/chat/chat_screen.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
 import 'package:virtual_mum_app/features/memory_vault/memory_vault_screen.dart';
@@ -3198,15 +3200,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Shows «كمّل من مكانك» card with task title, next step, exact paused time 04:00 (NOT auto-running)
+      // 1. Shows compact «كمّل من مكانك» card with task title, next step, exact paused time 04:00 (NOT auto-running)
       expect(find.text('كمّل من مكانك'), findsOneWidget);
       expect(find.text('مراجعة الفصل الرابع كيمياء'), findsOneWidget);
       expect(find.text('الخطوة التالية: حل أول 3 مسائل'), findsOneWidget);
       expect(find.text('04:00'), findsOneWidget);
-      expect(find.text('متوقفة مؤقتًا'), findsOneWidget);
+      expect(find.text('متوقفة'), findsOneWidget);
+      expect(find.text('كمّل الجلسة'), findsOneWidget);
+      expect(find.text('حفظ النقطة'), findsNothing); // Collapsed by default for compactness!
+      final compactSize = tester.getSize(find.byType(ResumeFocusCard));
+      expect(compactSize.height, lessThan(155));
       expect(patchedActions, isEmpty); // Did NOT auto-resume!
 
-      // 2. Typing without saving does not call backend; explicit "حفظ النقطة" stores note
+      // 2. Expanding «فين وقفت؟», typing without saving does not call backend; explicit "حفظ النقطة" stores note & collapses
+      await tester.tap(find.text('فين وقفت؟'));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, 'اكتب آخر نقطة وصلت لها لو حابب...'),
         'وصلت عند سؤال الاتزان',
@@ -3219,14 +3227,17 @@ void main() {
         1,
       );
       expect(find.text('فين وقفت: وصلت عند سؤال الاتزان'), findsOneWidget);
+      expect(find.text('حفظ النقطة'), findsNothing);
 
-      // 3. "إغلاق" dismisses card cleanly without deleting task
+      // 3. "المزيد" -> "إغلاق" dismisses card cleanly without deleting task
+      await tester.tap(find.text('المزيد'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('إغلاق'));
       await tester.pumpAndSettle();
       expect(patchedActions.last['action'], 'dismiss_resume');
       expect(find.text('كمّل من مكانك'), findsNothing);
 
-      // 4. Reload with active-but-not-dismissed session -> shows card & "ابدأ من جديد" calls restart
+      // 4. Reload with active-but-not-dismissed session -> shows card & "المزيد" -> "ابدأ من جديد" calls restart
       activeSession = {
         ...activeSession!,
         'resume_dismissed': false,
@@ -3248,6 +3259,8 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('المزيد'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('ابدأ من جديد'));
       await tester.pumpAndSettle();
@@ -3285,7 +3298,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('منتهية — مش شغالة'), findsOneWidget);
+      expect(find.text('منتهية'), findsOneWidget);
       expect(
         find.text('انتهى وقت الجلسة أثناء غيابك — هل خلصت المهمة؟'),
         findsOneWidget,
@@ -3300,6 +3313,312 @@ void main() {
       focusCtrl.dispose();
       focusCtrl2.dispose();
       focusCtrl3.dispose();
+    },
+  );
+
+  testWidgets(
+    'Fix 2 Modal Sizing: Task Breakdown dialog hugs content on 1280x900 desktop, scrolls cleanly with 6 steps, and keeps footer visible on 390x844 mobile',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/tasks/breakdown')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'steps': [
+                    {'id': 's1', 'title': 'افتح الكتاب على الفصل الأول', 'is_done': false, 'order': 0},
+                    {'id': 's2', 'title': 'لخّص أهم التعريفات', 'is_done': false, 'order': 1},
+                    {'id': 's3', 'title': 'حل سؤال واحد للتأكد', 'is_done': false, 'order': 2},
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      Widget harness() => MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: Center(
+                  child: Builder(
+                    builder: (ctx) => ElevatedButton(
+                      onPressed: () => showTaskBreakdownEditor(
+                        context: ctx,
+                        apiClient: api,
+                        userId: 'u-brk-size',
+                        taskTitle: 'مراجعة الفيزياء',
+                        onApprove: (_) async {},
+                      ),
+                      child: const Text('فتح التقسيم'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+      // 1. Desktop 1280x900: Dialog hugs content (NOT fullscreen ~900px) & footer buttons visible
+      await tester.pumpWidget(harness());
+      await tester.tap(find.text('فتح التقسيم'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Dialog), findsOneWidget);
+      final dialogCard = find
+          .descendant(
+            of: find.byType(Dialog),
+            matching: find.byType(Material),
+          )
+          .first;
+      final deskSize = tester.getSize(dialogCard);
+      expect(deskSize.height, lessThan(560));
+      expect(find.text('إلغاء'), findsOneWidget);
+      expect(find.text('اعتماد الخطوات'), findsOneWidget);
+
+      // 2. Adding extra steps increases list inside bounded scrollable region without breaking footer
+      for (var i = 0; i < 4; i++) {
+        await tester.tap(find.text('إضافة خطوة'));
+        await tester.pumpAndSettle();
+      }
+      final deskTallSize = tester.getSize(dialogCard);
+      expect(deskTallSize.height, greaterThan(deskSize.height));
+      expect(deskTallSize.height, lessThanOrEqualTo(620));
+      expect(find.text('اعتماد الخطوات'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('إلغاء'));
+      await tester.pumpAndSettle();
+
+      // 3. Mobile 390x844: BottomSheet fits within screen bounds with visible pinned footer
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(harness());
+      await tester.tap(find.text('فتح التقسيم'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(BottomSheet), findsOneWidget);
+      final mobSize = tester.getSize(find.byType(BottomSheet));
+      expect(mobSize.height, lessThan(760));
+      expect(find.text('إلغاء'), findsOneWidget);
+      expect(find.text('اعتماد الخطوات'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Fix 1 Closure Accounting: DailyClosureCard excludes active/paused sessions from completed count, warns before moving open-session task, and updates once confirmed',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final today = DateTime.now();
+      final todayStr =
+          '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+      final tomorrowDt = today.add(const Duration(days: 1));
+      final tomorrowStr =
+          '${tomorrowDt.year}-${tomorrowDt.month.toString().padLeft(2, '0')}-${tomorrowDt.day.toString().padLeft(2, '0')}';
+
+      final nowUtc = DateTime.now().toUtc();
+      Map<String, dynamic>? liveSession = {
+        'id': 'foc-closure-1',
+        'user_id': 'u-clos',
+        'task_title': 'مذاكرة: حل مسائل فيزياء',
+        'source_type': 'daily_plan',
+        'source_id': 'dp-phys-1',
+        'step_text': 'حل مسألة واحدة',
+        'duration_minutes': 5,
+        'status': 'active',
+        'started_at': nowUtc.subtract(const Duration(seconds: 13)).toIso8601String(),
+        'target_ends_at': nowUtc.add(const Duration(seconds: 287)).toIso8601String(),
+        'paused_at': null,
+        'paused_total_seconds': 0,
+        'where_left_off': null,
+        'resume_dismissed': false,
+        'linked_task_done': false,
+        'remaining_seconds': 287,
+        'expired_while_away': false,
+        'updated_at': nowUtc.toIso8601String(),
+      };
+      var focusDone = false;
+      var closurePostCalls = 0;
+
+      final api = VirtualMumApiClient(
+        baseUrl: 'http://localhost:8000',
+        client: MockClient((req) async {
+          final path = req.url.path;
+          if (path.endsWith('/focus-sessions/active')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'session': liveSession})),
+              200,
+            );
+          }
+          if (path.contains('/focus-sessions/') && req.method == 'PATCH') {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            Map<String, dynamic>? respSession = liveSession;
+            if (body['action'] == 'pause' && liveSession != null) {
+              liveSession = {
+                ...liveSession!,
+                'status': 'paused',
+                'paused_at': DateTime.now().toUtc().toIso8601String(),
+              };
+              respSession = liveSession;
+            } else if (body['action'] == 'finish' && liveSession != null) {
+              focusDone = true;
+              respSession = {
+                ...liveSession!,
+                'status': 'completed',
+                'outcome': body['outcome'] ?? 'done',
+                'ended_at': DateTime.now().toUtc().toIso8601String(),
+              };
+              liveSession = null;
+            }
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({'session': respSession})),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-closure') && req.method == 'GET') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'tomorrow_date': tomorrowStr,
+                  'completed_count': 0,
+                  'incomplete_count': 1,
+                  'focus_sessions_count': focusDone ? 1 : 0,
+                  'focus_minutes_total': focusDone ? 5 : 0,
+                  'focus_seconds_total': focusDone ? 300 : 0,
+                  'active_focus_session': liveSession,
+                  'completed_items': [],
+                  'incomplete_items': [
+                    {
+                      'id': 'dp-phys-1',
+                      'plan_date': todayStr,
+                      'category': 'مذاكرة',
+                      'details': 'حل مسائل فيزياء',
+                      'has_linked_reminder': false,
+                    },
+                  ],
+                  'tomorrow_items': [],
+                  'existing_closure': null,
+                  'has_sufficient_data': true,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.endsWith('/daily-closure') && req.method == 'POST') {
+            closurePostCalls++;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'plan_date': todayStr,
+                  'tomorrow_date': tomorrowStr,
+                  'completed_count': 0,
+                  'incomplete_count': 0,
+                  'focus_sessions_count': 0,
+                  'focus_minutes_total': 0,
+                  'active_focus_session': liveSession,
+                  'completed_items': [],
+                  'incomplete_items': [],
+                  'tomorrow_items': [],
+                  'existing_closure': null,
+                  'has_sufficient_data': true,
+                  'saved': true,
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final focusCtrl = FocusSessionController(apiClient: api, userId: 'u-clos');
+      await focusCtrl.restore();
+      var openedSheet = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: SingleChildScrollView(
+                child: DailyClosureCard(
+                  apiClient: api,
+                  userId: 'u-clos',
+                  planDate: todayStr,
+                  focusController: focusCtrl,
+                  onOpenFocusSession: () => openedSheet = true,
+                  onClose: () {},
+                  onSaved: () {},
+                  onAddTaskSuggested: () {},
+                  onStartFocusSuggested: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Active session is NEVER shown as completed "1 (0 د)"
+      expect(find.text('جلسات التركيز: مفيش جلسات مكتملة لسه'), findsOneWidget);
+      expect(find.textContaining('1 (0 د)'), findsNothing);
+      expect(find.textContaining('جلسة جارية: 1 — متبقي'), findsOneWidget);
+      expect(find.text('ارجع للجلسة'), findsOneWidget);
+
+      await tester.tap(find.text('ارجع للجلسة'));
+      await tester.pumpAndSettle();
+      expect(openedSheet, isTrue);
+
+      // 2. Paused session stays excluded from completed count
+      await focusCtrl.pause();
+      await tester.pumpAndSettle();
+      expect(find.text('جلسات التركيز: مفيش جلسات مكتملة لسه'), findsOneWidget);
+      expect(find.textContaining('جلسة متوقفة مؤقتًا: 1 — متبقي'), findsOneWidget);
+
+      // 3. Moving task linked to open session warns and waits for explicit approval
+      await tester.tap(find.text('نقل للغد'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('هذه المهمة مرتبطة بجلسة تركيز مفتوحة حاليًا'), findsOneWidget);
+
+      await tester.tap(find.text('حفظ خطة الغد'));
+      await tester.pumpAndSettle();
+      expect(find.text('تنبيه قبل نقل المهمة'), findsOneWidget);
+      await tester.tap(find.text('إلغاء'));
+      await tester.pumpAndSettle();
+      expect(closurePostCalls, 0);
+      expect(focusCtrl.activeSession?.status, 'paused');
+
+      // Explicit confirmation saves closure WITHOUT stopping the open focus session
+      await tester.tap(find.text('حفظ خطة الغد'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('نعم، انقل المهمة'));
+      await tester.pumpAndSettle();
+      expect(closurePostCalls, 1);
+      expect(focusCtrl.activeSession?.id, 'foc-closure-1');
+      expect(focusCtrl.activeSession?.status, 'paused');
+
+      // 4. Completing with "done" reloads summary -> shows 1 (5 د) and removes active banner
+      await focusCtrl.finish('done');
+      await tester.pumpAndSettle();
+      expect(find.text('جلسات التركيز: 1 (5 د)'), findsOneWidget);
+      expect(find.text('ارجع للجلسة'), findsNothing);
+
+      focusCtrl.dispose();
     },
   );
 
