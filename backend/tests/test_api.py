@@ -3376,6 +3376,59 @@ def test_daily_closure_focus_session_accounting_edge_cases(tmp_path: Path) -> No
     assert dec20_est["focus_minutes_total"] == 10
 
 
+def test_auto_adaptive_tone_detection_and_safety_override(tmp_path: Path) -> None:
+    db = Database(str(tmp_path / "auto_tone.db"))
+    fake_ai = FakeGeminiClient()
+    app = create_app(
+        db=db,
+        ai_client=fake_ai,
+        settings=Settings(
+            sqlite_db_path=str(tmp_path / "auto_tone.db"),
+            database_url="",
+            gemini_api_key="test",
+        ),
+    )
+    client = TestClient(app)
+    u = client.post(
+        "/users",
+        json={
+            "display_name": "كريم",
+            "age": 22,
+            "user_gender": "male",
+            "terms_accepted": True,
+        },
+    ).json()
+    uid = u["user"]["id"]
+    client.headers.update({"Authorization": f"Bearer {u['access_token']}"})
+
+    # 1. Default warm_companion receives edgy/nervous/banter prompt -> auto shifts to roasting_firm
+    r_edgy = client.post(
+        "/chat",
+        json={"user_id": uid, "message": "متعصب ومكسل مش هعمل حاجة انجز بقي!"},
+    )
+    assert r_edgy.status_code == 200
+    assert r_edgy.json()["detected_tone"] == "roasting_firm"
+    assert "ROASTING" in fake_ai.calls[-1]["system_instruction"]
+
+    # 2. Same user turns distressed/stressed -> immediate safety override to warm_supportive (no roasting!)
+    r_distress = client.post(
+        "/chat",
+        json={"user_id": uid, "message": "أنا زعلان ومكتئب ومضغوط جدًا"},
+    )
+    assert r_distress.status_code == 200
+    assert r_distress.json()["detected_tone"] == "warm_supportive"
+    assert "ROASTING" not in fake_ai.calls[-1]["system_instruction"]
+
+    # 3. Practical planning/reminder message -> calm_practical
+    r_plan = client.post(
+        "/chat",
+        json={"user_id": uid, "message": "فكرني بكرة الساعة 8 أذاكر فصل الكيمياء"},
+    )
+    assert r_plan.status_code == 200
+    assert r_plan.json()["detected_tone"] == "calm_practical"
+
+
+
 
 
 

@@ -1318,11 +1318,21 @@ class _SafetySocialScreenState extends State<SafetySocialScreen> {
                   children: [
                     Icon(Icons.record_voice_over_rounded, color: AppTheme.violet),
                     SizedBox(width: 8),
-                    Text(
-                      'الشخصية، السن، وصوت المساعد',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    Expanded(
+                      child: Text(
+                        'السن، المخاطبة، وصوت المساعد',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'أسلوب الرد يتكيّف تلقائيًا مع كلامك ونبرتك ✨',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.of(context).textMuted,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Wrap(

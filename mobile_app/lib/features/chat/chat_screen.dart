@@ -16,6 +16,7 @@ import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 import '../../core/widgets/focus_start_sheet.dart';
 import '../../core/widgets/preferences_sheet.dart';
+import '../../core/widgets/seasonal_ui.dart';
 import '../../core/widgets/task_breakdown_sheet.dart';
 
 const List<String> _kWaitingTipsAndFacts = [
@@ -90,7 +91,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Timer? _longWaitTimer;
   Timer? _tipCycleTimer;
   bool _incognito = false;
-  bool _switchingRole = false;
+  String? _autoDetectedTone;
   String? _pendingImageBase64;
   String? _pendingImageMimeType;
   String? _pendingImageName;
@@ -208,7 +209,18 @@ class _ChatScreenState extends State<ChatScreen> {
         userId: widget.user.id,
       ));
 
-  bool get _isRoasting => widget.user.baselineRole == 'roasting_mum';
+  bool get _isRoasting => _autoDetectedTone == 'roasting_firm';
+
+  String _greetingForTime() {
+    final hour = DateTime.now().hour;
+    if (hour >= 5 && hour < 12) {
+      return 'صباح الخير، ${widget.user.displayName}';
+    }
+    if (hour >= 12 && hour < 17) {
+      return 'أهلاً بك، ${widget.user.displayName}';
+    }
+    return 'مساء الخير، ${widget.user.displayName}';
+  }
 
   bool get _hasNotificationChannel {
     final emailAddr =
@@ -371,6 +383,7 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() {
       _activeThreadId = threadId;
       _loadingHistory = true;
+      _autoDetectedTone = null;
       _messages.clear();
       _activeCrisisCard = null;
       _streamingText.value = '';
@@ -419,6 +432,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _activeThreadId = created.id;
         }
         _messages.clear();
+        _autoDetectedTone = null;
         _activeCrisisCard = null;
         _streamingText.value = '';
         _speakingMsgId = null;
@@ -611,39 +625,6 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Future<void> _setBaselineRole(String nextRole) async {
-    if (_switchingRole || nextRole == widget.user.baselineRole) return;
-    setState(() => _switchingRole = true);
-    try {
-      final updated = await widget.apiClient.updateBaselineRole(
-        widget.user.id,
-        nextRole,
-      );
-      widget.onUserUpdated?.call(updated);
-      widget.onRemindersOrMemoriesUpdated();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              nextRole == 'roasting_mum'
-                  ? 'تم تفعيل وضع العصبي / Roasting 🔥 جهّز نفسك للتهزيق اللطيف!'
-                  : 'تم تحديث أسلوب المساعد بنجاح ✨',
-            ),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(friendlyUiError(e, fallback: 'تعذر تغيير النمط.'))),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _switchingRole = false);
-    }
-  }
-
   Future<void> _setVoiceGender(String nextVoice) async {
     if (nextVoice == _voiceGender) return;
     stopSpeaking();
@@ -730,7 +711,6 @@ class _ChatScreenState extends State<ChatScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        String selectedRole = widget.user.baselineRole;
         String selectedVoice = _voiceGender;
         bool selectedIncognito = _incognito;
 
@@ -796,61 +776,36 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    const Text(
-                      'نبرة المحادثة:',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('دافئة ورعاية ❤️'),
-                          selected: selectedRole == 'warm_companion',
-                          onSelected: _switchingRole
-                              ? null
-                              : (_) {
-                                  setSheetState(
-                                      () => selectedRole = 'warm_companion');
-                                  _setBaselineRole('warm_companion');
-                                },
-                        ),
-                        ChoiceChip(
-                          label: const Text('صديق مرح 😄'),
-                          selected: selectedRole == 'encouraging_friend',
-                          onSelected: _switchingRole
-                              ? null
-                              : (_) {
-                                  setSheetState(
-                                      () => selectedRole = 'encouraging_friend');
-                                  _setBaselineRole('encouraging_friend');
-                                },
-                        ),
-                        ChoiceChip(
-                          label: const Text('عملي هادئ ✨'),
-                          selected: selectedRole == 'calm_organizer',
-                          onSelected: _switchingRole
-                              ? null
-                              : (_) {
-                                  setSheetState(
-                                      () => selectedRole = 'calm_organizer');
-                                  _setBaselineRole('calm_organizer');
-                                },
-                        ),
-                        ChoiceChip(
-                          label: const Text('العصبي 🔥'),
-                          selected: selectedRole == 'roasting_mum',
-                          selectedColor: sp.amberGlow.withValues(alpha: 0.22),
-                          onSelected: _switchingRole
-                              ? null
-                              : (_) {
-                                  setSheetState(
-                                      () => selectedRole = 'roasting_mum');
-                                  _setBaselineRole('roasting_mum');
-                                },
-                        ),
-                      ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: sp.primary.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: sp.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 17,
+                            color: sp.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'أسلوب الرد: يتكيّف تلقائيًا مع كلامك ونبرتك (دافئ، عملي، أو عصبي لطيف حسب ردك) ✨',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: sp.textMuted,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     SwitchListTile(
@@ -1367,6 +1322,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
         ChatMessageModel? replyForPrefetch;
         setState(() {
+          _autoDetectedTone = finalRes.detectedTone;
           _upsertThreadFromTurn(
             finalRes,
             fallbackThreadId: targetThreadId,
@@ -2425,6 +2381,260 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _buildQuickChipsList(AppPalette p, {required bool wrapMode}) {
+    final items = <Widget>[
+      _QuickChip(
+        label: 'ساعدني أبدأ ⚡',
+        onTap: () => showHelpMeStartSheet(
+          context: context,
+          apiClient: widget.apiClient,
+          userId: widget.user.id,
+          focusController: _effectiveFocusController,
+          notificationsEnabled: _hasNotificationChannel,
+          onEnableNotificationsRequested: widget.onEnableNotificationsRequested,
+        ),
+      ),
+      _QuickChip(
+        label: 'فكرني بكرة الساعة 8 أذاكر',
+        onTap: () => _send('فكرني بكرة الساعة 8 أذاكر'),
+      ),
+      _QuickChip(
+        label: 'رتب لي يومي',
+        onTap: () => _send('أنا مضغوط النهارده، ساعدني أرتب يومي'),
+      ),
+      _QuickChip(
+        label: 'شجعني على طريقتك 😂',
+        onTap: () => _send('مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
+      ),
+      _QuickChip(
+        label: 'بتتذكر عني إيه؟',
+        onTap: () => _send('إيه الحاجات اللي فاكرها عني؟'),
+      ),
+    ];
+    if (wrapMode) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.center,
+        children: items,
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: SizedBox(
+        height: 40,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: items.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (_, idx) => items[idx],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildComposerCapsule(AppPalette p, {bool centered = false}) {
+    final box = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: centered ? 10 : 8,
+        vertical: centered ? 7 : 5,
+      ),
+      decoration: BoxDecoration(
+        color: p.surfaceElevated,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: centered ? p.borderStrong : p.borderSubtle,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: p.shadowColor,
+            blurRadius: centered ? 22 : 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            onPressed: _sending ? null : _pickImage,
+            tooltip: 'رفع صورة',
+            style: IconButton.styleFrom(
+              backgroundColor: p.teal.withValues(alpha: 0.12),
+            ),
+            icon: Icon(
+              Icons.add_photo_alternate_rounded,
+              color: p.teal,
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            onPressed: _sending ? null : _toggleVoiceRecording,
+            tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
+            style: IconButton.styleFrom(
+              backgroundColor: _recording
+                  ? p.danger.withValues(alpha: 0.18)
+                  : p.coral.withValues(alpha: 0.14),
+            ),
+            icon: Icon(
+              _recording ? Icons.stop_rounded : Icons.mic_rounded,
+              color: _recording ? p.danger : p.coral,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: TextField(
+              controller: _controller,
+              focusNode: _composerFocusNode,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _send(),
+              decoration: const InputDecoration(
+                hintText: 'اكتب رسالتك أو طلب التذكير...',
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton.filled(
+            onPressed: () => _send(),
+            tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
+            style: IconButton.styleFrom(
+              backgroundColor: p.primary,
+              foregroundColor: p.onPrimary,
+            ),
+            icon: _sending
+                ? const Icon(Icons.schedule_send_rounded)
+                : const Icon(Icons.send_rounded),
+          ),
+        ],
+      ),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_pendingImageBytes != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: p.surfaceElevated,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: p.primary.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      _pendingImageBytes!,
+                      width: 52,
+                      height: 52,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _pendingImageName ?? 'صورة جاهزة للإرسال',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          '${(_pendingImageBytes!.lengthInBytes / 1024).toStringAsFixed(0)} KB — اضغط إرسال',
+                          style: TextStyle(color: p.primary, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'إزالة الصورة',
+                    onPressed: () => setState(() {
+                      _pendingImageBase64 = null;
+                      _pendingImageMimeType = null;
+                      _pendingImageName = null;
+                      _pendingImageBytes = null;
+                    }),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_recording)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.danger.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: p.danger.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.graphic_eq_rounded, color: p.danger),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'جاري التسجيل... 00:${_recordingSeconds.toString().padLeft(2, '0')}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _cancelRecordingUi,
+                    child: const Text('إلغاء'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _finishAndSendVoice,
+                    icon: const Icon(Icons.send_rounded, size: 16),
+                    label: const Text('إرسال'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            box,
+            Positioned(
+              top: -17,
+              left: 0,
+              right: 0,
+              child: SeasonalEdgeCap(
+                topCap: true,
+                height: 22,
+                isDark: p.isDark,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _buildChatCanvas(
     AppPalette p,
     double screenW,
@@ -2432,6 +2642,7 @@ class _ChatScreenState extends State<ChatScreen> {
     required bool showDesktopSidebar,
   }) {
     final currentThread = _activeThread;
+    final isEmptyStart = _messages.isEmpty && !_sending && !_loadingHistory;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: p.canvasBg.withValues(alpha: p.isDark ? 0.52 : 0.42),
@@ -2443,10 +2654,14 @@ class _ChatScreenState extends State<ChatScreen> {
             children: [
               Container(
                 decoration: BoxDecoration(
-                  color: p.surfaceElevated.withValues(alpha: p.isDark ? 0.56 : 0.84),
-                  border: Border(
-                    bottom: BorderSide(color: p.borderSubtle),
-                  ),
+                  color: isEmptyStart
+                      ? Colors.transparent
+                      : p.surfaceElevated.withValues(alpha: p.isDark ? 0.56 : 0.84),
+                  border: isEmptyStart
+                      ? null
+                      : Border(
+                          bottom: BorderSide(color: p.borderSubtle),
+                        ),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -2471,44 +2686,67 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                             const SizedBox(width: 4),
                           ],
-                          AiCompanionOrb(size: 38, roastingMode: _isRoasting),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'أهلاً ${widget.user.displayName} 👋',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: p.textPrimary,
+                          if (!isEmptyStart) ...[
+                            AiCompanionOrb(size: 38, roastingMode: _isRoasting),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'أهلاً ${widget.user.displayName} 👋',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: p.textPrimary,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  _incognito
-                                      ? 'الوضع المتخفي مفعّل (بدون حفظ)'
-                                      : _isRoasting
-                                          ? 'وضع العصبي 🔥 شغّال'
-                                          : currentThread != null &&
-                                                  currentThread.title.isNotEmpty
-                                              ? 'الموضوع: ${currentThread.title}'
-                                              : 'ما أول إنجاز نبدأ به اليوم؟',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: _incognito || _isRoasting
-                                        ? p.amberGlow
-                                        : p.textMuted,
-                                    fontSize: 11.5,
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    _incognito
+                                        ? 'الوضع المتخفي مفعّل (بدون حفظ)'
+                                        : _isRoasting
+                                            ? 'نبرة تلقائية: حزم وخفة دم 🔥'
+                                            : currentThread != null &&
+                                                    currentThread.title.isNotEmpty
+                                                ? 'الموضوع: ${currentThread.title}'
+                                                : 'ما أول إنجاز نبدأ به اليوم؟',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: _incognito || _isRoasting
+                                          ? p.amberGlow
+                                          : p.textMuted,
+                                      fontSize: 11.5,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
+                          ] else ...[
+                            if (_incognito)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: p.amberGlow.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'الوضع المتخفي مفعّل',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.amberGlow,
+                                  ),
+                                ),
+                              ),
+                            const Spacer(),
+                          ],
                           const SizedBox(width: 8),
                           OutlinedButton.icon(
                             onPressed: _openCustomizerSheet,
@@ -2623,104 +2861,59 @@ class _ChatScreenState extends State<ChatScreen> {
                           ],
                         ),
                       ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 2,
-                          children: [
-                            Text(
-                              'اقتراحات سريعة',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: p.textMuted,
-                              ),
-                            ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                foregroundColor: p.primary,
-                              ),
-                              onPressed: () => setState(
-                                  () => _showQuickChips = !_showQuickChips),
-                              icon: Icon(
-                                _showQuickChips
-                                    ? Icons.expand_less_rounded
-                                    : Icons.expand_more_rounded,
-                                size: 16,
-                              ),
-                              label: Text(
-                                _showQuickChips
-                                    ? 'إخفاء الاقتراحات'
-                                    : 'عرض الاقتراحات',
-                                style: const TextStyle(
+                    if (!isEmptyStart) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 2,
+                            children: [
+                              Text(
+                                'اقتراحات سريعة',
+                                style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
+                                  color: p.textMuted,
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (_showQuickChips)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: SizedBox(
-                          height: 40,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            children: [
-                              _QuickChip(
-                                label: 'ساعدني أبدأ ⚡',
-                                onTap: () => showHelpMeStartSheet(
-                                  context: context,
-                                  apiClient: widget.apiClient,
-                                  userId: widget.user.id,
-                                  focusController: _effectiveFocusController,
-                                  notificationsEnabled: _hasNotificationChannel,
-                                  onEnableNotificationsRequested:
-                                      widget.onEnableNotificationsRequested,
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  foregroundColor: p.primary,
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              _QuickChip(
-                                label: 'فكرني بكرة الساعة 8 أذاكر',
-                                onTap: () =>
-                                    _send('فكرني بكرة الساعة 8 أذاكر'),
-                              ),
-                              const SizedBox(width: 8),
-                              _QuickChip(
-                                label: 'رتب لي يومي',
-                                onTap: () => _send(
-                                    'أنا مضغوط النهارده، ساعدني أرتب يومي'),
-                              ),
-                              const SizedBox(width: 8),
-                              _QuickChip(
-                                label: 'شجعني على طريقتك 😂',
-                                onTap: () => _send(
-                                    'مكسل أذاكر ومش عايز أعمل حاجة، شجعني على طريقتك'),
-                              ),
-                              const SizedBox(width: 8),
-                              _QuickChip(
-                                label: 'بتتذكر عني إيه؟',
-                                onTap: () =>
-                                    _send('إيه الحاجات اللي فاكرها عني؟'),
+                                onPressed: () => setState(
+                                    () => _showQuickChips = !_showQuickChips),
+                                icon: Icon(
+                                  _showQuickChips
+                                      ? Icons.expand_less_rounded
+                                      : Icons.expand_more_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  _showQuickChips
+                                      ? 'إخفاء الاقتراحات'
+                                      : 'عرض الاقتراحات',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
                         ),
                       ),
+                      if (_showQuickChips)
+                        _buildQuickChipsList(p, wrapMode: false),
+                    ],
                   ],
                 ),
               ),
@@ -2781,71 +2974,78 @@ class _ChatScreenState extends State<ChatScreen> {
         Expanded(
           child: _loadingHistory
               ? const Center(child: CircularProgressIndicator())
-              : (_messages.isEmpty && !_sending)
+              : isEmptyStart
                   ? Center(
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(20),
-                        child: GlassCard(
-                          glowColor: p.primary,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 22,
-                          ),
+                        padding: const EdgeInsets.fromLTRB(18, 22, 18, 22),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 700),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              AiCompanionOrb(
-                                size: 74,
-                                showSpeechDots: true,
-                                roastingMode: _isRoasting,
-                              ),
-                              const SizedBox(height: 14),
-                              Text(
-                                'نحوّل الكلام إلى خطوة عملية واضحة.',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: p.textPrimary,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.45,
-                                ),
-                              ),
-                              const SizedBox(height: 14),
-                              Wrap(
-                                spacing: 10,
-                                runSpacing: 8,
-                                alignment: WrapAlignment.center,
+                              Column(
                                 children: [
-                                  FilledButton.icon(
-                                    onPressed: () {
-                                      _composerFocusNode.requestFocus();
-                                    },
-                                    icon: const Icon(
-                                      Icons.chat_bubble_outline_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('ابدأ المحادثة الآن'),
+                                  AiCompanionOrb(
+                                    size: 56,
+                                    showSpeechDots: true,
+                                    roastingMode: _isRoasting,
                                   ),
-                                  OutlinedButton.icon(
-                                    onPressed: () => showHelpMeStartSheet(
-                                      context: context,
-                                      apiClient: widget.apiClient,
-                                      userId: widget.user.id,
-                                      focusController:
-                                          _effectiveFocusController,
-                                      notificationsEnabled:
-                                          _hasNotificationChannel,
-                                      onEnableNotificationsRequested: widget
-                                          .onEnableNotificationsRequested,
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _greetingForTime(),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: p.textPrimary,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
                                     ),
-                                    icon: const Icon(
-                                      Icons.timer_outlined,
-                                      size: 18,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'نحوّل الكلام إلى خطوة عملية واضحة — تحب نبدأ بإيه؟',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: p.textMuted,
+                                      fontSize: 13.5,
+                                      height: 1.45,
                                     ),
-                                    label: const Text('جلسة تركيز'),
                                   ),
                                 ],
                               ),
+                              const SizedBox(height: 28),
+                              _buildComposerCapsule(p, centered: true),
+                              const SizedBox(height: 14),
+                              Center(
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: p.primary,
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _showQuickChips = !_showQuickChips,
+                                  ),
+                                  icon: Icon(
+                                    _showQuickChips
+                                        ? Icons.expand_less_rounded
+                                        : Icons.expand_more_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    _showQuickChips
+                                        ? 'إخفاء الاقتراحات'
+                                        : 'عرض الاقتراحات',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_showQuickChips) ...[
+                                const SizedBox(height: 4),
+                                _buildQuickChipsList(p, wrapMode: true),
+                              ],
                             ],
                           ),
                         ),
@@ -3613,182 +3813,14 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
-        if (_pendingImageBytes != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: p.surfaceElevated,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: p.primary.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.memory(
-                      _pendingImageBytes!,
-                      width: 52,
-                      height: 52,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _pendingImageName ?? 'صورة جاهزة للإرسال',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        Text(
-                          '${(_pendingImageBytes!.lengthInBytes / 1024).toStringAsFixed(0)} KB — اضغط إرسال',
-                          style: TextStyle(color: p.primary, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'إزالة الصورة',
-                    onPressed: () => setState(() {
-                      _pendingImageBase64 = null;
-                      _pendingImageMimeType = null;
-                      _pendingImageName = null;
-                      _pendingImageBytes = null;
-                    }),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
+        if (!isEmptyStart)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 18, 12, 10),
+              child: _buildComposerCapsule(p),
             ),
           ),
-        if (_recording)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: p.danger.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: p.danger.withValues(alpha: 0.45)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.graphic_eq_rounded, color: p.danger),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'جاري التسجيل... 00:${_recordingSeconds.toString().padLeft(2, '0')}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _cancelRecordingUi,
-                    child: const Text('إلغاء'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: _finishAndSendVoice,
-                    icon: const Icon(Icons.send_rounded, size: 16),
-                    label: const Text('إرسال'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: p.surfaceElevated,
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: p.borderSubtle),
-                boxShadow: [
-                  BoxShadow(
-                    color: p.shadowColor,
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: _sending ? null : _pickImage,
-                    tooltip: 'رفع صورة',
-                    style: IconButton.styleFrom(
-                      backgroundColor: p.teal.withValues(alpha: 0.12),
-                    ),
-                    icon: Icon(
-                      Icons.add_photo_alternate_rounded,
-                      color: p.teal,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    onPressed: _sending ? null : _toggleVoiceRecording,
-                    tooltip: _recording ? 'إيقاف وإرسال الصوت' : 'تسجيل صوت',
-                    style: IconButton.styleFrom(
-                      backgroundColor: _recording
-                          ? p.danger.withValues(alpha: 0.18)
-                          : p.coral.withValues(alpha: 0.14),
-                    ),
-                    icon: Icon(
-                      _recording ? Icons.stop_rounded : Icons.mic_rounded,
-                      color: _recording ? p.danger : p.coral,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _composerFocusNode,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'اكتب رسالتك أو طلب التذكير...',
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 10,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    onPressed: () => _send(),
-                    tooltip: _sending ? 'إضافة لقائمة الانتظار' : 'إرسال',
-                    style: IconButton.styleFrom(
-                      backgroundColor: p.primary,
-                      foregroundColor: p.onPrimary,
-                    ),
-                    icon: _sending
-                        ? const Icon(Icons.schedule_send_rounded)
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
             ],
           ),
         ),

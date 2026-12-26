@@ -17,6 +17,7 @@ from ..gemini_service import (
     AIClientProtocol,
     apply_bounded_persona_update,
     build_dynamic_system_prompt,
+    detect_interaction_tone,
 )
 from ..models import ChatRequest, ChatResponse, StructuredAction
 from ..safety import (
@@ -821,6 +822,11 @@ class ChatService:
             except Exception:
                 pass
 
+        detected_tone = detect_interaction_tone(
+            req.message,
+            recent_messages=recent_messages,
+            baseline_role=str(user.get("baseline_role") or "warm_companion"),
+        )
         system_prompt = build_dynamic_system_prompt(
             user=user,
             persona_traits=traits,
@@ -832,6 +838,8 @@ class ChatService:
             notifications_ready=notifications_ready,
             is_incognito=is_incognito,
             client_time_iso=base_dt.isoformat(),
+            current_user_message=req.message,
+            recent_messages=recent_messages,
         )
         if is_prompt_injection(req.message):
             system_prompt += (
@@ -1347,6 +1355,7 @@ class ChatService:
             "all_reminders": all_reminders,
             "recent_messages": recent_messages,
             "system_prompt": system_prompt,
+            "detected_tone": detected_tone,
             "notifications_ready": notifications_ready,
             "created_reminders": created_reminders,
             "updated_reminders": updated_reminders,
@@ -1432,6 +1441,7 @@ class ChatService:
             thread_id=thread_id,
             thread_title=thread_title,
             detected_intent=detected_intent,
+            detected_tone=ctx.get("detected_tone"),
             structured_actions=structured_actions or [],
             crisis_support=None,
             created_reminders=ctx["created_reminders"],

@@ -433,6 +433,7 @@ class ChatResponse(BaseModel):
     thread_id: Optional[str] = None
     thread_title: Optional[str] = None
     detected_intent: Optional[str] = None
+    detected_tone: Optional[str] = None
     structured_actions: list[StructuredAction] = Field(default_factory=list)
     crisis_support: Optional[dict[str, Any]] = None
     created_reminders: list[dict[str, Any]] = Field(default_factory=list)

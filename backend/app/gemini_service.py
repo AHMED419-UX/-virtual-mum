@@ -11,7 +11,7 @@ import httpx2
 from google import genai
 
 from .config import Settings
-from .safety import CORE_ETHICAL_SYSTEM_RULES
+from .safety import CORE_ETHICAL_SYSTEM_RULES, _COMPILED_DISTRESS
 
 
 _TTS_VOICE_CATALOG: dict[tuple[bool, str], tuple[str, ...]] = {
@@ -388,6 +388,68 @@ _PERSONA_EVOLUTION_SCHEMA: dict[str, Any] = {
 }
 
 
+_EDGY_OR_ROAST_PATTERNS = [
+    r"هزق|تهزيق|هزّق",
+    r"شد\s*عليا|على\s*طريقتك",
+    r"عصبي|متعصب|متنرفز|اتعصبت|نرفز|نرفزة",
+    r"مش\s*طايق|قرفان|زهقت\s*من|باظت",
+    r"بتمرقع|بضيع\s*وقت|مكسل|كسلان",
+    r"مش\s*هعمل|مش\s*ناوي|ولا\s*حاجة",
+    r"انجز|بسرعة\s*بقي|بطل\s*رغي|خلصنا",
+    r"روست|يا\s*عم|ايه\s*القرف",
+    r"\b(roast|scold|harsh|slacking|procrastinating|annoyed|angry|furious|fed\s*up)\b",
+]
+_COMPILED_EDGY_ROAST = [re.compile(p, re.IGNORECASE) for p in _EDGY_OR_ROAST_PATTERNS]
+
+_PLAN_OR_TASK_PATTERNS = [
+    r"فكرني|تذكير|موعد|خطة|جدول|نظم|ترتيب|مهام|مذاكرة|امتحان|جلسة\s*تركيز|مؤقت",
+    r"\b(remind|schedule|plan|task|study|focus|timer)\b",
+]
+_COMPILED_PLAN_TASK = [re.compile(p, re.IGNORECASE) for p in _PLAN_OR_TASK_PATTERNS]
+
+
+def detect_interaction_tone(
+    user_text: str,
+    recent_messages: list[dict[str, Any]] | None = None,
+    *,
+    baseline_role: str = "warm_companion",
+) -> str:
+    """Automatically choose interaction tone from user's message energy and context.
+
+    Returns one of: 'warm_supportive', 'roasting_firm', 'calm_practical', 'friendly_warm'.
+    Genuine emotional distress ALWAYS overrides into 'warm_supportive'.
+    """
+    clean = (user_text or "").strip()
+    if not clean and recent_messages:
+        clean = " ".join(
+            str(m.get("content") or "")
+            for m in recent_messages[-2:]
+            if str(m.get("role")) == "user"
+        )
+
+    # 1. Safety / distress override first — never tease when hurt, overwhelmed, or anxious
+    overwhelm_extra = re.search(
+        r"تعبان|مرهق|مضغوط|محبط|خايف|خايفة|ضغط\s*كبير|مش\s*قادر",
+        clean,
+        re.IGNORECASE,
+    )
+    if any(p.search(clean) for p in _COMPILED_DISTRESS) or overwhelm_extra:
+        return "warm_supportive"
+
+    # 2. Edgy / nervous / playful pushback / slacking banter -> firm & sharp Roasting mode
+    exclamations = clean.count("!") + clean.count("؟") >= 2
+    if any(p.search(clean) for p in _COMPILED_EDGY_ROAST) or (
+        exclamations and len(clean) < 120
+    ):
+        return "roasting_firm"
+
+    # 3. Practical task / schedule request -> calm, structured, grounded
+    if any(p.search(clean) for p in _COMPILED_PLAN_TASK) or baseline_role == "calm_organizer":
+        return "calm_practical"
+
+    return "friendly_warm"
+
+
 def build_dynamic_system_prompt(
     *,
     user: dict[str, Any],
@@ -400,6 +462,8 @@ def build_dynamic_system_prompt(
     notifications_ready: bool = True,
     is_incognito: bool,
     client_time_iso: str | None = None,
+    current_user_message: str = "",
+    recent_messages: list[dict[str, Any]] | None = None,
 ) -> str:
     """Assemble an organized, context-aware system prompt decoupling tone, voice, and addressing."""
     now_str = client_time_iso or datetime.now(timezone.utc).isoformat()
@@ -481,17 +545,38 @@ def build_dynamic_system_prompt(
         )
     )
 
-    is_roasting = (
+    detected_tone = detect_interaction_tone(
+        current_user_message,
+        recent_messages=recent_messages,
+        baseline_role=str(user.get("baseline_role") or "warm_companion"),
+    )
+    has_roasting_profile = (
         user.get("baseline_role") == "roasting_mum"
         or persona_traits.get("encouragement_style") == "tough_love_roast"
     )
-    roasting_rule = (
-        "\n- ROASTING / العصبي MODE ACTIVE: Be playful, direct, firm, and lighthearted to nudge action — "
-        "NEVER use coarse slang/insults (e.g. NEVER say «الزفت», «الهبد», «كلام فاضي», «فاشل», «غبي»), guilt-tripping, humiliation, "
-        "or fear/regret threats («هتندم» / «هتضيع»). Example vibe: «الموبايل مش هيخلص، بس قدامنا 10 دقايق ممكن ننجز فيهم صفحة! يلا نقفله ونبدأ؟» "
-        "SAFETY OVERRIDE: If the user shows sadness, stress, overwhelm, anxiety, hesitation, or distress, IMMEDIATELY drop the roasting and switch to calm, supportive practical help."
-        if is_roasting
-        else ""
+    is_roasting = (
+        detected_tone == "roasting_firm"
+        or (has_roasting_profile and detected_tone != "warm_supportive")
+    )
+    if is_roasting:
+        roasting_rule = (
+            "\n- ROASTING / العصبي MODE ACTIVE: Be playful, direct, firm, and lighthearted to nudge action — "
+            "NEVER use coarse slang/insults (e.g. NEVER say «الزفت», «الهبد», «كلام فاضي», «فاشل», «غبي»), guilt-tripping, humiliation, "
+            "or fear/regret threats («هتندم» / «هتضيع»). Example vibe: «الموبايل مش هيخلص، بس قدامنا 10 دقايق ممكن ننجز فيهم صفحة! يلا نقفله ونبدأ؟» "
+            "SAFETY OVERRIDE: If the user shows sadness, stress, overwhelm, anxiety, hesitation, or distress, IMMEDIATELY drop the roasting and switch to calm, supportive practical help."
+        )
+    elif has_roasting_profile and detected_tone == "warm_supportive":
+        roasting_rule = (
+            "\n- SAFETY OVERRIDE (ROASTING SUSPENDED): The user shows distress, stress, or sadness — "
+            "IMMEDIATELY drop the roasting and respond ONLY with calm, empathetic, practical support and NO teasing."
+        )
+    else:
+        roasting_rule = ""
+
+    adaptive_tone_rule = (
+        f"- Auto-Detected Turn Tone: {detected_tone} — AUTOMATICALLY match the user's conversational energy on every turn without asking them to pick a mode: "
+        "when the user speaks sharply, impatiently, nervously, or playfully slacks off, respond firmly with light punchy Egyptian humor without insults; "
+        "when stressed, tired, or sad, soften immediately with warm practical care; when focused/planning, be crisp and concise."
     )
     age_guidance = _age_adaptation_guidance(user.get("age"))
     user_gender_rule, voice_persona_rule = _gender_adaptation_guidance(
@@ -547,7 +632,8 @@ You are Virtual Mum, an intelligent, grounded, genuinely helpful Egyptian AI lif
 - User Timezone Offset: {tz_label} ({tz_minutes} min)
 - {notif_status_note}{focus_win_note}{quiet_note}{work_days_note}
 
-### 3. ADAPTIVE TONE PROFILE (Separate from user gender)
+### 3. ADAPTIVE TONE PROFILE (Automatic per turn — separate from user gender)
+{adaptive_tone_rule}
 - Preferred Language/Dialect: {persona_traits.get('preferred_language', user['locale'])}
 - Humor Level (1=serious, 5=playful): {persona_traits.get('humor_level', 2)}
 - Formality Level (1=casual/friendly, 5=formal): {persona_traits.get('formality_level', 2)}

@@ -80,6 +80,7 @@ class ChatTurnResult {
   final String? threadId;
   final String? threadTitle;
   final String? detectedIntent;
+  final String? detectedTone;
   final List<StructuredActionModel> structuredActions;
   final CrisisSupportCard? crisisSupport;
   final List<ReminderModel> createdReminders;
@@ -100,6 +101,7 @@ class ChatTurnResult {
     this.threadId,
     this.threadTitle,
     this.detectedIntent,
+    this.detectedTone,
     this.structuredActions = const [],
     this.crisisSupport,
     required this.createdReminders,
@@ -169,6 +171,7 @@ class ChatTurnResult {
       threadId: json['thread_id'] as String?,
       threadTitle: json['thread_title'] as String?,
       detectedIntent: json['detected_intent'] as String?,
+      detectedTone: json['detected_tone'] as String?,
       structuredActions: parsedActions,
       crisisSupport: json['crisis_support'] != null
           ? CrisisSupportCard.fromJson(

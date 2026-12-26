@@ -8,6 +8,7 @@ import '../../core/utils/google_oauth_helper.dart';
 import '../../core/utils/voice_helper.dart';
 import '../../core/widgets/cosmic_backdrop.dart';
 import '../../core/widgets/legal_support_sheets.dart';
+import '../../core/widgets/seasonal_ui.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VirtualMumApiClient apiClient;
@@ -30,7 +31,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _emailController = TextEditingController();
   final _ageController = TextEditingController(text: '20');
   String _locale = 'ar_eg';
-  String _baselineRole = 'warm_companion';
+  final String _baselineRole = 'warm_companion';
   String _userGender = 'male';
   int _age = 20;
   String? _ageInlineWarning;
@@ -260,7 +261,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   ),
                 ),
               ),
-              const ThemeToggleButton(),
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SeasonToggleButton(compact: true),
+                  SizedBox(width: 6),
+                  ThemeToggleButton(),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -449,7 +457,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
         ),
         subtitle: Text(
-          'الصوت (${_voiceGender == "male" ? "ولد" : "بنت"})، النبرة، البريد، اللغة، والرادار',
+          'الصوت (${_voiceGender == "male" ? "ولد" : "بنت"})، البريد، اللغة، والرادار',
           style: TextStyle(color: p.textMuted, fontSize: 11.5),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(2, 4, 2, 12),
@@ -496,45 +504,26 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          const Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Text(
-              'اختر النبرة المفضلة:',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: p.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.borderSubtle),
             ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _CompactChoicePill(
-                label: 'دافئة ورعاية ❤️',
-                selected: _baselineRole == 'warm_companion',
-                accentColor: p.primary,
-                onTap: () => setState(() => _baselineRole = 'warm_companion'),
-              ),
-              _CompactChoicePill(
-                label: 'صديق مرح 😄',
-                selected: _baselineRole == 'encouraging_friend',
-                accentColor: p.primary,
-                onTap: () =>
-                    setState(() => _baselineRole = 'encouraging_friend'),
-              ),
-              _CompactChoicePill(
-                label: 'عملي هادئ ✨',
-                selected: _baselineRole == 'calm_organizer',
-                accentColor: p.primary,
-                onTap: () => setState(() => _baselineRole = 'calm_organizer'),
-              ),
-              _CompactChoicePill(
-                label: 'وضع العصبي 🔥',
-                selected: _baselineRole == 'roasting_mum',
-                accentColor: p.amberGlow,
-                onTap: () => setState(() => _baselineRole = 'roasting_mum'),
-              ),
-            ],
+            child: Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 16, color: p.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'أسلوب المحادثة تلقائي: يتكيّف مع طريقتك في الكلام ونبرتك من نفسه ✨',
+                    style: TextStyle(fontSize: 12, color: p.textMuted, height: 1.35),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
           TextField(
@@ -785,8 +774,23 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    heroBanner,
-                    const SizedBox(height: 14),
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        heroBanner,
+                        Positioned(
+                          bottom: -14,
+                          left: 8,
+                          right: 8,
+                          child: SeasonalEdgeCap(
+                            topCap: false,
+                            height: 22,
+                            isDark: p.isDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 22),
                     identitySetupCard,
                     const SizedBox(height: 12),
                     optionalSettingsCard,

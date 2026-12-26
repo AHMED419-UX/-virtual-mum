@@ -14,6 +14,7 @@ import 'core/utils/url_cleaner.dart';
 import 'core/widgets/cosmic_backdrop.dart';
 import 'core/widgets/focus_start_sheet.dart';
 import 'core/widgets/legal_support_sheets.dart';
+import 'core/widgets/seasonal_ui.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/daily/daily_hub_screen.dart';
 import 'features/memory_vault/memory_vault_screen.dart';
@@ -732,6 +733,8 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          const SeasonToggleButton(compact: true),
+          const SizedBox(width: 4),
           const ThemeToggleButton(compact: true),
           IconButton(
             tooltip: 'تبديل الحساب',

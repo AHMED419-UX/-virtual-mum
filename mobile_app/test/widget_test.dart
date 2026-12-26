@@ -15,6 +15,7 @@ import 'package:virtual_mum_app/core/utils/push_helper.dart';
 import 'package:virtual_mum_app/core/widgets/cosmic_backdrop.dart';
 import 'package:virtual_mum_app/core/widgets/daily_closure_card.dart';
 import 'package:virtual_mum_app/core/widgets/focus_start_sheet.dart';
+import 'package:virtual_mum_app/core/widgets/seasonal_ui.dart';
 import 'package:virtual_mum_app/core/widgets/task_breakdown_sheet.dart';
 import 'package:virtual_mum_app/features/chat/chat_screen.dart';
 import 'package:virtual_mum_app/features/daily/daily_hub_screen.dart';
@@ -460,7 +461,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('صوت بنت 👩'), findsOneWidget);
       expect(find.text('صوت ولد 👨'), findsOneWidget);
-      expect(find.text('وضع العصبي 🔥'), findsOneWidget);
+      expect(
+        find.text(
+          'أسلوب المحادثة تلقائي: يتكيّف مع طريقتك في الكلام ونبرتك من نفسه ✨',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('وضع العصبي 🔥'), findsNothing);
+      expect(find.text('دافئة ورعاية ❤️'), findsNothing);
+      // Seasonal toggle button (❄️) & start banner cap present on Onboarding start screen
+      expect(find.byType(SeasonToggleButton), findsOneWidget);
+      expect(find.byType(SeasonalEdgeCap), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('أؤكد أن عمري 18 عاماً فأكثر'),
@@ -2254,8 +2265,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Welcome primary focus CTA & toggleable quick suggestions when empty
-      expect(find.text('ابدأ المحادثة الآن'), findsOneWidget);
+      // 1. Empty chat centers composer + greeting with seasonal cap & toggleable suggestions
+      final composerFieldFinder =
+          find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...');
+      expect(composerFieldFinder, findsOneWidget);
+      expect(find.byType(SeasonalEdgeCap), findsOneWidget);
+      final emptyComposerTopY = tester.getTopLeft(composerFieldFinder).dy;
+      expect(emptyComposerTopY, lessThan(600));
       expect(find.text('ساعدني أبدأ ⚡'), findsOneWidget);
       await tester.tap(find.text('إخفاء الاقتراحات'));
       await tester.pumpAndSettle();
@@ -2265,14 +2281,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('ساعدني أبدأ ⚡'), findsOneWidget);
 
-      // 2. Sending shows «جارٍ الإرسال…» immediately, then transitions to «تم الإرسال» + synthesized focus_start action card
+      // Verify Customizer has no manual persona pickers and instead explains auto-adaptation
+      await tester.tap(find.text('تخصيص المساعد'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('أسلوب الرد: يتكيّف تلقائيًا مع كلامك ونبرتك'),
+        findsOneWidget,
+      );
+      expect(find.text('العصبي 🔥'), findsNothing);
+      expect(find.text('دافئة ورعاية ❤️'), findsNothing);
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
+
+      // 2. Sending shows «جارٍ الإرسال…» immediately and docks composer cleanly at bottom!
       await tester.enterText(
-        find.widgetWithText(TextField, 'اكتب رسالتك أو طلب التذكير...'),
+        composerFieldFinder,
         'ساعدني أبدأ مراجعة الفيزياء، عايز جلسة تركيز',
       );
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pump();
       expect(find.text('جارٍ الإرسال…'), findsOneWidget);
+      final dockedComposerTopY = tester.getTopLeft(composerFieldFinder).dy;
+      expect(dockedComposerTopY, greaterThan(emptyComposerTopY));
+
+      // Also verify SeasonToggleButton toggles seasonal caps off and switches season cleanly
+      SeasonalController.instance.setEnabled(true);
+      await tester.pump();
+      expect(find.byType(SeasonalEdgeCap), findsOneWidget);
+      SeasonalController.instance.setEnabled(false);
+      await tester.pump();
+      expect(find.byType(CustomPaint, skipOffstage: false), findsWidgets);
+      SeasonalController.instance.setEnabled(true);
+      SeasonalController.instance.setSeasonOverride(VirtualMumSeason.winter);
+      await tester.pump();
 
       chatCompleter.complete(
         http.Response.bytes(
