@@ -3,10 +3,10 @@
   const HEMISPHERE = "north"; // "north" لمصر، و "south" لنص الكرة الجنوبي
 
   const SEASONS = {
-    winter: { count: 120, size: [2, 5],  speed: [30, 80],   sway: 20, colors: ["#ffffff", "#dbeeff", "#a9d4ff"] },
-    spring: { count: 45,  size: [5, 9],  speed: [30, 60],   sway: 45, colors: ["#ffc1d9", "#ff9fc4", "#ffe0ec"] },
-    summer: { count: 50,  size: [2, 4],  speed: [-30, -10], sway: 25, colors: ["#ffd54a", "#ffb300", "#ffe89a"] },
-    autumn: { count: 35,  size: [7, 12], speed: [40, 90],   sway: 55, colors: ["#d9822b", "#b5451f", "#e0a526"] }
+    winter: { count: 90, size: [2, 6], speed: [25, 70], sway: 20, colors: ["#ffffff", "#dbeeff", "#a9d4ff"] },
+    spring: { count: 70, size: [2, 6], speed: [25, 60], sway: 30, colors: ["#ffc1d9", "#ff9fc4", "#b8f2c9"] },
+    summer: { count: 70, size: [2, 6], speed: [25, 60], sway: 25, colors: ["#ffd54a", "#ffb300", "#ffe89a"] },
+    autumn: { count: 70, size: [2, 6], speed: [30, 75], sway: 35, colors: ["#ff9a3c", "#d9622b", "#e0a526"] }
   };
 
   // ===== تحديد الموسم من التاريخ =====
@@ -73,23 +73,11 @@
       ctx.fillStyle = p.color;
       ctx.beginPath();
 
-      if (season === "winter") {          // تلج
-        ctx.globalAlpha = 0.85;
-        ctx.shadowColor = "#7fb8ff";
-        ctx.shadowBlur = 4;
-        ctx.arc(0, 0, p.size, 0, Math.PI * 2);
-      } else if (season === "spring") {   // ورق ورد
-        ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2);
-      } else if (season === "summer") {   // نقط نور طالعة لفوق
-        ctx.globalAlpha = 0.5 + 0.4 * Math.sin(p.phase * 2);
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = 12;
-        ctx.arc(0, 0, p.size, 0, Math.PI * 2);
-      } else {                            // ورق شجر
-        ctx.moveTo(0, -p.size);
-        ctx.quadraticCurveTo(p.size, 0, 0, p.size);
-        ctx.quadraticCurveTo(-p.size, 0, 0, -p.size);
-      }
+      // كورة ناعمة شفافة شوية
+      ctx.globalAlpha = 0.8;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 8;
+      ctx.arc(0, 0, p.size, 0, Math.PI * 2);
 
       ctx.fill();
       ctx.restore();
