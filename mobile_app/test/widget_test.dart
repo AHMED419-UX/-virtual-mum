@@ -3158,7 +3158,17 @@ void main() {
                 'resume_dismissed': false,
               };
             } else if (action == 'finish') {
+              final doneSession = {
+                ...activeSession!,
+                'status': 'completed',
+                'outcome': body['outcome'] ?? 'done',
+                'ended_at': DateTime.now().toUtc().toIso8601String(),
+              };
               activeSession = null;
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'session': doneSession})),
+                200,
+              );
             }
             return http.Response.bytes(
               utf8.encode(jsonEncode({'session': activeSession})),
@@ -3280,7 +3290,14 @@ void main() {
         'remaining_seconds': 0,
         'expired_while_away': true,
       };
-      final focusCtrl3 = FocusSessionController(apiClient: api, userId: 'u-res');
+      var linkedTaskAutoCompleted = false;
+      final focusCtrl3 = FocusSessionController(
+        apiClient: api,
+        userId: 'u-res',
+        onConfirmLinkedTaskDone: (_, _) async {
+          linkedTaskAutoCompleted = true;
+        },
+      );
       await focusCtrl3.restore();
       await tester.pumpWidget(
         MaterialApp(
@@ -3305,10 +3322,18 @@ void main() {
       );
       expect(find.text('أيوه، خلصت ✅'), findsOneWidget);
 
-      // 6. Responsive 390x844 fits with zero overflow
+      // 6. Responsive 390x844 fits with zero overflow before finishing
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+
+      // 7. Tapping "أيوه، خلصت ✅" on expired session MUST ask before marking linked task done
+      await tester.tap(find.text('أيوه، خلصت ✅'));
+      await tester.pumpAndSettle();
+      expect(find.text('تسجيل إنجاز المهمة'), findsOneWidget);
+      await tester.tap(find.text('لا، خليها مفتوحة'));
+      await tester.pumpAndSettle();
+      expect(linkedTaskAutoCompleted, isFalse);
 
       focusCtrl.dispose();
       focusCtrl2.dispose();

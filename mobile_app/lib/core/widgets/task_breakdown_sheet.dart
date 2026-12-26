@@ -234,7 +234,7 @@ class _TaskBreakdownSheetBodyState extends State<_TaskBreakdownSheetBody> {
       children: [
         // Fixed compact top header — consistent top spacing, never oversized white void
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,

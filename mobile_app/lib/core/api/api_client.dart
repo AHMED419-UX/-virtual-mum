@@ -1534,9 +1534,10 @@ class VirtualMumApiClient {
     String userId, {
     String? planDate,
   }) async {
-    final q = (planDate != null && planDate.isNotEmpty)
-        ? {'plan_date': planDate}
-        : null;
+    final q = <String, String>{
+      'timezone_offset_minutes': '${DateTime.now().timeZoneOffset.inMinutes}',
+      if (planDate != null && planDate.isNotEmpty) 'plan_date': planDate,
+    };
     final res = await _get('/users/$userId/daily-closure', q);
     return DailyClosureSummaryModel.fromJson(_decode(res));
   }

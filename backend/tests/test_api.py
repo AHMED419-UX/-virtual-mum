@@ -3368,6 +3368,13 @@ def test_daily_closure_focus_session_accounting_edge_cases(tmp_path: Path) -> No
     assert dec21["focus_sessions_count"] == 1
     assert dec21["focus_minutes_total"] == 10
 
+    # When client supplies another timezone (-300 = EST), 22:05 UTC Dec 20 is STILL Dec 20 (17:05 local)!
+    dec20_est = client.get(
+        f"/users/{uid}/daily-closure?plan_date=2026-12-20&timezone_offset_minutes=-300"
+    ).json()
+    assert dec20_est["focus_sessions_count"] == 1
+    assert dec20_est["focus_minutes_total"] == 10
+
 
 
 

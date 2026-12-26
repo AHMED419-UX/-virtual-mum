@@ -3186,10 +3186,18 @@ class Database:
         tz_str = f"{sign}{abs_m // 60:02d}:{abs_m % 60:02d}"
         return f"{plan_date}T{hour:02d}:{minute:02d}:00{tz_str}"
 
-    def user_local_date(self, user_id: str) -> str:
+    def user_local_date(
+        self,
+        user_id: str,
+        timezone_offset_minutes: int | None = None,
+    ) -> str:
         """Return YYYY-MM-DD for the user's configured timezone offset."""
         user = self.get_user(user_id)
-        offset = int((user or {}).get("timezone_offset_minutes", 120) or 120)
+        offset = (
+            int(timezone_offset_minutes)
+            if timezone_offset_minutes is not None
+            else int((user or {}).get("timezone_offset_minutes", 120) or 120)
+        )
         local_dt = datetime.now(timezone.utc) + timedelta(minutes=offset)
         return local_dt.date().isoformat()
 
@@ -3618,12 +3626,18 @@ class Database:
         self,
         user_id: str,
         plan_date: str,
+        *,
+        timezone_offset_minutes: int | None = None,
     ) -> dict[str, Any]:
         """Compute factual end-of-day summary strictly from persisted DB records."""
         user = self.get_user(user_id)
         if not user:
             raise ValueError("User not found")
-        offset = int(user.get("timezone_offset_minutes", 120) or 120)
+        offset = (
+            int(timezone_offset_minutes)
+            if timezone_offset_minutes is not None
+            else int(user.get("timezone_offset_minutes", 120) or 120)
+        )
         plan_items = self.list_daily_plan_items(user_id, plan_date)
         completed_items = [i for i in plan_items if i["is_done"]]
         incomplete_items_raw = [i for i in plan_items if not i["is_done"]]
@@ -3749,7 +3763,11 @@ class Database:
         user = self.get_user(user_id)
         if not user:
             raise ValueError("User not found")
-        summary_before = self.get_daily_closure_summary(user_id, plan_date)
+        summary_before = self.get_daily_closure_summary(
+            user_id,
+            plan_date,
+            timezone_offset_minutes=timezone_offset_minutes,
+        )
         tomorrow_date = summary_before["tomorrow_date"]
         now = utc_now_iso()
 
@@ -3924,7 +3942,11 @@ class Database:
                     ),
                 )
 
-        refreshed = self.get_daily_closure_summary(user_id, plan_date)
+        refreshed = self.get_daily_closure_summary(
+            user_id,
+            plan_date,
+            timezone_offset_minutes=timezone_offset_minutes,
+        )
         refreshed["saved"] = True
         return refreshed
 

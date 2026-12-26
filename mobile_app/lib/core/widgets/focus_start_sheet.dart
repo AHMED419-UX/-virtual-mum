@@ -588,17 +588,38 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
     try {
       final finished = await widget.controller.finish('done');
       if (finished != null &&
+          mounted &&
           sess.sourceId != null &&
           (sess.sourceType == 'daily_plan' || sess.sourceType == 'reminder') &&
           widget.controller.onConfirmLinkedTaskDone != null) {
-        await widget.controller.onConfirmLinkedTaskDone!(
-          sess.sourceType,
-          sess.sourceId,
+        final confirmTask = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('تسجيل إنجاز المهمة'),
+            content: Text(
+              'عاش! سجّلنا نتيجة جلسة التركيز.\nتحب كمان نعلّم "${sess.taskTitle}" كمكتملة؟',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('لا، خليها مفتوحة'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('أيوه، تمت ✅'),
+              ),
+            ],
+          ),
         );
-      }
-      if (mounted) {
+        if (confirmTask == true) {
+          await widget.controller.onConfirmLinkedTaskDone!(
+            sess.sourceType,
+            sess.sourceId,
+          );
+        }
+      } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم تسجيل إنجاز المهمة ✅')),
+          const SnackBar(content: Text('تم تسجيل نتيجة الجلسة بنجاح ✅')),
         );
       }
     } catch (e) {
@@ -899,14 +920,28 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                         tooltip: '',
                         enabled: !widget.controller.busy,
                         onSelected: (value) {
-                          if (value == 'restart') {
+                          if (value == 'review') {
+                            widget.onOpenSheet();
+                          } else if (value == 'restart') {
                             _handleRestart();
                           } else if (value == 'dismiss') {
                             _handleDismiss();
                           }
                         },
-                        itemBuilder: (ctx) => const [
-                          PopupMenuItem<String>(
+                        itemBuilder: (ctx) => [
+                          if (isExpired)
+                            const PopupMenuItem<String>(
+                              value: 'review',
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.tune_rounded, size: 16),
+                                  SizedBox(width: 8),
+                                  Text('محتاج وقت كمان / تفاصيل'),
+                                ],
+                              ),
+                            ),
+                          const PopupMenuItem<String>(
                             value: 'restart',
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -917,7 +952,7 @@ class _ResumeFocusCardState extends State<ResumeFocusCard> {
                               ],
                             ),
                           ),
-                          PopupMenuItem<String>(
+                          const PopupMenuItem<String>(
                             value: 'dismiss',
                             child: Row(
                               mainAxisSize: MainAxisSize.min,

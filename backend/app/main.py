@@ -1864,12 +1864,19 @@ def create_app(
         user_id: str,
         request: Request,
         plan_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        timezone_offset_minutes: int | None = Query(default=None, ge=-720, le=840),
     ) -> dict[str, Any]:
         _require_auth_user(request, user_id)
         if not database.get_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
-        target_date = plan_date or database.user_local_date(user_id)
-        return database.get_daily_closure_summary(user_id, target_date)
+        target_date = plan_date or database.user_local_date(
+            user_id, timezone_offset_minutes=timezone_offset_minutes
+        )
+        return database.get_daily_closure_summary(
+            user_id,
+            target_date,
+            timezone_offset_minutes=timezone_offset_minutes,
+        )
 
     @app.post("/users/{user_id}/daily-closure")
     def save_daily_closure(
